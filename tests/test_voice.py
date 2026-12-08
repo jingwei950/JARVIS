@@ -413,8 +413,8 @@ async def test_speaking_shows_listening_then_thinking(assistant: Assistant, monk
     task = asyncio.create_task(eng.run())
     await until(session.done.is_set)
     events = record(assistant)
-    for _ in range(5):
-        await eng._mic.queue.put(bytes(2560))  # room noise
+    for _ in range(30):
+        await eng._mic.queue.put(bytes(2560))  # room noise while it learns the floor
     for _ in range(4):
         await eng._mic.queue.put(loud())
     await until(lambda: assistant.state == "listening")
@@ -428,6 +428,7 @@ async def test_speaking_shows_listening_then_thinking(assistant: Assistant, monk
 def test_quiet_room_is_not_a_voice(assistant: Assistant) -> None:
     eng = gl.GeminiLiveEngine(assistant, mic=FakeMic(), speaker=FakeSpeaker())
     assistant.set_state("standby")
-    for _ in range(10):
+    for _ in range(40):
         eng._voice_activity(-52.0, 1.0)
+    assert eng._floor_db < -48
     assert assistant.state == "standby"

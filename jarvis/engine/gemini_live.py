@@ -163,7 +163,8 @@ class GeminiLiveEngine(Engine):
         self._speaking_reported = False
         self._tool_tasks: set[asyncio.Task[Any]] = set()
         self._hotkeys: Any = None
-        self._floor_db = -60.0
+        self._floor_db = -35.0  # starts high and settles to the room within a couple of seconds
+        self._blocks_heard = 0
         self._voiced_run = 0
         self._last_voice = 0.0
         self._voiced_turn = False
@@ -459,8 +460,12 @@ class GeminiLiveEngine(Engine):
 
     def _voice_activity(self, db: float, now: float) -> None:
         """Track the noise floor and flip the HUD to listening while the user talks."""
+        self._blocks_heard += 1
         if db < self._floor_db + 6.0:
-            self._floor_db = 0.97 * self._floor_db + 0.03 * db
+            k = 0.2 if self._blocks_heard < 25 else 0.03  # learn the room fast at first
+            self._floor_db = (1 - k) * self._floor_db + k * db
+        if self._blocks_heard < 25:
+            return
         voiced = db > max(VOICE_DB, self._floor_db + VOICE_OVER_FLOOR)
         self._voiced_run = self._voiced_run + 1 if voiced else 0
         if self._voiced_run >= VOICE_BLOCKS:
