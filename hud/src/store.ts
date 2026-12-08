@@ -105,8 +105,12 @@ export const useHud = create<HudStore>((set, get) => ({
         return;
       case 'hud.report': {
         const s = get();
-        const cards = e.append ? [...s.cards, ...e.cards] : e.cards;
-        set({ cards, reportSeq: e.append ? s.reportSeq : s.reportSeq + 1, closing: false });
+        // An append to an empty HUD is a new report, so it gets its entrance; an appended card with
+        // the id of one already showing (the weather, asked twice) replaces it.
+        const fresh = !e.append || !s.cards.length || s.closing;
+        const ids = new Set(e.cards.map((c) => c.id).filter(Boolean));
+        const cards = fresh ? e.cards : [...s.cards.filter((c) => !c.id || !ids.has(c.id)), ...e.cards];
+        set({ cards, reportSeq: fresh ? s.reportSeq + 1 : s.reportSeq, closing: false });
         return;
       }
       case 'hud.clear':

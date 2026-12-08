@@ -18,7 +18,12 @@ const HOMES: Record<number, [number, number, number, number]> = {
 const ORDER = [2, 7, 1, 6, 4, 8, 3, 5];
 const SIZE: Record<ReportCard['kind'], [number, number]> = {
   bars: [408, 220], stat: [220, 172], headline: [300, 168], image: [280, 188], hbars: [352, 196], line: [408, 192], text: [300, 168],
+  news: [300, 150], weather: [344, 222], video: [252, 452],
 };
+// These keep their own size wherever they land instead of taking the landing spot's.
+const OWN_SIZE = new Set<ReportCard['kind']>(['news', 'weather', 'video']);
+// With no input, widgets close after this long and the reticle goes back to rest.
+export const AUTO_CLOSE_MS = 120_000;
 
 const reduced = () => !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const MASK = 'linear-gradient(to bottom, #000 0%, #000 33.3%, transparent 66.6%, transparent 100%)';
@@ -107,6 +112,45 @@ function Body({ card }: { card: ReportCard }) {
     case 'headline':
     case 'text':
       return (<>{card.title && <span style={display(30)}>{card.title}</span>}{card.body && <span style={body}>{card.body}</span>}</>);
+    case 'news':
+      return (
+        <>
+          {card.title && <span style={{ fontSize: 15, lineHeight: '21px', fontWeight: 600, color: 'var(--ink)', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{card.title}</span>}
+          {card.body && <span style={{ ...body, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{card.body}</span>}
+        </>
+      );
+    case 'weather':
+      return (
+        <>
+          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 14 }}>
+            <span style={display(72)}>{card.value}</span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingBottom: 6, minWidth: 0 }}>
+              {card.title && <span style={{ ...display(30), whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{card.title}</span>}
+              {card.body && <span style={{ ...body, fontSize: 11, lineHeight: '16px' }}>{card.body}</span>}
+            </div>
+          </div>
+          {(card.lines || []).map((l) => <span key={l} style={{ ...body, fontSize: 11, letterSpacing: '0.06em', color: 'var(--ink)' }}>{l}</span>)}
+          {!!card.days?.length && (
+            <div style={{ display: 'flex', gap: 8, marginTop: 'auto' }}>
+              {card.days.map((d) => (
+                <div key={d.label} title={d.sky} style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 2, padding: '6px 8px', background: 'rgba(143,208,255,0.06)' }}>
+                  <span style={{ fontSize: 11, lineHeight: '14px', letterSpacing: '0.1em', color: 'var(--ink-label)' }}>{d.label}</span>
+                  <span style={{ fontSize: 12, lineHeight: '16px', fontVariantNumeric: 'tabular-nums', color: 'var(--ink)' }}>{d.lo}°–{d.hi}°</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      );
+    case 'video':
+      return (
+        <>
+          <div style={{ position: 'relative', flex: 1, minHeight: 0, background: 'rgba(143,208,255,0.05)', overflow: 'hidden' }}>
+            {card.src && <iframe src={card.src} title={card.title || card.label} allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowFullScreen style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', border: 0 }} />}
+          </div>
+          {card.title && <span style={{ ...body, flex: 'none', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{card.title}</span>}
+        </>
+      );
     case 'line': {
       const pts = card.points || [], max = card.max || Math.max(1e-6, ...pts);
       const poly = pts.map((v, i) => `${(16 + (i / Math.max(1, pts.length - 1)) * 600).toFixed(1)},${(140 - (v / max) * 124).toFixed(1)}`).join(' ');
@@ -128,7 +172,7 @@ function Body({ card }: { card: ReportCard }) {
       return (
         <div style={{ position: 'relative', flex: 1, minHeight: 0, background: 'rgba(143,208,255,0.05)', overflow: 'hidden' }}>
           {card.src ? (
-            <img src={card.src} alt={card.body || card.label} className="late" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
+            <img src={card.src} alt={card.body || card.label} className="late" referrerPolicy="no-referrer" onError={(e) => { e.currentTarget.style.display = 'none'; }} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
           ) : (
             <div className="late" style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, background: 'repeating-linear-gradient(135deg, rgba(143,208,255,0.09) 0px, rgba(143,208,255,0.09) 10px, transparent 10px, transparent 20px)' }}>
               <svg aria-hidden="true" viewBox="0 0 24 24" style={{ width: 28, height: 28, fill: 'none', stroke: 'var(--ink-label)', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round' }}><rect x="3" y="5" width="18" height="14" rx="1" /><path d="M3 16l5-5 4 4 3-3 6 6" /><circle cx="15.5" cy="9.5" r="1.5" /></svg>
@@ -227,8 +271,13 @@ function Card({ p, motion, onMove, onFront }: CardProps) {
 
 interface Ghost { x: number; y: number; w: number; h: number; kind: 'bars' | 'stat' | 'text' | 'img'; bars: number[]; stat: string }
 
-function makeGhosts(): Ghost[] {
-  const kinds: Ghost['kind'][] = ['bars', 'stat', 'bars', 'img', 'text', 'bars', 'stat', 'text', 'bars'];
+const GHOST_KIND: Record<ReportCard['kind'], Ghost['kind']> = {
+  bars: 'bars', hbars: 'bars', line: 'bars', stat: 'stat', weather: 'stat', image: 'img', video: 'img', headline: 'text', text: 'text', news: 'text',
+};
+
+// One preview ghost for each card that is about to land, shaped like it.
+function makeGhosts(cards: ReportCard[]): Ghost[] {
+  const kinds = cards.map((c) => GHOST_KIND[c.kind] || 'text');
   const stats = ['≈86', 'S$26', '41 H'];
   const boxes: number[][] = [], out: Ghost[] = [];
   let ns = 0;
@@ -296,6 +345,7 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
   const [z, setZ] = useState<Record<string, number>>({});
   const zTop = useRef(20);
   const timers = useRef<number[]>([]);
+  const landing = useRef(false);
 
   const later = (fn: () => void, ms: number) => { timers.current.push(window.setTimeout(fn, ms)); };
   const clearTimers = () => { timers.current.forEach(clearTimeout); timers.current = []; };
@@ -311,7 +361,7 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
       if (slot) {
         used.add(slot);
         const home = HOMES[slot];
-        if (!card.w && !card.h) { w = home[2]; h = home[3]; }
+        if (!card.w && !card.h && !OWN_SIZE.has(card.kind)) { w = home[2]; h = home[3]; }
         x = home[0]; y = home[1];
       } else {
         slot = undefined;
@@ -342,7 +392,8 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
     setPlaced(jitter);
     setShown(0);
     const preview = !quick && motion.preview;
-    setGhosts(preview ? makeGhosts() : []);
+    setGhosts(preview ? makeGhosts(cards) : []);
+    landing.current = true;
     play('rise');
     if (preview) later(() => setGhosts([]), motion.speed * 2.14 + 300);
     later(() => {
@@ -351,8 +402,9 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
         k++;
         setShown(k);
         play('pop', k, motion.speed);
-        if (k < cards.length) later(land, motion.gap);
-        else later(() => play('done'), motion.speed + 80);
+        // Read the count live: a card appended while these land (the weather) lands in turn too.
+        if (k < useHud.getState().cards.length) later(land, motion.gap);
+        else { landing.current = false; later(() => play('done'), motion.speed + 80); }
       };
       land();
     }, quick ? 0 : preview ? motion.speed * 0.8 : 160);
@@ -362,9 +414,17 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
   }, [seq]);
 
   // Cards appended to the current report (ctx.hud.card) appear straight away.
-  useEffect(() => { if (cards.length > shown && shown > 0 && timers.current.length === 0) setShown(cards.length); }, [cards.length, shown]);
+  useEffect(() => { if (cards.length > shown && shown > 0 && !landing.current) setShown(cards.length); }, [cards.length, shown]);
 
   useEffect(() => { if (closing) play('clear'); }, [closing]);
+
+  // Close the widgets two minutes after they last changed or were touched.
+  const [touched, setTouched] = useState(0);
+  useEffect(() => {
+    if (!cards.length) return;
+    const t = window.setTimeout(() => useHud.getState().apply({ type: 'hud.clear' }), AUTO_CLOSE_MS);
+    return () => clearTimeout(t);
+  }, [cards, touched]);
 
   useImperativeHandle(ref, () => ({
     tidy: () => {
@@ -389,7 +449,7 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
       <div aria-hidden="true" style={{ position: 'absolute', left: 0, top: 0, width: 1440, height: 900, zIndex: 1, pointerEvents: 'none' }}>
         {ghosts.map((g, i) => <GhostBox key={`${seq}-${i}`} g={g} i={i} motion={motion} />)}
       </div>
-      <div style={{ position: 'absolute', left: 0, top: 0, width: 1440, height: 900, zIndex: 2, opacity: closing ? 0 : 1, transition: 'opacity 0.22s ease-out', pointerEvents: 'none' }}>
+      <div onPointerDownCapture={() => setTouched((n) => n + 1)} style={{ position: 'absolute', left: 0, top: 0, width: 1440, height: 900, zIndex: 2, opacity: closing ? 0 : 1, transition: 'opacity 0.22s ease-out', pointerEvents: 'none' }}>
         {list.filter((p) => visible.has(p.key)).map((p) => (
           <Card key={`${seq}-${p.key}`} p={p} motion={motion} onMove={onMove} onFront={onFront} />
         ))}

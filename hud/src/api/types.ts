@@ -9,7 +9,7 @@ export interface CardItem { label: string; value: number }
 export interface ReportCard {
   id?: string;
   slot?: number;
-  kind: 'bars' | 'hbars' | 'stat' | 'headline' | 'line' | 'image' | 'text';
+  kind: 'bars' | 'hbars' | 'stat' | 'headline' | 'line' | 'image' | 'text' | 'news' | 'weather' | 'video';
   label: string;
   title?: string;
   value?: string;
@@ -20,6 +20,9 @@ export interface ReportCard {
   points?: number[];
   ticks?: string[];
   src?: string;
+  url?: string;
+  lines?: string[];
+  days?: { label: string; lo: number; hi: number; sky?: string }[];
   w?: number;
   h?: number;
 }

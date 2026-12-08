@@ -17,6 +17,7 @@ import time
 import types
 from typing import Any
 
+from . import cards
 from .base import Engine
 
 log = logging.getLogger("jarvis.engine.lviii")
@@ -121,9 +122,39 @@ class HudUI:
         log.info("%s", text)
 
     def show_content(self, label: Any, text: Any, *args: Any, **kwargs: Any) -> None:
-        body = str(text or "")
-        self.bus.emit("hud.report", {"cards": [{"kind": "text", "label": str(label)[:48], "body": body[:900]}],
+        label, body = str(label or ""), str(text or "")
+        if label.upper().startswith("NEWS"):
+            news = cards.news_cards(label, body)
+            if news:
+                self.bus.emit("hud.report", {"cards": news, "append": False})
+                return
+        self.bus.emit("hud.report", {"cards": [{"kind": "text", "label": label[:48], "body": body[:900]}],
                                      "append": False})
+
+    def show_search(self, mode: Any, query: Any, text: Any) -> None:
+        """Search results as several widgets: news stories, or a summary with a TikTok, pictures and pages."""
+        mode, query, text = str(mode or "search").lower(), str(query or "").strip(), str(text or "")
+        if mode == "news" or not query:
+            self.show_content(f"{mode.upper()} — {query[:38]}" if query else mode.upper(), text)
+            return
+
+        def build() -> None:
+            try:
+                from .web_media import gather
+                pages, images, video = gather(query)
+            except Exception as e:  # noqa: BLE001 — the summary still shows
+                log.info("search widgets: %s", e)
+                pages, images, video = [], [], None
+            self.bus.emit("hud.report", {"cards": cards.search_cards(query, text, pages, images, video),
+                                         "append": False})
+
+        threading.Thread(target=build, name="search-widgets", daemon=True).start()
+
+    def show_weather(self, text: Any) -> None:
+        """A weather card beside whatever is showing (the briefing reads news and weather together)."""
+        card = cards.weather_card(str(text or ""))
+        if card:
+            self.bus.emit("hud.report", {"cards": [card], "append": True})
 
     # --- confirmation, camera, misc ------------------------------------------------
 

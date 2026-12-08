@@ -1761,7 +1761,12 @@ class JarvisLive:
                     # unwrap: the untrusted markers are for the MODEL. Showing
                     # them to the person who asked for the search is the
                     # machinery leaking into the interface.
-                    self.ui.show_content(_label, outcome.unwrap(r))
+                    if hasattr(self.ui, "show_search"):
+                        self.ui.show_search(_mode, _query, outcome.unwrap(r))
+                    else:
+                        self.ui.show_content(_label, outcome.unwrap(r))
+                if name == "weather_report" and r and hasattr(self.ui, "show_weather"):
+                    self.ui.show_weather(outcome.unwrap(r))
 
             else:
                 if self._plugin_registry.has(name):

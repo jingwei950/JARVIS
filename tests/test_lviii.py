@@ -94,3 +94,26 @@ def test_auto_prefers_the_lviii_loop_when_set_up(a: Assistant, tmp_path, monkeyp
 def test_json_schema_lowercases_types() -> None:
     assert compat.json_schema({"type": "OBJECT", "properties": {"q": {"type": "STRING", "description": "Type"}}}) == \
         {"type": "object", "properties": {"q": {"type": "string", "description": "Type"}}}
+
+
+def test_news_weather_and_search_widgets(a: Assistant, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    from tests.test_cards import NEWS, WEATHER
+    ev = events(a)
+    ui = L.HudUI(a)
+    ui.show_content("NEWS — top world news today", NEWS)
+    ui.show_weather(WEATHER)
+    reports = [e for e in ev if e["type"] == "hud.report"]
+    assert [c["kind"] for c in reports[0]["cards"]] == ["news", "news"] and reports[0]["append"] is False
+    assert reports[1]["cards"][0]["kind"] == "weather" and reports[1]["append"] is True
+
+    import jarvis.engine.web_media as wm
+    monkeypatch.setattr(wm, "gather", lambda q: ([{"title": "VR guide", "url": "https://x.com/a"}], [],
+                                                 {"id": "1", "author": "a", "title": "t", "url": "u"}))
+    done = threading.Event()
+    a.bus.subscribe(lambda e: e["type"] == "hud.report" and done.set())
+    ui.show_search("search", "VR", "VR is virtual reality.")
+    assert done.wait(3)
+    last = [e for e in ev if e["type"] == "hud.report"][-1]
+    assert [c["kind"] for c in last["cards"]] == ["text", "video", "news"]
