@@ -50,8 +50,20 @@ export type ServerEvent =
   | { type: 'confirm.closed'; id: string }
   | { type: 'system'; cpu: number; mem: number; net: number; disk?: number }
   | { type: 'settings'; settings: Settings }
-  | { type: 'plugins'; plugins: unknown[]; errors: unknown[] }
+  | { type: 'plugins'; plugins: PluginInfo[]; errors: unknown[]; ready?: boolean }
+  | { type: 'routines'; ready: boolean; items: RoutineInfo[]; quiet: string; note?: string }
   | { type: 'log'; source: string; level: string; text: string };
+
+export interface RoutineInfo {
+  id: string; name: string; enabled: boolean; when: string; kind: string; system: boolean;
+  text: string; last_run: number; runs: number; next: number; last_result: string;
+}
+
+export interface PluginField { key: string; label: string; type?: string; placeholder?: string; value?: unknown; set?: boolean }
+export interface PluginInfo {
+  id: string; title: string; description: string; valid: boolean; error: string; enabled: boolean; note?: string;
+  settings: { namespace: string; title: string; fields: PluginField[]; action: string | null } | null;
+}
 
 export interface HudSettings { look?: string; accent?: string; sound?: boolean; cards_from?: 'edges' | 'centre' }
 export interface Settings { assistant_name?: string; user_name?: string; hud?: HudSettings; [k: string]: unknown }
@@ -65,4 +77,9 @@ export type Command =
   | { type: 'hud.hold' }
   | { type: 'confirm.answer'; id: string; yes: boolean }
   | { type: 'settings.update'; patch: Partial<Settings> }
-  | { type: 'plugin.enable'; id: string; enabled: boolean };
+  | { type: 'plugin.enable'; id: string; enabled: boolean }
+  | { type: 'plugins.refresh' } | { type: 'routines.refresh' }
+  | { type: 'plugin.config' | 'plugin.test'; namespace: string; values: Record<string, unknown> }
+  | { type: 'routine.toggle'; id: string; enabled: boolean }
+  | { type: 'routine.run' | 'routine.remove'; id: string }
+  | { type: 'routines.quiet'; between: string };

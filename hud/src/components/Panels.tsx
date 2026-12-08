@@ -4,11 +4,11 @@ import { useHud } from '../store';
 import { LOOKS } from '../reticle/engine';
 import { ACCENTS } from '../theme/tokens';
 
-const panelBox = {
+export const panelBox = {
   position: 'absolute' as const, right: 48, top: 74, zIndex: 7, boxSizing: 'border-box' as const,
   border: '1px solid rgba(143,208,255,0.75)', background: 'rgba(5,9,15,0.95)', boxShadow: '0 0 14px rgba(110,180,255,0.25)',
 };
-const head = {
+export const head = {
   flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 44, padding: '0 4px 0 16px',
   borderBottom: '1px solid var(--line-soft)', fontSize: 11, fontWeight: 600, letterSpacing: '0.1em', color: 'var(--ink-label)',
 } as const;
@@ -21,7 +21,7 @@ export function CloseIcon() {
   );
 }
 
-const iconBtn = { width: 44, height: 44, border: 0, background: 'transparent', color: 'var(--ink)', display: 'flex', alignItems: 'center', justifyContent: 'center' } as const;
+export const iconBtn = { width: 44, height: 44, border: 0, background: 'transparent', color: 'var(--ink)', display: 'flex', alignItems: 'center', justifyContent: 'center' } as const;
 
 export function HistoryPanel() {
   const messages = useHud((s) => s.messages);

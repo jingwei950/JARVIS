@@ -115,6 +115,10 @@ class Assistant:
         on("ptt.up", self._to_engine)
         on("camera.toggle", self._to_engine)
         on("hud.hold", self._to_engine)
+        # The ROUTINES and PLUGINS panels: the engine that owns them answers.
+        for cmd in ("routines.refresh", "routine.toggle", "routine.run", "routine.remove", "routines.quiet",
+                    "plugins.refresh", "plugin.config", "plugin.test"):
+            on(cmd, self._to_engine)
 
     def _on_confirm(self, m: dict[str, Any]) -> None:
         fut = self._confirms.get(str(m.get("id")))
@@ -149,7 +153,10 @@ class Assistant:
         """What JARVIS remembers about the user, for the system prompt. Filled in by step 3."""
         return ""
 
-    def _on_plugin_enable(self, m: dict[str, Any]) -> None:
+    async def _on_plugin_enable(self, m: dict[str, Any]) -> None:
+        if self.engine is not None and getattr(self.engine, "owns_plugins", False):
+            await self.engine.handle(m)
+            return
         pid, on = str(m.get("id", "")), bool(m.get("enabled", True))
         if pid in self.registry.plugins:
             self.registry.enabled[pid] = on

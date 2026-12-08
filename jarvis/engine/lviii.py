@@ -170,8 +170,154 @@ def _install_ui_module() -> None:
     sys.modules["ui"] = mod
 
 
+def _secret(field: dict[str, Any]) -> bool:
+    return str(field.get("type", "")).lower() == "password"
+
+
+class Panels:
+    """Backs the HUD's ROUTINES and PLUGINS panels with the old routine engine and plugins."""
+
+    def __init__(self, bus: Any, live: Any) -> None:
+        self.bus, self.live = bus, live
+
+    # --- routines --------------------------------------------------------------------
+
+    def _routines(self) -> Any:
+        from core.routines import desktop
+
+        return desktop.engine()
+
+    def publish_routines(self, note: str = "") -> None:
+        eng = self._routines()
+        if eng is None:
+            self.bus.emit("routines", {"ready": False, "items": [], "quiet": "", "note": note})
+            return
+        items = []
+        for r in eng.list():
+            items.append({
+                "id": r["id"], "name": r.get("name") or r.get("builtin") or "Routine",
+                "enabled": bool(r.get("enabled")),
+                "when": eng.describe(r), "kind": r.get("kind", ""), "system": bool(r.get("system")),
+                "text": r.get("text", ""), "last_run": float(r.get("last_run") or 0), "runs": int(r.get("runs") or 0),
+                "next": float(r.get("next_ts") or 0), "last_result": str(r.get("last_result") or "")[:200],
+            })
+        self.bus.emit("routines", {"ready": True, "items": items, "quiet": eng.quiet_hours(), "note": note})
+
+    def routine(self, m: dict[str, Any]) -> None:
+        eng = self._routines()
+        kind, rid, note = m.get("type"), str(m.get("id", "")), ""
+        try:
+            if eng is None:
+                note = "Routines start once JARVIS is connected."
+            elif kind == "routine.toggle":
+                eng.update(rid, enabled=bool(m.get("enabled")))
+                if (eng.get(rid) or {}).get("builtin") == "briefing":
+                    from core.routines import desktop
+
+                    desktop.mirror_brief_switch(bool(m.get("enabled")))
+            elif kind == "routine.run":
+                note = str(eng.run_now(rid) or "Started.")
+            elif kind == "routine.remove":
+                eng.remove(rid)
+            elif kind == "routines.quiet":
+                note = str(eng.set_quiet_hours(str(m.get("between", "")).strip() or "off"))
+        except Exception as exc:  # noqa: BLE001
+            note = str(exc)
+        self.publish_routines(note)
+
+    # --- plugins ---------------------------------------------------------------------
+
+    def _registry(self) -> Any:
+        return getattr(self.live, "_plugin_registry", None)
+
+    def publish_plugins(self, note: str = "", note_for: str = "") -> None:
+        reg = self._registry()
+        if reg is None:
+            self.bus.emit("plugins", {"plugins": [], "errors": [], "ready": False})
+            return
+        from memory.config_manager import get_plugin_config, get_plugin_enabled
+
+        forms: dict[str, dict[str, Any]] = {}
+        for rec in reg._plugins.values():  # every valid plugin, enabled or not
+            spec = rec.settings
+            if not spec:
+                continue
+            ns = spec.get("namespace") or rec.name
+            values = get_plugin_config(ns)
+            fields = []
+            for f in spec.get("fields", []):
+                key = f.get("key")
+                f2 = {k: v for k, v in f.items() if k in ("key", "label", "type", "placeholder", "default", "help")}
+                if _secret(f):
+                    f2["set"] = bool(values.get(key))  # never send a secret to the HUD
+                else:
+                    f2["value"] = values.get(key, f.get("default", ""))
+                fields.append(f2)
+            action = spec.get("action") or {}
+            forms[rec.name] = {"namespace": ns, "title": spec.get("title") or rec.name, "fields": fields,
+                               "action": action.get("label") if callable(action.get("run")) else None}
+        out = []
+        for item in reg.list_for_ui():
+            name = item["name"]
+            out.append({"id": name, "title": (forms.get(name) or {}).get("title") or name.replace("_", " ").title(),
+                        "description": item.get("description", ""), "valid": item.get("valid", False),
+                        "error": item.get("error", ""),
+                        "enabled": bool(get_plugin_enabled(name)) if item.get("valid") else False,
+                        "settings": forms.get(name), "note": note if note_for == name else ""})
+        self.bus.emit("plugins", {"plugins": out, "errors": [], "ready": True})
+
+    def _form(self, namespace: str) -> tuple[Any, dict[str, Any]] | tuple[None, None]:
+        reg = self._registry()
+        for rec in (reg._plugins.values() if reg else []):
+            if rec.settings and (rec.settings.get("namespace") or rec.name) == namespace:
+                return rec, rec.settings
+        return None, None
+
+    def _values(self, spec: dict[str, Any], namespace: str, given: dict[str, Any]) -> dict[str, Any]:
+        """The form's values, keeping a stored secret when its field was left empty."""
+        from memory.config_manager import get_plugin_config
+
+        stored = get_plugin_config(namespace)
+        out = dict(stored)
+        for f in spec.get("fields", []):
+            key = f.get("key")
+            if key not in given:
+                continue
+            value = given[key]
+            if _secret(f) and not str(value or "").strip():
+                continue
+            out[key] = value
+        return out
+
+    def plugin(self, m: dict[str, Any]) -> None:
+        kind, note, who = m.get("type"), "", str(m.get("id", ""))
+        try:
+            from memory.config_manager import save_plugin_config, save_plugin_enabled
+
+            if kind == "plugin.enable":
+                save_plugin_enabled(who, bool(m.get("enabled", True)))
+                note = "Saved. Takes effect from the next conversation."
+            elif kind in ("plugin.config", "plugin.test"):
+                ns = str(m.get("namespace", ""))
+                rec, spec = self._form(ns)
+                if spec is None:
+                    raise ValueError("no settings form for that plugin")
+                who = rec.name
+                values = self._values(spec, ns, dict(m.get("values") or {}))
+                if kind == "plugin.config":
+                    save_plugin_config(ns, values)
+                    note = "Saved."
+                else:
+                    note = str((spec.get("action") or {}).get("run")(values) or "Done.")
+        except Exception as exc:  # noqa: BLE001
+            note = f"Failed: {exc}"
+        self.publish_plugins(note, who)
+
+
 class LegacyEngine(Engine):
     """Runs the old voice loop on its own thread and event loop."""
+
+    owns_plugins = True
 
     def __init__(self, assistant: Any) -> None:
         super().__init__(assistant)
@@ -224,8 +370,21 @@ class LegacyEngine(Engine):
         self.ui.request_say(text)
 
     async def handle(self, m: dict[str, Any]) -> None:
-        kind = m.get("type")
+        kind = str(m.get("type", ""))
         ui = self.ui
+        panels = Panels(self.bus, self.live)
+        if kind == "routines.refresh":
+            await asyncio.to_thread(panels.publish_routines)
+            return
+        if kind.startswith("routine"):
+            await asyncio.to_thread(panels.routine, m)
+            return
+        if kind == "plugins.refresh":
+            await asyncio.to_thread(panels.publish_plugins)
+            return
+        if kind in ("plugin.enable", "plugin.config", "plugin.test"):
+            await asyncio.to_thread(panels.plugin, m)
+            return
         if kind == "input.text":
             text = str(m.get("text", "")).strip()
             if text:

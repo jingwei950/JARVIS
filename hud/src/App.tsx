@@ -5,6 +5,7 @@ import { Reticle } from './reticle/Reticle';
 import { ChipRow } from './components/ChipRow';
 import { BottomLine } from './components/BottomLine';
 import { CameraCard, ConfirmBanner, HistoryPanel, LookMenu } from './components/Panels';
+import { PluginsPanel, RoutinesPanel } from './components/ManagePanels';
 import { MOTION, ReportLayer, type ReportHandle, TaskCard } from './components/Report';
 import { play, setSoundEnabled, unlockSound } from './lib/sound';
 import { setAccent } from './theme/tokens';
@@ -82,6 +83,8 @@ export default function App() {
         <CameraCard />
         {panel === 'history' && <HistoryPanel />}
         {panel === 'look' && <LookMenu />}
+        {panel === 'routines' && <RoutinesPanel />}
+        {panel === 'plugins' && <PluginsPanel />}
         <ConfirmBanner />
         <BottomLine />
       </div>

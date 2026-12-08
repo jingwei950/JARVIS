@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { JarvisState, ReportCard, ServerEvent, Settings, TaskInfo } from './api/types';
+import type { JarvisState, PluginInfo, ReportCard, RoutineInfo, ServerEvent, Settings, TaskInfo } from './api/types';
 
 export interface Message { who: 'You' | 'JARVIS'; text: string; at: string }
 
@@ -20,8 +20,10 @@ export interface HudStore {
   system: { cpu: number; mem: number; net: number };
   settings: Settings;
   lastTool: string;
+  routines: { ready: boolean; items: RoutineInfo[]; quiet: string; note: string };
+  plugins: { ready: boolean; items: PluginInfo[] };
   // UI-only
-  panel: 'history' | 'look' | null;
+  panel: 'history' | 'look' | 'routines' | 'plugins' | null;
   apply: (e: ServerEvent) => void;
   setPanel: (p: HudStore['panel']) => void;
 }
@@ -52,6 +54,8 @@ export const useHud = create<HudStore>((set, get) => ({
   system: { cpu: 0, mem: 0, net: 0 },
   settings: {},
   lastTool: '',
+  routines: { ready: false, items: [], quiet: '', note: '' },
+  plugins: { ready: false, items: [] },
   panel: null,
   setPanel: (panel) => set({ panel, unread: panel === 'history' ? 0 : get().unread }),
   apply: (e) => {
@@ -125,6 +129,12 @@ export const useHud = create<HudStore>((set, get) => ({
         return;
       case 'settings':
         set({ settings: e.settings });
+        return;
+      case 'routines':
+        set({ routines: { ready: e.ready, items: e.items || [], quiet: e.quiet || '', note: e.note || '' } });
+        return;
+      case 'plugins':
+        set({ plugins: { ready: e.ready !== false, items: e.plugins || [] } });
         return;
       default:
         return;

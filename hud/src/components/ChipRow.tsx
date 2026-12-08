@@ -2,6 +2,8 @@ import type { CSSProperties, ReactNode } from 'react';
 import { send } from '../api/socket';
 import { useHud } from '../store';
 
+const SHOW_CLEAR_AND_CAMERA = false;
+
 export const chip = (active: boolean): CSSProperties => ({
   position: 'relative', height: 34, padding: '0 12px', border: `1px solid ${active ? 'var(--accent)' : 'var(--line-control)'}`,
   background: 'var(--plate-chip)', color: 'var(--ink)', fontSize: 11, fontWeight: 600, letterSpacing: '0.1em',
@@ -36,13 +38,16 @@ export function ChipRow({ soundOn, onSound, onTidy, onClear }: {
           <span aria-label={`${unread} unread`} style={{ position: 'absolute', right: -5, top: -5, minWidth: 14, height: 14, padding: '0 3px', boxSizing: 'border-box', background: 'var(--accent)', color: 'var(--ground)', fontSize: 9, lineHeight: '14px', textAlign: 'center' }}>{unread}</span>
         )}
       </Chip>
+      <Chip active={panel === 'routines'} onClick={() => setPanel(panel === 'routines' ? null : 'routines')}>ROUTINES</Chip>
+      <Chip active={panel === 'plugins'} onClick={() => setPanel(panel === 'plugins' ? null : 'plugins')}>PLUGINS</Chip>
       <Chip onClick={onTidy}>TIDY</Chip>
       <Chip active={panel === 'look'} onClick={() => setPanel(panel === 'look' ? null : 'look')}>LOOK</Chip>
       <Chip active={!!soundOn} onClick={onSound}>{soundOn === null ? 'ENABLE SOUND' : soundOn ? 'SOUND ON' : 'SOUND OFF'}</Chip>
       <Chip active={muted} onClick={() => send({ type: 'mic.toggle' })} label={muted ? 'Unmute the microphone' : 'Mute the microphone'}>{muted ? 'MUTED' : 'MIC'}</Chip>
-      <Chip onClick={onClear}>CLEAR VIEW</Chip>
-      <Chip active={camera.open} onClick={() => send({ type: 'camera.toggle' })}>CAMERA</Chip>
-      {camera.open && camera.source && (
+      {/* CLEAR VIEW and CAMERA are hidden until they are specced as features. */}
+      {SHOW_CLEAR_AND_CAMERA && <Chip onClick={onClear}>CLEAR VIEW</Chip>}
+      {SHOW_CLEAR_AND_CAMERA && <Chip active={camera.open} onClick={() => send({ type: 'camera.toggle' })}>CAMERA</Chip>}
+      {SHOW_CLEAR_AND_CAMERA && camera.open && camera.source && (
         <span style={{ paddingLeft: 8, fontSize: 11, letterSpacing: '0.08em', color: 'var(--ink-muted)' }}>SOURCE: {camera.source}</span>
       )}
     </div>
