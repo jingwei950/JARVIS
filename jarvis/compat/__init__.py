@@ -29,6 +29,15 @@ def activate() -> bool:
         sys.path.insert(0, path)
     # The old code was written for google-genai 2.x, whose default API was v1beta.
     os.environ.setdefault("GOOGLE_GENAI_API_VERSION", "beta")
+    # The old app trusted certifi's roots as well as the system's for every urllib call (its
+    # window did this at startup). Without it, python.org's Python on macOS has no roots and
+    # the weather and news fetches fail with CERTIFICATE_VERIFY_FAILED.
+    try:
+        from core import tls
+
+        tls.install()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("could not add certifi's roots: %s", exc)
     # The old code reports with print(); flush each line so a log file shows it live.
     for stream in (sys.stdout, sys.stderr):
         try:
