@@ -32,7 +32,10 @@ from .base import Engine
 
 log = logging.getLogger("jarvis.engine.gemini")
 
+# Tried in order. Google retired the two preview models the old app used on 2026-11-17;
+# gemini-3.8-live is the stable replacement. Override with "live_models" in settings.
 LIVE_MODELS = [
+    "models/gemini-3.8-live",
     "models/gemini-3.1-flash-live-preview",
     "models/gemini-2.5-flash-native-audio-preview-12-2025",
 ]
@@ -128,7 +131,9 @@ class GeminiLiveEngine(Engine):
                  client: Any = None, connect: Callable[..., Any] | None = None) -> None:
         super().__init__(assistant)
         self.s = assistant.settings
-        self.ladder = Ladder()
+        custom = self.s.get("live_models")
+        self.ladder = Ladder(list(custom) if isinstance(custom, list) and custom else list(LIVE_MODELS))
+        self._discovered = False
         self.gate = GateState(push_to_talk=bool(self.s.get("push_to_talk_enabled")))
         self.echo = EchoGuard()
         self._mic, self._speaker, self._wake = mic, speaker, wake
@@ -256,10 +261,36 @@ class GeminiLiveEngine(Engine):
                     break  # network or other: back off below
             if connected:
                 continue
+            if (last_error is not None and classify(last_error) == "gone" and not self._discovered
+                    and all(self.ladder.cooldown_until.get(m, 0) > time.monotonic() for m in self.ladder.models)):
+                found = await self._discover_models()
+                if found:
+                    continue
             if last_error is not None and classify(last_error) not in ("key",):
                 self.a.set_state("error", "Reconnecting…")
                 await asyncio.sleep(backoff)
                 backoff = min(BACKOFF[1], backoff * 2)
+
+    async def _discover_models(self) -> list[str]:
+        """Every listed model is gone: ask the API which Live models this key can use."""
+        self._discovered = True
+        found: list[str] = []
+        try:
+            pager = await self._make_client().aio.models.list()
+            async for m in pager:
+                if "bidiGenerateContent" in (m.supported_actions or []) and m.name not in self.ladder.models:
+                    found.append(m.name)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("couldn't list models: %s", exc)
+            return []
+        found.sort(key=lambda n: ("preview" in n, n), reverse=False)
+        if found:
+            log.warning("listed Live models are gone; trying %s (set live_models in settings to pin one)", found)
+            self.ladder.models = found + self.ladder.models
+        else:
+            log.error("this API key can't use any Gemini Live model; check Google AI Studio")
+            self.a.set_state("error", "No Gemini Live model is available for this API key.")
+        return found
 
     async def _session(self, model: str) -> None:
         config = build_config(self.s.all(), self.system_prompt(), self.a.registry.declarations(), self.resume_handle)

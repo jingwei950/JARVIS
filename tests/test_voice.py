@@ -171,8 +171,8 @@ def test_errors_are_classified(text: str, kind: str) -> None:
 
 
 def test_ladder_skips_cooling_models() -> None:
-    ladder = gl.Ladder()
-    first, second = gl.LIVE_MODELS
+    first, second = gl.LIVE_MODELS[:2]
+    ladder = gl.Ladder([first, second])
     assert ladder.candidates(0) == [first, second]
     ladder.cool(first, gl.QUOTA_COOLDOWN, now=0)
     assert ladder.candidates(10) == [second]
@@ -278,8 +278,8 @@ async def test_quota_fails_over_to_the_next_model(assistant: Assistant) -> None:
     await until(session.done.is_set)
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
-    assert opened == gl.LIVE_MODELS
-    assert eng.ladder.candidates() == [gl.LIVE_MODELS[1]]
+    assert opened == gl.LIVE_MODELS[:2]
+    assert eng.ladder.candidates()[0] == gl.LIVE_MODELS[1]
 
 
 async def test_bad_key_waits_for_a_new_one(assistant: Assistant) -> None:
@@ -366,3 +366,41 @@ async def test_no_key_shows_an_error(tmp_path, monkeypatch: pytest.MonkeyPatch) 
     a = Assistant(Settings(tmp_path / "s.json"))
     await gl.GeminiLiveEngine(a, mic=FakeMic(), speaker=FakeSpeaker()).run()
     assert a.state == "error" and "API key" in a.bus.latest("state")["reason"]
+
+
+class FakeModels:
+    def __init__(self, models: list[t.Model]) -> None:
+        self._models = models
+
+    async def list(self):
+        async def gen():
+            for m in self._models:
+                yield m
+
+        return gen()
+
+
+async def test_gone_models_fall_back_to_what_the_key_can_use(assistant: Assistant) -> None:
+    session = FakeSession([])
+    sessions: dict[str, Any] = {m: RuntimeError("server rejected WebSocket connection: HTTP 404")
+                                for m in gl.LIVE_MODELS}
+    sessions["models/gemini-9-live"] = session
+    opened: list[str] = []
+    eng = engine_with(assistant, sessions, opened)
+
+    class Client:
+        class aio:  # noqa: N801
+            models = FakeModels([t.Model(name="models/gemini-9-live", supported_actions=["bidiGenerateContent"]),
+                                 t.Model(name="models/gemini-9-flash", supported_actions=["generateContent"])])
+
+    eng._client = Client()
+    task = asyncio.create_task(eng.run())
+    await until(session.done.is_set)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert opened == [*gl.LIVE_MODELS, "models/gemini-9-live"]
+
+
+def test_live_models_can_be_pinned(assistant: Assistant) -> None:
+    assistant.settings.update({"live_models": ["models/x-live"]})
+    assert gl.GeminiLiveEngine(assistant, mic=FakeMic(), speaker=FakeSpeaker()).ladder.models == ["models/x-live"]
