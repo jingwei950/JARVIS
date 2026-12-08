@@ -47,6 +47,14 @@ GONE_COOLDOWN = 6 * 3600.0
 STALL_AFTER = 30.0
 SLEEP_AFTER = 120.0
 BACKOFF = (3.0, 60.0)
+# Local voice activity, so the HUD shows listening the moment you speak (Gemini's own
+# transcript arrives a second or two later).
+VOICE_DB = -45.0        # never call anything quieter than this a voice
+VOICE_OVER_FLOOR = 12.0  # dB above the room's noise floor
+VOICE_BLOCKS = 3         # about 240 ms of voice before it counts
+VOICE_HANG = 1.0         # s of quiet before a turn counts as finished
+REPLY_GIVE_UP = 6.0      # s to wait for any reply to a short sound before going back to standby
+WAKE_GRACE = 6.0         # s to start talking after the wake word
 
 
 class InvalidKey(Exception):
@@ -155,6 +163,12 @@ class GeminiLiveEngine(Engine):
         self._speaking_reported = False
         self._tool_tasks: set[asyncio.Task[Any]] = set()
         self._hotkeys: Any = None
+        self._floor_db = -60.0
+        self._voiced_run = 0
+        self._last_voice = 0.0
+        self._voiced_turn = False
+        self._listen_since = 0.0
+        self._thinking_since: float | None = None
         self.wake_enabled = self.s.get("wake_word_enabled", True) is not False
 
     # --- setup -----------------------------------------------------------------------
@@ -365,6 +379,7 @@ class GeminiLiveEngine(Engine):
 
     def _play(self, pcm: bytes) -> None:
         self._awaiting_reply_since = None
+        self._thinking_since = None
         self._finish_user_text()
         self._speaker.play(pcm)
         self._last_speech = time.monotonic()
@@ -397,6 +412,7 @@ class GeminiLiveEngine(Engine):
         from google.genai import types as t
 
         self._awaiting_reply_since = None
+        self._thinking_since = None
         self.a.set_state("thinking", fc.name)
         text = await self.a.run_tool(fc.name, dict(fc.args or {}))
         spec = self.a.registry.tools.get(fc.name)
@@ -433,18 +449,51 @@ class GeminiLiveEngine(Engine):
                     await self.wake_up()
                 continue
             if where != Route.MODEL or self.session is None:
+                self._voiced_run = 0
                 continue
+            self._voice_activity(to_db(level), now)
             try:
                 await self.session.send_realtime_input(audio=t.Blob(data=block, mime_type="audio/pcm;rate=16000"))
             except Exception as exc:  # noqa: BLE001
                 log.debug("audio not sent: %s", exc)
 
+    def _voice_activity(self, db: float, now: float) -> None:
+        """Track the noise floor and flip the HUD to listening while the user talks."""
+        if db < self._floor_db + 6.0:
+            self._floor_db = 0.97 * self._floor_db + 0.03 * db
+        voiced = db > max(VOICE_DB, self._floor_db + VOICE_OVER_FLOOR)
+        self._voiced_run = self._voiced_run + 1 if voiced else 0
+        if self._voiced_run >= VOICE_BLOCKS:
+            self._last_voice = self._last_speech = now
+            self._voiced_turn = True
+            # Standby, or a pause we took for the end of a turn: not a tool or a reply in progress.
+            if self.a.state == "standby" or (self.a.state == "thinking" and self._thinking_since is not None):
+                self._thinking_since = None
+                self._listen_since = now
+                self.a.set_state("listening")
+
+    def _turn_watch(self, now: float) -> None:
+        state = self.a.state
+        if state == "listening":
+            if self._voiced_turn and now - self._last_voice > VOICE_HANG:
+                self._voiced_turn = False
+                self._thinking_since = now
+                self.a.set_state("thinking")
+            elif not self._voiced_turn and now - self._listen_since > WAKE_GRACE:
+                self.a.set_state("standby")
+        elif state == "thinking" and self._thinking_since is not None and not self._tool_tasks:
+            if now - max(self._thinking_since, self._last_server) > REPLY_GIVE_UP:
+                self._thinking_since = None
+                self._awaiting_reply_since = None
+                self.a.set_state("standby")
+
     # --- watchdogs -------------------------------------------------------------------
 
     async def _watch(self) -> None:
         while True:
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(0.2)
             now = time.monotonic()
+            self._turn_watch(now)
             if (self._awaiting_reply_since is not None and self.session is not None
                     and now - max(self._awaiting_reply_since, self._last_server) > STALL_AFTER):
                 log.warning("no reply for %.0f s; reconnecting", STALL_AFTER)
@@ -464,7 +513,8 @@ class GeminiLiveEngine(Engine):
 
     async def wake_up(self) -> None:
         self.a.asleep = False
-        self._last_speech = time.monotonic()
+        self._last_speech = self._listen_since = time.monotonic()
+        self._voiced_turn = False
         self.a.set_state("listening")
         self.bus.emit("wake", {})
 

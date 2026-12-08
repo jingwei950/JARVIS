@@ -404,3 +404,30 @@ async def test_gone_models_fall_back_to_what_the_key_can_use(assistant: Assistan
 def test_live_models_can_be_pinned(assistant: Assistant) -> None:
     assistant.settings.update({"live_models": ["models/x-live"]})
     assert gl.GeminiLiveEngine(assistant, mic=FakeMic(), speaker=FakeSpeaker()).ladder.models == ["models/x-live"]
+
+
+async def test_speaking_shows_listening_then_thinking(assistant: Assistant, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gl, "VOICE_HANG", 0.2)
+    session = FakeSession([])
+    eng = engine_with(assistant, {gl.LIVE_MODELS[0]: session}, [])
+    task = asyncio.create_task(eng.run())
+    await until(session.done.is_set)
+    events = record(assistant)
+    for _ in range(5):
+        await eng._mic.queue.put(bytes(2560))  # room noise
+    for _ in range(4):
+        await eng._mic.queue.put(loud())
+    await until(lambda: assistant.state == "listening")
+    levels = [e["in"] for e in events if e["type"] == "audio.level"]
+    assert max(levels) > 0.5
+    await until(lambda: assistant.state == "thinking", timeout=3)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+def test_quiet_room_is_not_a_voice(assistant: Assistant) -> None:
+    eng = gl.GeminiLiveEngine(assistant, mic=FakeMic(), speaker=FakeSpeaker())
+    assistant.set_state("standby")
+    for _ in range(10):
+        eng._voice_activity(-52.0, 1.0)
+    assert assistant.state == "standby"
