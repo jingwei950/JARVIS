@@ -26,7 +26,7 @@ export function Reticle({ scale }: { scale: number }) {
   const state = useHud((s) => s.state);
   const hasCards = useHud((s) => s.cards.length > 0);
   const task = useHud((s) => s.task);
-  const camera = useHud((s) => s.camera.open);
+  const camera = useHud((s) => s.camera.open || !!s.player);
   const settings = useHud((s) => s.settings);
 
   useEffect(() => {

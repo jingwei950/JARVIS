@@ -22,8 +22,39 @@ const SIZE: Record<ReportCard['kind'], [number, number]> = {
 };
 // These keep their own size wherever they land instead of taking the landing spot's.
 const OWN_SIZE = new Set<ReportCard['kind']>(['news', 'weather', 'video']);
+// Text widgets grow to fit what they say: wider when few are showing, taller when the text is long.
+const FIT = new Set<ReportCard['kind']>(['news', 'text', 'headline']);
+const textLen = (c: ReportCard) => (c.title || '').length * 1.6 + (c.body || '').length;
+function fitSize(card: ReportCard, count: number): [number, number] {
+  const len = textLen(card);
+  const base = count <= 2 ? 520 : count <= 4 ? 420 : count <= 6 ? 340 : 300;
+  const w = Math.min(base + (len > 500 ? 80 : 0), 600);
+  const perLine = (w - 32) / 7.4; // IBM Plex Mono at 12px
+  const lines = Math.ceil(((card.body || '').length || 1) / perLine) + Math.ceil(((card.title || '').length * (card.kind === 'news' ? 1.25 : 2.2)) / perLine);
+  return [w, Math.min(560, 28 + 16 + 8 + lines * 20 + 16)];
+}
 // With no input, widgets close after this long and the reticle goes back to rest.
 export const AUTO_CLOSE_MS = 120_000;
+
+// Keep clear of the docked reticle (bottom right) and of each other.
+const RETICLE: [number, number, number, number] = [1120, 590, 320, 310];
+const hits = (a: number[], b: number[], gap = 16) => a[0] < b[0] + b[2] + gap && b[0] < a[0] + a[2] + gap && a[1] < b[1] + b[3] + gap && b[1] < a[1] + a[3] + gap;
+function freeSpot(w: number, h: number, x: number, y: number, taken: number[][]): { x: number; y: number } {
+  const ok = (cx: number, cy: number) => !hits([cx, cy, w, h], RETICLE, 0) && taken.every((t) => !hits([cx, cy, w, h], t));
+  const start = clampXY(w, h, x, y);
+  if (ok(start.x, start.y)) return start;
+  let best: { x: number; y: number } | null = null, bd = Infinity;
+  for (let cy = 96; cy <= 826 - h; cy += 16) {
+    for (let cx = 24; cx <= 1440 - w - 24; cx += 16) {
+      const d = Math.hypot(cx - start.x, (cy - start.y) * 1.4);
+      if (d < bd && ok(cx, cy)) { bd = d; best = { x: cx, y: cy }; }
+    }
+  }
+  return best || start;
+}
+function clampXY(w: number, h: number, x: number, y: number) {
+  return { x: Math.round(Math.max(8, Math.min(1440 - w - 8, x))), y: Math.round(Math.max(84, Math.min(826 - h, y))) };
+}
 
 const reduced = () => !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const MASK = 'linear-gradient(to bottom, #000 0%, #000 33.3%, transparent 66.6%, transparent 100%)';
@@ -70,7 +101,7 @@ function enter(el: HTMLElement, cx: number, cy: number, m: Motion) {
 
 // --- card bodies -------------------------------------------------------------------------
 
-const label: CSSProperties = { flex: 'none', paddingRight: 32, fontSize: 11, lineHeight: '16px', fontWeight: 600, letterSpacing: '0.1em', color: 'var(--ink-label)' };
+const label: CSSProperties = { flex: 'none', paddingRight: 32, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontSize: 11, lineHeight: '16px', fontWeight: 600, letterSpacing: '0.1em', color: 'var(--ink-label)' };
 const body: CSSProperties = { fontSize: 12, lineHeight: '19px', color: 'var(--ink-body)' };
 const display = (size: number): CSSProperties => ({ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: size, lineHeight: `${size === 72 ? 72 : 32}px`, letterSpacing: size === 72 ? undefined : '0.02em', textTransform: 'uppercase' });
 
@@ -115,8 +146,8 @@ function Body({ card }: { card: ReportCard }) {
     case 'news':
       return (
         <>
-          {card.title && <span style={{ fontSize: 15, lineHeight: '21px', fontWeight: 600, color: 'var(--ink)', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{card.title}</span>}
-          {card.body && <span style={{ ...body, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{card.body}</span>}
+          {card.title && <span style={{ fontSize: 15, lineHeight: '21px', fontWeight: 600, color: 'var(--ink)' }}>{card.title}</span>}
+          {card.body && <span style={body}>{card.body}</span>}
         </>
       );
     case 'weather':
@@ -204,11 +235,18 @@ function Card({ p, motion, onMove, onFront }: CardProps) {
   const el = useRef<HTMLDivElement>(null);
   const drag = useRef<{ px: number; py: number; x: number; y: number; nx: number; ny: number; k: number; on: boolean } | null>(null);
 
+  const fit = FIT.has(p.card.kind) && !p.card.h;
+  const [mh, setMh] = useState<number | null>(fit ? null : p.h);
+  const entered = useRef(false);
+  // Fitted cards are measured first, so the border is drawn around the real size.
+  useLayoutEffect(() => { if (fit && el.current) setMh(el.current.offsetHeight); }, [fit, p.card.title, p.card.body, p.w]);
   useLayoutEffect(() => {
-    if (el.current) enter(el.current, p.x + p.w / 2, p.y + p.h / 2, motion);
-    // Entrance runs once per card.
+    if (mh === null || entered.current || !el.current) return;
+    entered.current = true;
+    enter(el.current, p.x + p.w / 2, p.y + mh / 2, motion);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [mh]);
+  const h = mh ?? p.h;
 
   const down = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button > 0 || !el.current) return;
@@ -250,13 +288,13 @@ function Card({ p, motion, onMove, onFront }: CardProps) {
 
   return (
     <div ref={el} className="card" data-card={p.key} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
-      style={{ position: 'absolute', left: p.x, top: p.y, zIndex: p.z, width: p.w, height: p.h, boxSizing: 'border-box', padding: '14px 16px', border: '1px solid transparent', background: 'var(--plate)', display: 'flex', flexDirection: 'column', pointerEvents: 'auto', touchAction: 'none', userSelect: 'none', cursor: drag.current ? 'grabbing' : 'grab' }}>
+      style={{ position: 'absolute', left: p.x, top: p.y, zIndex: p.z, width: p.w, height: fit ? 'auto' : p.h, maxHeight: 640, boxSizing: 'border-box', padding: '14px 16px', border: '1px solid transparent', background: 'var(--plate)', display: 'flex', flexDirection: 'column', pointerEvents: 'auto', touchAction: 'none', userSelect: 'none', cursor: drag.current ? 'grabbing' : 'grab' }}>
       <div data-halo="1" aria-hidden="true" style={{ position: 'absolute', inset: -1, boxShadow: 'var(--halo)', pointerEvents: 'none' }} />
-      <svg aria-hidden="true" viewBox={`0 0 ${p.w} ${p.h}`} style={{ position: 'absolute', left: -1, top: -1, width: p.w, height: p.h, overflow: 'visible', pointerEvents: 'none' }}>
-        <path data-edge="1" d={`M0.5 0.5H${p.w - 0.5}V${p.h - 0.5}H0.5V0`} style={{ fill: 'none', stroke: 'var(--frame)', strokeWidth: 1 }} />
+      <svg aria-hidden="true" viewBox={`0 0 ${p.w} ${h}`} style={{ position: 'absolute', left: -1, top: -1, width: p.w, height: h, overflow: 'visible', pointerEvents: 'none' }}>
+        <path data-edge="1" d={`M0.5 0.5H${p.w - 0.5}V${h - 0.5}H0.5V0`} style={{ fill: 'none', stroke: 'var(--frame)', strokeWidth: 1 }} />
       </svg>
       <div data-glow="1" aria-hidden="true" style={{ position: 'absolute', inset: -1, border: '1px solid var(--glow-hot)', boxShadow: 'var(--pulse)', opacity: 0, pointerEvents: 'none' }} />
-      <div data-ink="1" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: p.card.kind === 'hbars' ? 10 : 8, overflow: 'hidden' }}>
+      <div data-ink="1" style={{ flex: fit ? 'none' : 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: p.card.kind === 'hbars' ? 10 : 8, overflow: 'hidden' }}>
         <div style={label}>{p.card.label}</div>
         <Body card={p.card} />
       </div>
@@ -353,22 +391,24 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
   const layout = useCallback((list: ReportCard[], keep: Record<string, { x: number; y: number; moved: boolean }>) => {
     const out: Placed[] = [];
     const used = new Set<number>();
+    const taken: number[][] = [];
     list.forEach((card, i) => {
       const key = card.id || `card-${i}`;
       let slot = card.slot && HOMES[card.slot] && !used.has(card.slot) ? card.slot : ORDER.find((s) => !used.has(s));
-      const [dw, dh] = SIZE[card.kind] || [300, 168];
+      const [dw, dh] = FIT.has(card.kind) ? fitSize(card, list.length) : SIZE[card.kind] || [300, 168];
       let w = card.w || dw, h = card.h || dh, x = 0, y = 0;
       if (slot) {
         used.add(slot);
         const home = HOMES[slot];
-        if (!card.w && !card.h && !OWN_SIZE.has(card.kind)) { w = home[2]; h = home[3]; }
+        if (!card.w && !card.h && !OWN_SIZE.has(card.kind) && !FIT.has(card.kind)) { w = home[2]; h = home[3]; }
         x = home[0]; y = home[1];
       } else {
         slot = undefined;
         x = 120 + ((i * 97) % 900); y = 110 + ((i * 61) % 520);
       }
       const k = keep[key];
-      const pos = k ? { x: k.x, y: k.y } : clamp(w, h, x, y);
+      const pos = k ? { x: k.x, y: k.y } : freeSpot(w, h, x, y, taken);
+      taken.push([pos.x, pos.y, w, h]);
       out.push({ card, key, w, h, x: pos.x, y: pos.y, z: z[key] || 10 + i });
     });
     return out;
@@ -385,7 +425,7 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
       const prev = placed[p.key];
       if (prev?.moved) jitter[p.key] = prev;
       else {
-        const n = clamp(p.w, p.h, p.x + (quick ? 0 : (Math.random() - 0.5) * 40), p.y + (quick ? 0 : (Math.random() - 0.5) * 32));
+        const n = clamp(p.w, p.h, p.x + (quick ? 0 : (Math.random() - 0.5) * 12), p.y + (quick ? 0 : (Math.random() - 0.5) * 10));
         jitter[p.key] = { ...n, moved: false };
       }
     });

@@ -51,6 +51,8 @@ class HudUI:
         self.bus = assistant.bus
         self._win = _Win()
         self.current_file: str | None = None
+        self._media: dict[str, Any] = {}
+        self._media_seq = 0
         self._state = "LISTENING"
         self._floor = 0.05
         self._last_voice = 0.0
@@ -155,6 +157,62 @@ class HudUI:
         card = cards.weather_card(str(text or ""))
         if card:
             self.bus.emit("hud.report", {"cards": [card], "append": True})
+
+    # --- video and pictures on the display ------------------------------------------
+
+    def _player(self, **event: Any) -> None:
+        self.bus.emit("hud.media", {"kind": "player", **event})
+
+    def show_video(self, source: Any, title: Any = "", muted: bool = True, audio_source: Any = "",
+                   *args: Any, **kwargs: Any) -> None:
+        from jarvis.core.media import source_url
+
+        self._media_seq += 1
+        self._media = {"kind": "video", "position": 0.0, "duration": 0.0, "paused": False}
+        self._player(open=True, media="video", src=source_url(str(source)),
+                     audio=source_url(str(audio_source)) if audio_source else "",
+                     title=str(title or ""), muted=bool(muted), seq=self._media_seq)
+
+    def show_image(self, path: Any, title: Any = "", *args: Any, **kwargs: Any) -> None:
+        from jarvis.core.media import source_url
+
+        self._media_seq += 1
+        self._media = {"kind": "image", "position": 0.0, "duration": 0.0, "paused": False}
+        self._player(open=True, media="image", src=source_url(str(path)), title=str(title or ""),
+                     seq=self._media_seq)
+
+    def stop_video(self) -> None:
+        self._media = {}
+        self._player(open=False)
+
+    def set_video_muted(self, muted: bool) -> None:
+        self._player(cmd="mute", muted=bool(muted))
+
+    def seek_video(self, seconds: float, relative: bool = True) -> None:
+        self._player(cmd="seek", seconds=float(seconds), relative=bool(relative))
+
+    def pause_video(self, paused: bool = True) -> None:
+        self._player(cmd="pause", paused=bool(paused))
+
+    def video_is_playing(self) -> bool:
+        return bool(self._media.get("kind"))
+
+    def video_state(self) -> dict[str, Any]:
+        return dict(self._media)
+
+    def media_report(self, m: dict[str, Any]) -> None:
+        """The HUD's player says where it is (media.state) or that it was closed (media.closed)."""
+        if m.get("type") == "media.closed":
+            self._media = {}
+            return
+        if not self._media or int(m.get("seq") or 0) != self._media_seq:
+            return
+        for k in ("position", "duration"):
+            try:
+                self._media[k] = float(m.get(k) or 0)
+            except (TypeError, ValueError):
+                pass
+        self._media["paused"] = bool(m.get("paused"))
 
     # --- confirmation, camera, misc ------------------------------------------------
 
@@ -415,6 +473,9 @@ class LegacyEngine(Engine):
             return
         if kind in ("plugin.enable", "plugin.config", "plugin.test"):
             await asyncio.to_thread(panels.plugin, m)
+            return
+        if kind in ("media.state", "media.closed"):
+            ui.media_report(m)
             return
         if kind == "input.text":
             text = str(m.get("text", "")).strip()

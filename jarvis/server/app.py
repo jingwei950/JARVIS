@@ -102,6 +102,15 @@ def create_app(assistant: Assistant, hud_dist: Path = HUD_DIST, start: bool = Tr
             unsubscribe()
             send_task.cancel()
 
+    @app.get("/media/{token}/{name}", include_in_schema=False)
+    async def media_file(token: str, name: str) -> Any:
+        from jarvis.core import media
+
+        found = media.lookup(token)
+        if not found:
+            return JSONResponse({"detail": "Not found"}, status_code=404)
+        return FileResponse(found)
+
     index = hud_dist / "index.html"
     if (hud_dist / "assets").is_dir():
         app.mount("/assets", StaticFiles(directory=hud_dist / "assets"), name="assets")

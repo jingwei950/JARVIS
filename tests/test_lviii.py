@@ -117,3 +117,23 @@ def test_news_weather_and_search_widgets(a: Assistant, monkeypatch: pytest.Monke
     assert done.wait(3)
     last = [e for e in ev if e["type"] == "hud.report"][-1]
     assert [c["kind"] for c in last["cards"]] == ["text", "video", "news"]
+
+
+def test_video_player_round_trip(a: Assistant, tmp_path) -> None:
+    from jarvis.core import media
+    ev = events(a)
+    ui = L.HudUI(a)
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"x")
+    ui.show_video(str(clip), "clip.mp4")
+    shown = [e for e in ev if e["type"] == "hud.media"][-1]
+    assert shown["open"] and shown["src"].startswith("/media/")
+    assert media.lookup(shown["src"].split("/")[2]) == clip.resolve()
+    assert ui.video_is_playing() and ui.video_state()["kind"] == "video"
+    ui.media_report({"type": "media.state", "seq": shown["seq"], "position": 12.5, "duration": 60, "paused": True})
+    assert ui.video_state() == {"kind": "video", "position": 12.5, "duration": 60.0, "paused": True}
+    ui.seek_video(10)
+    assert ev[-1]["cmd"] == "seek"
+    ui.media_report({"type": "media.closed"})
+    assert not ui.video_is_playing()
+    assert media.lookup("nope") is None

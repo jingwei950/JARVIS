@@ -78,6 +78,8 @@ export type Command =
   | { type: 'ptt.down' } | { type: 'ptt.up' }
   | { type: 'camera.toggle' }
   | { type: 'hud.hold' }
+  | { type: 'media.state'; seq: number; position: number; duration: number; paused: boolean }
+  | { type: 'media.closed' }
   | { type: 'confirm.answer'; id: string; yes: boolean }
   | { type: 'settings.update'; patch: Partial<Settings> }
   | { type: 'plugin.enable'; id: string; enabled: boolean }
@@ -86,3 +88,6 @@ export type Command =
   | { type: 'routine.toggle'; id: string; enabled: boolean }
   | { type: 'routine.run' | 'routine.remove'; id: string }
   | { type: 'routines.quiet'; between: string };
+
+export interface PlayerInfo { open: boolean; media: 'video' | 'image'; src: string; audio?: string; title?: string; muted?: boolean; seq: number }
+export interface PlayerCmd { n: number; cmd: 'mute' | 'seek' | 'pause'; muted?: boolean; seconds?: number; relative?: boolean; paused?: boolean }

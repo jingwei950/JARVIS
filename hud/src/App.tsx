@@ -7,6 +7,7 @@ import { BottomLine } from './components/BottomLine';
 import { CameraCard, ConfirmBanner, HistoryPanel, LookMenu } from './components/Panels';
 import { PluginsPanel, RoutinesPanel } from './components/ManagePanels';
 import { MOTION, ReportLayer, type ReportHandle, TaskCard } from './components/Report';
+import { Player } from './components/Player';
 import { play, setSoundEnabled, unlockSound } from './lib/sound';
 import { setAccent } from './theme/tokens';
 
@@ -79,6 +80,7 @@ export default function App() {
         <h1 style={{ position: 'absolute', width: 1, height: 1, margin: 0, overflow: 'hidden', clipPath: 'inset(50%)', whiteSpace: 'nowrap' }}>JARVIS HUD</h1>
         <ChipRow soundOn={soundOn} onSound={toggleSound} onTidy={() => report.current?.tidy()} onClear={() => { send({ type: 'interrupt' }); useHud.getState().apply({ type: 'hud.clear' }); useHud.getState().setPanel(null); }} />
         <TaskCard />
+        <Player />
         <ReportLayer ref={report} motion={motion} />
         <CameraCard />
         {panel === 'history' && <HistoryPanel />}

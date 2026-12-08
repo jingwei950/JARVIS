@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { JarvisState, PluginInfo, ReportCard, RoutineInfo, ServerEvent, Settings, TaskInfo } from './api/types';
+import type { JarvisState, PlayerCmd, PlayerInfo, PluginInfo, ReportCard, RoutineInfo, ServerEvent, Settings, TaskInfo } from './api/types';
 
 export interface Message { who: 'You' | 'JARVIS'; text: string; at: string }
 
@@ -16,6 +16,8 @@ export interface HudStore {
   reportSeq: number;       // bumps on every new report so cards re-enter
   closing: boolean;
   camera: { open: boolean; source: string };
+  player: PlayerInfo | null;  // a video or picture JARVIS put on the display
+  playerCmd: PlayerCmd | null;
   confirm: { id: string; question: string } | null;
   system: { cpu: number; mem: number; net: number };
   settings: Settings;
@@ -50,6 +52,8 @@ export const useHud = create<HudStore>((set, get) => ({
   reportSeq: 0,
   closing: false,
   camera: { open: false, source: '' },
+  player: null,
+  playerCmd: null,
   confirm: null,
   system: { cpu: 0, mem: 0, net: 0 },
   settings: {},
@@ -121,6 +125,11 @@ export const useHud = create<HudStore>((set, get) => ({
         return;
       case 'hud.media':
         if (e.kind === 'camera') set({ camera: { open: !!e.open, source: String(e.source || '') } });
+        if (e.kind === 'player') {
+          if (e.cmd) set({ playerCmd: { ...(e as unknown as PlayerCmd), n: (get().playerCmd?.n || 0) + 1 } });
+          else if (e.open) set({ player: e as unknown as PlayerInfo, playerCmd: null });
+          else set({ player: null });
+        }
         return;
       case 'confirm.request':
         set({ confirm: { id: e.id, question: e.question } });
