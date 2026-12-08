@@ -56,7 +56,8 @@ def _from_pages(query: str) -> tuple[str, str] | None:
     slug = urllib.parse.quote("-".join(re.findall(r"\w+", query.lower())))
     for page in _PAGES:
         try:
-            req = urllib.request.Request(page.format(q=q, slug=slug), headers={"User-Agent": _UA, "Accept-Language": "en"})
+            req = urllib.request.Request(page.format(q=q, slug=slug),
+                                         headers={"User-Agent": _UA, "Accept-Language": "en"})
             with urllib.request.urlopen(req, timeout=4) as r:
                 hit = _first_video(r.read(800_000).decode("utf-8", "replace"))
             if hit:
