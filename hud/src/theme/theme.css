@@ -82,6 +82,3 @@ body { margin: 0; background: var(--ground); color: var(--ink); font-family: var
 .jv-edge { position: absolute; left: 0; top: 0; right: 0; bottom: 0; box-shadow: var(--edge-glow); pointer-events: none; }
 select.jv-input { cursor: pointer; } select.jv-input option { background: #05070b; color: #eaf4ff; }
 
-/* Preview ghosts show a card's real content at rest: no entrance animations, no loading spinner. */
-.ghost * { animation: none !important }
-.ghost .sp, .ghost .fl { display: none }

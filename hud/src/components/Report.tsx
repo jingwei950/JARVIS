@@ -320,88 +320,64 @@ function Card({ p, motion, onMove, onFront, onSize }: CardProps) {
 }
 
 // --- preview ghosts ------------------------------------------------------------------------
-// One ghost per card: its real content plus a readout, sized like the card, flying in from anywhere on the screen to the spot where the card will land.
+// The JARVIS HUD design's preview, as designed: nine faint cards (bar charts, figures, a picture,
+// text) scattered at random over the screen blink in one after another, each fading in from its top
+// edge down while drifting outward from the middle, then fade away as the real cards land.
 
-interface Ghost { key: string; x: number; y: number; w: number; h: number; card: ReportCard; wait: number; arrive: number; fx: number; fy: number; vx: number; vy: number }
+interface Ghost { x: number; y: number; w: number; h: number; kind: 'bars' | 'stat' | 'text' | 'img'; bars: number[]; stat: string }
 
-// Spread points over the whole screen: one per cell of a 4 × 3 grid, cells shuffled, a random spot
-// inside each, so the ghosts start from everywhere rather than one area.
-function scatter(n: number): { x: number; y: number }[] {
-  const cells = Array.from({ length: 12 }, (_, i) => i).sort(() => Math.random() - 0.5);
-  return Array.from({ length: n }, (_, i) => {
-    const c = cells[i % 12];
-    return { x: (c % 4) * 360 + Math.random() * 300, y: 70 + Math.floor(c / 4) * 270 + Math.random() * 210 };
+const GHOST_KINDS: Ghost['kind'][] = ['bars', 'stat', 'bars', 'img', 'text', 'bars', 'stat', 'text', 'bars'];
+const GHOST_STATS = ['≈86', 'S$26', '41 H'];
+
+function makeGhosts(): Ghost[] {
+  const boxes: number[][] = [], out: Ghost[] = [];
+  let ns = 0;
+  GHOST_KINDS.forEach((kind, i) => {
+    const w = Math.round(kind === 'stat' ? 150 + Math.random() * 30 : 170 + Math.random() * 70);
+    const h = Math.round(kind === 'text' ? 104 + Math.random() * 20 : 112 + Math.random() * 44);
+    let best = [110, 104], least = Infinity;
+    for (let n = 0; n < 30 && least > 0; n++) {
+      const x = 110 + Math.random() * (1010 - w), y = 104 + Math.random() * (530 - h);
+      let hit = 0;
+      boxes.forEach((b) => {
+        const ox = Math.min(x + w, b[0] + b[2]) - Math.max(x, b[0]) + 16, oy = Math.min(y + h, b[1] + b[3]) - Math.max(y, b[1]) + 16;
+        if (ox > 0 && oy > 0) hit += ox * oy;
+      });
+      if (hit < least) { least = hit; best = [x, y]; }
+    }
+    boxes.push([best[0], best[1], w, h]);
+    const bars = kind === 'bars' ? Array.from({ length: 4 + (i % 2) }, () => Math.round(22 + Math.random() * 74)) : [];
+    out.push({ x: Math.round(best[0]), y: Math.round(best[1]), w, h, kind, bars, stat: kind === 'stat' ? GHOST_STATS[ns++ % GHOST_STATS.length] : '' });
   });
+  return out;
 }
 
-// Readouts for the ghosts: a little bar chart, a trace and figures, made up fresh each time.
-function ghostData() {
-  const r = (lo: number, hi: number) => lo + Math.random() * (hi - lo);
-  return {
-    bars: Array.from({ length: 7 + Math.floor(r(0, 5)) }, () => r(0.15, 1)),
-    trace: Array.from({ length: 14 }, () => r(0.1, 0.95)),
-    nums: [`${Math.floor(r(10, 99))}.${Math.floor(r(0, 9))}%`, `0x${Math.floor(r(4096, 65535)).toString(16).toUpperCase()}`, `${Math.floor(r(100, 999))} MS`],
-  };
-}
-
-function GhostReadout({ d }: { d: ReturnType<typeof ghostData> }) {
-  const pts = d.trace.map((v, i) => `${(i / (d.trace.length - 1)) * 100},${(1 - v) * 30 + 2}`).join(' ');
-  return (
-    <div style={{ flex: 'none', display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 8, borderTop: '1px solid rgba(143,208,255,0.18)' }}>
-      <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', height: 34 }}>
-        <div style={{ flex: 1, height: '100%', display: 'flex', alignItems: 'flex-end', gap: 3 }}>
-          {d.bars.map((v, i) => <div key={i} style={{ flex: 1, height: `${v * 100}%`, background: i === d.bars.length - 1 ? 'var(--accent)' : 'var(--ink)', opacity: 0.85 }} />)}
-        </div>
-        <svg viewBox="0 0 100 34" preserveAspectRatio="none" style={{ flex: 1, height: '100%' }}>
-          <polyline points={pts} fill="none" stroke="var(--ink)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
-        </svg>
-      </div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, lineHeight: '12px', letterSpacing: '0.08em', color: 'var(--ink-label)', fontVariantNumeric: 'tabular-nums' }}>
-        {d.nums.map((n) => <span key={n}>{n}</span>)}
-      </div>
-    </div>
-  );
-}
-
-function GhostBox({ g }: { g: Ghost }) {
+function GhostBox({ g, i, motion }: { g: Ghost; i: number; motion: Motion }) {
   const el = useRef<HTMLDivElement>(null);
-  const data = useRef(ghostData()).current;
   useLayoutEffect(() => {
     const node = el.current;
     if (!node?.animate) return;
-    // Each ghost comes in from a random direction along a random curve, every time, and settles
-    // where its card will land.
-    // Start and turn points are spread over the whole screen (see scatter), relative to the landing spot.
-    const sx = g.fx - g.x, sy = g.fy - g.y, mx = g.vx - g.x, my = g.vy - g.y;
-    const rot = (Math.random() - 0.5) * 14, sc = 0.45 + Math.random() * 0.3;
-    const travel = Math.max(260, g.arrive - g.wait), fade = 260, total = travel + fade;
-    node.animate({
-      transform: [
-        `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) rotate(${rot.toFixed(1)}deg) scale(${sc.toFixed(2)})`,
-        `translate(${mx.toFixed(1)}px, ${my.toFixed(1)}px) rotate(${(rot * 0.4).toFixed(1)}deg) scale(${(sc + 0.3).toFixed(2)})`,
-        'translate(0px, 0px) rotate(0deg) scale(1)',
-      ],
-      offset: [0, 0.45, 1],
-    }, { duration: travel, delay: g.wait, easing: 'cubic-bezier(0.45, 0.05, 0.3, 1)', fill: 'both' });
-    node.animate({ opacity: [0, 0.85, 0.85, 0], offset: [0, 0.06, travel / total, 1] }, { duration: total, delay: g.wait, easing: 'linear', fill: 'both' });
+    let ox = (g.x + g.w / 2 - 720) / 720, oy = (g.y + g.h / 2 - 450) / 450;
+    const ol = Math.hypot(ox, oy);
+    if (ol < 0.08) { ox = 0; oy = -1; } else { ox /= ol; oy /= ol; }
+    const far = motion.travel * 0.5, dur = motion.speed * 1.1, wait = i * motion.speed * 0.13;
+    node.animate({ opacity: [0, 0.8, 0.8, 0], offset: [0, 0.12, 0.6, 1] }, { duration: dur, delay: wait, easing: 'ease-in-out' });
+    node.animate({ transform: [`translate(${(-ox * far).toFixed(1)}px, ${(-oy * far).toFixed(1)}px) scale(0.97)`, `translate(${(ox * far * 0.5).toFixed(1)}px, ${(oy * far * 0.5).toFixed(1)}px) scale(1)`] }, { duration: dur, delay: wait, easing: 'cubic-bezier(0.22, 0.61, 0.36, 1)', fill: 'backwards' });
+    node.animate(maskFrames(), { duration: dur * 0.55, delay: wait, easing: 'cubic-bezier(0.3, 0.4, 0.4, 1)', fill: 'backwards' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const c = g.card;
-  // The ghost carries the card's real content, fainter, with a live-looking readout under it.
+  const line = (w: string, h = 3, c = 'rgba(207,228,247,0.55)') => <div style={{ flex: 'none', width: w, height: h, background: c }} />;
   return (
-    <div ref={el} className="ghost" style={{ position: 'absolute', left: g.x, top: g.y, width: g.w, height: g.h, boxSizing: 'border-box', padding: '14px 16px', background: 'var(--preview-plate)', border: '1px solid rgba(143,208,255,0.35)', opacity: 0, display: 'flex', flexDirection: 'column', gap: 8, overflow: 'hidden', transformOrigin: 'center' }}>
-      <div style={label}>{c.label}</div>
-      <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: c.kind === 'hbars' ? 10 : 8, overflow: 'hidden' }}>
-        {c.kind === 'video' ? (
-          <>
-            <div style={{ flex: 1, minHeight: 0, background: 'repeating-linear-gradient(135deg, rgba(143,208,255,0.16) 0px, rgba(143,208,255,0.16) 8px, rgba(143,208,255,0.05) 8px, rgba(143,208,255,0.05) 16px)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <div style={{ width: 0, height: 0, borderTop: '16px solid transparent', borderBottom: '16px solid transparent', borderLeft: '26px solid var(--ink)', marginLeft: 6 }} />
-            </div>
-            {c.title && <span style={{ ...body, flex: 'none' }}>{c.title}</span>}
-          </>
-        ) : <Body card={c} />}
-      </div>
-      <GhostReadout d={data} />
+    <div ref={el} style={{ position: 'absolute', left: g.x, top: g.y, width: g.w, height: g.h, boxSizing: 'border-box', padding: '10px 12px', background: 'rgba(70,120,180,0.2)', opacity: 0, display: 'flex', flexDirection: 'column', gap: 8, overflow: 'hidden' }}>
+      {line('58%', 4, 'rgba(156,195,230,0.75)')}
+      {g.kind === 'bars' && (
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'flex-end', gap: 8, padding: '0 6px' }}>
+          {g.bars.map((b, j) => <div key={j} style={{ flex: 1, height: `${b}%`, background: '#EAF4FF' }} />)}
+        </div>
+      )}
+      {g.kind === 'stat' && (<><span style={{ fontFamily: "'Barlow Condensed', 'Arial Narrow', sans-serif", fontWeight: 700, fontSize: 44, lineHeight: '46px' }}>{g.stat}</span>{line('82%')}{line('54%')}</>)}
+      {g.kind === 'text' && (<>{line('70%', 9, '#EAF4FF')}{line('96%')}{line('88%')}{line('92%')}{line('61%')}</>)}
+      {g.kind === 'img' && <div style={{ flex: 1, minHeight: 0, background: 'repeating-linear-gradient(135deg, rgba(143,208,255,0.34) 0px, rgba(143,208,255,0.34) 8px, rgba(143,208,255,0.1) 8px, rgba(143,208,255,0.1) 16px)' }} />}
     </div>
   );
 }
@@ -473,16 +449,8 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
     setPlaced(jitter);
     setShown(0);
     const preview = !quick && motion.preview;
-    // Ghosts fly to where their cards land, arriving just as each card appears (cards land left to right).
-    const first = preview ? motion.speed * 1.7 : 160;
-    if (preview) {
-      const targets = layout(cards, jitter).sort((a, b) => a.x - b.x || a.y - b.y);
-      const from = scatter(targets.length), via = scatter(targets.length);
-      setGhosts(targets.map((p, k) => ({ key: p.key, x: p.x, y: p.y, w: p.w, h: p.h, card: p.card,
-        wait: k * motion.speed * 0.06, arrive: first + k * motion.gap,
-        fx: from[k].x - p.w / 2, fy: from[k].y - p.h / 2, vx: via[k].x - p.w / 2, vy: via[k].y - p.h / 2 })));
-      later(() => setGhosts([]), first + targets.length * motion.gap + 500);
-    } else setGhosts([]);
+    setGhosts(preview ? makeGhosts() : []);
+    if (preview) later(() => setGhosts([]), motion.speed * 2.14 + 300);
     landing.current = true;
     play('rise');
     later(() => {
@@ -496,7 +464,7 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
         else { landing.current = false; later(() => play('done'), motion.speed + 80); }
       };
       land();
-    }, quick ? 0 : first);
+    }, quick ? 0 : preview ? motion.speed * 0.8 : 160);
     return clearTimers;
     // A report re-enters only when a new one arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -535,7 +503,7 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
   return (
     <>
       <div aria-hidden="true" style={{ position: 'absolute', left: 0, top: 0, width: 1440, height: 900, zIndex: 1, pointerEvents: 'none' }}>
-        {ghosts.map((g) => <GhostBox key={`${seq}-${g.key}`} g={g} />)}
+        {ghosts.map((g, i) => <GhostBox key={`${seq}-${i}`} g={g} i={i} motion={motion} />)}
       </div>
       <div onPointerDownCapture={() => setTouched((n) => n + 1)} style={{ position: 'absolute', left: 0, top: 0, width: 1440, height: 900, zIndex: 2, opacity: closing ? 0 : 1, transition: 'opacity 0.22s ease-out', pointerEvents: 'none' }}>
         {list.filter((p) => visible.has(p.key)).map((p) => (
@@ -547,18 +515,36 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
 });
 
 export function TaskCard() {
-  const task = useHud((s) => s.task);
+  const live = useHud((s) => s.task);
   const el = useRef<HTMLDivElement>(null);
   const shownOnce = useRef(false);
+  // As in the HUD design: the card glides in like the report cards, and when the work is done it
+  // drops away (the "out" animation) before it goes.
+  const [task, setTask] = useState(live);
+  const [leaving, setLeaving] = useState(false);
+  useEffect(() => {
+    if (live) { setTask(live); setLeaving(false); return; }
+    if (!task) return;
+    setLeaving(true);
+    const t = window.setTimeout(() => { setTask(null); setLeaving(false); }, 420);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live]);
   useEffect(() => {
     if (task && !shownOnce.current) { shownOnce.current = true; play('dock'); window.setTimeout(() => play('card'), 250); }
     if (!task) shownOnce.current = false;
+  }, [task]);
+  useLayoutEffect(() => {
+    if (task && el.current && !el.current.dataset.entered) {
+      el.current.dataset.entered = '1';
+      enter(el.current, 210, 425, MOTION);
+    }
   }, [task]);
   if (!task) return null;
   const pct = Math.round(task.progress * 100);
   const sec = task.elapsed ?? 0;
   return (
-    <div ref={el} className="card" data-card="task" style={{ position: 'absolute', left: 48, top: 350, zIndex: 3, width: 324, boxSizing: 'border-box', padding: '14px 16px', border: '1px solid rgba(143,208,255,0.75)', background: 'rgba(5,9,15,0.86)', boxShadow: '0 0 14px rgba(110,180,255,0.25), inset 0 0 18px rgba(110,180,255,0.06)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+    <div ref={el} className={leaving ? 'out' : undefined} data-card="task" style={{ position: 'absolute', left: 48, top: 350, zIndex: 3, width: 324, boxSizing: 'border-box', padding: '14px 16px', border: '1px solid rgba(143,208,255,0.75)', background: 'rgba(5,9,15,0.86)', boxShadow: '0 0 14px rgba(110,180,255,0.25), inset 0 0 18px rgba(110,180,255,0.06)', display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, lineHeight: '16px', fontWeight: 600, letterSpacing: '0.1em', color: 'var(--ink-label)' }}>
         <span>REPORT // ACTIVE</span>
         <span style={{ fontVariantNumeric: 'tabular-nums' }}>{`${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`}</span>
