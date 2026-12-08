@@ -320,9 +320,19 @@ function Card({ p, motion, onMove, onFront, onSize }: CardProps) {
 }
 
 // --- preview ghosts ------------------------------------------------------------------------
-// One ghost per card: its real content plus a readout, sized like the card, flying in from a random direction to the spot where the card will land.
+// One ghost per card: its real content plus a readout, sized like the card, flying in from anywhere on the screen to the spot where the card will land.
 
-interface Ghost { key: string; x: number; y: number; w: number; h: number; card: ReportCard; wait: number; arrive: number }
+interface Ghost { key: string; x: number; y: number; w: number; h: number; card: ReportCard; wait: number; arrive: number; fx: number; fy: number; vx: number; vy: number }
+
+// Spread points over the whole screen: one per cell of a 4 × 3 grid, cells shuffled, a random spot
+// inside each, so the ghosts start from everywhere rather than one area.
+function scatter(n: number): { x: number; y: number }[] {
+  const cells = Array.from({ length: 12 }, (_, i) => i).sort(() => Math.random() - 0.5);
+  return Array.from({ length: n }, (_, i) => {
+    const c = cells[i % 12];
+    return { x: (c % 4) * 360 + Math.random() * 300, y: 70 + Math.floor(c / 4) * 270 + Math.random() * 210 };
+  });
+}
 
 // Readouts for the ghosts: a little bar chart, a trace and figures, made up fresh each time.
 function ghostData() {
@@ -361,9 +371,8 @@ function GhostBox({ g }: { g: Ghost }) {
     if (!node?.animate) return;
     // Each ghost comes in from a random direction along a random curve, every time, and settles
     // where its card will land.
-    const ang = Math.random() * Math.PI * 2, far = 220 + Math.random() * 260, bend = (Math.random() - 0.5) * 260;
-    const sx = Math.cos(ang) * far, sy = Math.sin(ang) * far;
-    const mx = sx * 0.45 - Math.sin(ang) * bend, my = sy * 0.45 + Math.cos(ang) * bend;
+    // Start and turn points are spread over the whole screen (see scatter), relative to the landing spot.
+    const sx = g.fx - g.x, sy = g.fy - g.y, mx = g.vx - g.x, my = g.vy - g.y;
     const rot = (Math.random() - 0.5) * 14, sc = 0.45 + Math.random() * 0.3;
     const travel = Math.max(260, g.arrive - g.wait), fade = 260, total = travel + fade;
     node.animate({
@@ -372,9 +381,9 @@ function GhostBox({ g }: { g: Ghost }) {
         `translate(${mx.toFixed(1)}px, ${my.toFixed(1)}px) rotate(${(rot * 0.4).toFixed(1)}deg) scale(${(sc + 0.3).toFixed(2)})`,
         'translate(0px, 0px) rotate(0deg) scale(1)',
       ],
-      offset: [0, 0.5, 1],
-    }, { duration: travel, delay: g.wait, easing: 'cubic-bezier(0.3, 0.6, 0.3, 1)', fill: 'both' });
-    node.animate({ opacity: [0, 0.85, 0.85, 0], offset: [0, 0.15, travel / total, 1] }, { duration: total, delay: g.wait, easing: 'linear', fill: 'both' });
+      offset: [0, 0.45, 1],
+    }, { duration: travel, delay: g.wait, easing: 'cubic-bezier(0.45, 0.05, 0.3, 1)', fill: 'both' });
+    node.animate({ opacity: [0, 0.85, 0.85, 0], offset: [0, 0.06, travel / total, 1] }, { duration: total, delay: g.wait, easing: 'linear', fill: 'both' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const c = g.card;
@@ -465,11 +474,13 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
     setShown(0);
     const preview = !quick && motion.preview;
     // Ghosts fly to where their cards land, arriving just as each card appears (cards land left to right).
-    const first = preview ? motion.speed * 1.2 : 160;
+    const first = preview ? motion.speed * 1.7 : 160;
     if (preview) {
       const targets = layout(cards, jitter).sort((a, b) => a.x - b.x || a.y - b.y);
+      const from = scatter(targets.length), via = scatter(targets.length);
       setGhosts(targets.map((p, k) => ({ key: p.key, x: p.x, y: p.y, w: p.w, h: p.h, card: p.card,
-        wait: k * motion.speed * 0.06, arrive: first + k * motion.gap })));
+        wait: k * motion.speed * 0.06, arrive: first + k * motion.gap,
+        fx: from[k].x - p.w / 2, fy: from[k].y - p.h / 2, vx: via[k].x - p.w / 2, vy: via[k].y - p.h / 2 })));
       later(() => setGhosts([]), first + targets.length * motion.gap + 500);
     } else setGhosts([]);
     landing.current = true;
