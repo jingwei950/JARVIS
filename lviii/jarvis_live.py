@@ -986,6 +986,16 @@ class JarvisLive:
             except Exception:
                 pass
 
+    def _opening_brief_on(self) -> bool:
+        """Is the opening briefing switched on (the routine, or the old setting)?"""
+        try:
+            if self._routines is not None:
+                found = self._routines.find_builtin("briefing")
+                return bool(found and found.get("enabled"))
+            return bool(get_brief_enabled())
+        except Exception:
+            return False
+
     def _routine_ready(self) -> bool:
         if not getattr(self, "session", None) or not getattr(self, "_loop", None):
             return False
@@ -2857,7 +2867,13 @@ class JarvisLive:
                             self.ui.write_log(
                                 "SYS: Wake word could not start — listening normally instead. "
                                 "Turn WAKE WORD off and on in CONTROLS to set it up again.")
-                    if self._wake_enabled and wake_ok and (first_connect or not self._awake):
+                    # The opening briefing wakes JARVIS on launch: it comes up awake,
+                    # gives the briefing, and the sleep watch puts it to sleep after
+                    # the usual quiet. (It used to come up asleep and skip it.)
+                    brief_wakes = first_connect and self._opening_brief_on()
+                    if brief_wakes:
+                        self._last_user_speech = time.monotonic()
+                    if self._wake_enabled and wake_ok and not brief_wakes and (first_connect or not self._awake):
                         self._awake = False
                         self.ui.set_state("SLEEPING")
                         self.ui.write_log("SYS: JARVIS online — sleeping. Say 'Hey Jarvis' to wake me.")
