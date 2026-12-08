@@ -78,9 +78,23 @@ class HudUI:
         return bool(self._a.muted)
 
     def set_state(self, state: str) -> None:
+        was = getattr(self, "_state", "")
         self._state = str(state).upper()
         self._showing_listening = False
         self._a.set_state(STATES.get(self._state, "standby"))
+        if self._state == "SLEEPING" and was != "SLEEPING":
+            self._rest()
+
+    def _rest(self) -> None:
+        """Asleep: back to the resting HUD. The HUD drops its widgets on the sleeping state; here a
+        search still loading is ended (no progress card or late TikTok comes back) and a video stops."""
+        s = self.__dict__.get("_search")
+        if s:
+            s["shown"] = True
+            s["id"] = -1
+        self.bus.emit("hud.task", {"title": "", "progress": 1, "done": True})
+        if self.__dict__.get("_media"):
+            self.stop_video()
 
     def set_audio_level(self, level: float) -> None:
         """The old loop sends the mic level while listening and the voice level while speaking."""
