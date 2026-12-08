@@ -452,7 +452,7 @@ TOOL_DECLARATIONS = [
             "('Hey Jarvis') or the HUD's wake button, and the HUD shows SLEEPING. Use "
             "when the user says they are done and asks it to sleep: 'go to sleep', "
             "'sleep mode', 'goodnight Jarvis', 'you can rest now', in any language. "
-            "Say one short goodnight line; the sleep starts once it has been heard. "
+            "Say one short goodnight line (never how to wake you); the sleep starts once it has been heard. "
             "NOT for quitting the program (that is shutdown_jarvis)."
         ),
         "parameters": {
@@ -1747,7 +1747,7 @@ class JarvisLive:
                     self._turn_done_event.clear()   # wait for THIS reply (the goodnight) to finish
                 self._keep_task(asyncio.create_task(self._sleep_after_reply()))
                 result = ("Going to sleep once this reply has been spoken. Say one short goodnight line "
-                          "and mention they can say 'Hey Jarvis' to wake you. Ask nothing.")
+                          "only. Do not explain how to wake you and ask nothing.")
 
             elif name == "shutdown_jarvis":
                 self.ui.write_log("SYS: Shutdown requested.")

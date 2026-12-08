@@ -105,6 +105,11 @@ export const useHud = create<HudStore>((set, get) => ({
         // Going to sleep puts the HUD back to its resting state: widgets and progress card go.
         const sleeping = e.state === 'sleeping' && get().state !== 'sleeping';
         if (sleeping) { patch.heard = ''; patch.task = null; }
+        // SETUP's "Awake now" switch follows the state.
+        const prefs = get().prefs as { wake?: { awake?: boolean } } | null;
+        if (prefs?.wake && prefs.wake.awake !== (e.state !== 'sleeping')) {
+          patch.prefs = { ...prefs, wake: { ...prefs.wake, awake: e.state !== 'sleeping' } } as HudStore['prefs'];
+        }
         set(patch);
         if (sleeping && get().cards.length) get().apply({ type: 'hud.clear' });
         return;

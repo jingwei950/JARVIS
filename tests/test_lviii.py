@@ -253,3 +253,15 @@ def test_search_progress_then_widgets(a: Assistant, monkeypatch: pytest.MonkeyPa
     assert late.wait(5)
     last = [e for e in ev if e["type"] == "hud.report"][-1]
     assert last["if_showing"] == "summary" and [c["kind"] for c in last["cards"]] == ["image"]
+
+
+def test_listening_while_asleep_stays_sleeping(a: Assistant) -> None:
+    ev = events(a)
+    ui = L.HudUI(a)
+    ui.wake_get_state = lambda: {"enabled": True, "awake": False, "ready": True}
+    ui.set_state("SLEEPING")
+    ui.set_state("LISTENING")  # the goodnight line's audio ending
+    assert [e["state"] for e in ev if e["type"] == "state"][-2:] == ["sleeping", "sleeping"]
+    ui.wake_get_state = lambda: {"enabled": True, "awake": True, "ready": True}
+    ui.set_state("LISTENING")
+    assert [e["state"] for e in ev if e["type"] == "state"][-1] == "standby"

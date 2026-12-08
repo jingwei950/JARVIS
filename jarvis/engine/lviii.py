@@ -79,11 +79,23 @@ class HudUI:
 
     def set_state(self, state: str) -> None:
         was = getattr(self, "_state", "")
-        self._state = str(state).upper()
+        state = str(state).upper()
+        # Asleep stays asleep: the old loop says LISTENING whenever a reply's audio ends (the
+        # goodnight line's last chunks too), which put the HUD back to STANDBY while sleeping.
+        if state == "LISTENING" and self._asleep():
+            state = "SLEEPING"
+        self._state = state
         self._showing_listening = False
         self._a.set_state(STATES.get(self._state, "standby"))
         if self._state == "SLEEPING" and was != "SLEEPING":
             self._rest()
+
+    def _asleep(self) -> bool:
+        try:
+            st = self.wake_get_state() or {}
+        except Exception:  # noqa: BLE001
+            return False
+        return bool(st.get("enabled")) and st.get("awake") is False
 
     def _rest(self) -> None:
         """Asleep: back to the resting HUD. The HUD drops its widgets on the sleeping state; here a
