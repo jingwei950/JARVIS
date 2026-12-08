@@ -197,12 +197,15 @@ def download_tiktok(video: dict[str, str], timeout: float = 45.0) -> Path | None
     folder.mkdir(parents=True, exist_ok=True)
     url = video.get("url") or f"https://www.tiktok.com/@_/video/{vid}"
     opts = {"quiet": True, "no_warnings": True, "noplaylist": True, "socket_timeout": timeout / 3,
-            "format": "best[ext=mp4][vcodec!=none][acodec!=none]/best[ext=mp4]/best",
+            "format": "best[ext=mp4][vcodec^=h264][filesize<?20M]/best[ext=mp4][filesize<?20M]/best[ext=mp4]",
             "outtmpl": str(folder / "%(id)s.%(ext)s"), "overwrites": True}
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
             got = Path(ydl.prepare_filename(info))
+        caption = str((info or {}).get("description") or (info or {}).get("title") or "").strip()
+        if caption and not video.get("title"):
+            video["title"] = caption  # the card's caption, when the search gave none
     except Exception as e:  # noqa: BLE001 — the embed card stays
         log.info("tiktok download failed: %s", e)
         return None
