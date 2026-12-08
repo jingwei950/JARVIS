@@ -14,7 +14,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any
 
@@ -154,26 +154,36 @@ def find_tiktok(query: str) -> dict[str, str] | None:
     return video
 
 
+def _pictures(query: str) -> list[dict[str, Any]]:
+    found = _ws().image_results(query, 6) or []
+    return local_images([i for i in found if str(i.get("image", "")).startswith("https://")])
+
+
+def start(query: str) -> dict[str, Future]:
+    """Start fetching pages, pictures (downloaded) and a TikTok for a query, in the background.
+
+    Started as soon as a web search begins, so the widgets are ready when JARVIS starts answering."""
+    ws = _ws()
+    pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="search-media")
+    jobs = {"pages": pool.submit(ws.search_results, query, 6), "images": pool.submit(_pictures, query),
+            "video": pool.submit(find_tiktok, query)}
+    pool.shutdown(wait=False)
+    return jobs
+
+
+def result(jobs: dict[str, Future], name: str, empty: Any = None) -> Any:
+    """A finished part's value, or ``empty`` if it failed or isn't done."""
+    f = jobs.get(name)
+    if f is None or not f.done() or f.exception():
+        return empty
+    return f.result() or empty
+
+
 def gather(query: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str] | None]:
     """(pages, pictures, tiktok) for a query; each part is empty when its fetch fails or is slow."""
-    ws = _ws()
-    pool = ThreadPoolExecutor(max_workers=3)
-    jobs = {
-        "pages": pool.submit(ws.search_results, query, 6),
-        "images": pool.submit(ws.image_results, query, 6),
-        "video": pool.submit(find_tiktok, query),
-    }
-    wait(list(jobs.values()), timeout=DEADLINE)
-    pool.shutdown(wait=False, cancel_futures=True)
-
-    def got(name: str, empty: Any) -> Any:
-        f = jobs[name]
-        if not f.done() or f.exception():
-            return empty
-        return f.result() or empty
-
-    images = [i for i in got("images", []) if str(i.get("image", "")).startswith("https://")]
-    return got("pages", []), local_images(images), got("video", None)
+    jobs = start(query)
+    wait(list(jobs.values()), timeout=DEADLINE + 4)
+    return result(jobs, "pages", []), result(jobs, "images", []), result(jobs, "video")
 
 
 def _fetch_image(im: dict[str, Any], folder: Path, timeout: float) -> dict[str, Any] | None:

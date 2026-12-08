@@ -114,9 +114,19 @@ def test_news_weather_and_search_widgets(a: Assistant, monkeypatch: pytest.Monke
     ui.show_weather(WEATHER)
     assert [e.get("close_after") for e in ev if e["type"] == "hud.report"][-2:] == [60_000, 60_000]
 
+    from concurrent.futures import Future
+
     import jarvis.engine.web_media as wm
-    monkeypatch.setattr(wm, "gather", lambda q: ([{"title": "VR guide", "url": "https://x.com/a"}], [],
-                                                 {"id": "1", "author": "a", "title": "t", "url": "u"}))
+
+    def ready(v):
+        f: Future = Future()
+        f.set_result(v)
+        return f
+
+    monkeypatch.setattr(wm, "start", lambda q: {"pages": ready([{"title": "VR guide", "url": "https://x.com/a"}]),
+                                                "images": ready([]),
+                                                "video": ready({"id": "1", "author": "a", "title": "t", "url": "u"})})
+    monkeypatch.setattr(wm, "download_tiktok", lambda v: None)
     done = threading.Event()
     a.bus.subscribe(lambda e: e["type"] == "hud.report" and done.set())
     ui.show_search("search", "VR", "VR is virtual reality.")
@@ -209,3 +219,37 @@ def test_tiktok_file_replaces_embed(a: Assistant, monkeypatch: pytest.MonkeyPatc
     card = e["cards"][0]
     assert e["replace_only"] and e["append"] and card["id"] == "tiktok" and card["file"] is True
     assert card["src"].startswith("/media/") and card["src"].endswith("/123.mp4")
+
+
+def test_search_progress_then_widgets(a: Assistant, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    from concurrent.futures import Future
+
+    import jarvis.engine.web_media as wm
+
+    def done(v):
+        f: Future = Future()
+        f.set_result(v)
+        return f
+
+    slow: Future = Future()
+    monkeypatch.setattr(wm, "start", lambda q: {"pages": done([{"title": "VR guide", "url": "https://x.com/a"}]),
+                                                "images": slow, "video": done(None)})
+    ev = events(a)
+    ui = L.HudUI(a)
+    ui.search_started("search", "VR")
+    shown = threading.Event()
+    a.bus.subscribe(lambda e: e["type"] == "hud.report" and shown.set())
+    ui.show_search("search", "VR", "VR is virtual reality.")
+    assert shown.wait(5)
+    tasks = [e for e in ev if e["type"] == "hud.task"]
+    assert tasks and tasks[0]["title"] == "WEB SEARCH" and tasks[-1].get("done") is True
+    first = [e for e in ev if e["type"] == "hud.report"][0]
+    assert [c["kind"] for c in first["cards"]] == ["text", "news"]
+    # a picture that arrives later joins the widgets, only while they are up
+    late = threading.Event()
+    a.bus.subscribe(lambda e: e["type"] == "hud.report" and e.get("append") and late.set())
+    slow.set_result([{"image": "https://x/i.jpg", "title": "pic"}])
+    assert late.wait(5)
+    last = [e for e in ev if e["type"] == "hud.report"][-1]
+    assert last["if_showing"] == "summary" and [c["kind"] for c in last["cards"]] == ["image"]

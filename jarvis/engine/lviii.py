@@ -150,28 +150,120 @@ class HudUI:
                 return
         self._report([{"kind": "text", "label": label[:48], "body": body[:900]}], False)
 
+    # --- web search: a progress widget while it runs, then the widgets as JARVIS answers ---
+
+    def search_started(self, mode: Any, query: Any) -> None:
+        """A web search has begun: show the progress widget and start fetching its media now."""
+        mode, query = str(mode or "search").lower(), str(query or "").strip()
+        sid = self.__dict__.get("_search_seq", 0) + 1
+        self._search_seq = sid
+        jobs: dict[str, Any] = {}
+        if mode != "news" and query:
+            try:
+                from .web_media import start
+                jobs = start(query)
+            except Exception as e:  # noqa: BLE001 — the search itself still runs
+                log.info("search prefetch: %s", e)
+        self._search = {"id": sid, "query": query, "jobs": jobs, "t0": time.monotonic(), "shown": False}
+        title = "NEWS SEARCH" if mode == "news" else "WEB SEARCH"
+        threading.Thread(target=self._search_progress, args=(sid, title, query, jobs), name="search-progress",
+                         daemon=True).start()
+
+    def _search_progress(self, sid: int, title: str, query: str, jobs: dict[str, Any]) -> None:
+        t0 = time.monotonic()
+        while True:
+            s = self.__dict__.get("_search") or {}
+            if s.get("id") != sid or s.get("shown"):
+                return
+            el = time.monotonic() - t0
+            if el > 30:
+                self.search_finished(sid)
+                return
+            done = [k for k, f in jobs.items() if f.done()]
+            pages = jobs.get("pages")
+            n = len((pages.result() or []) if pages is not None and pages.done() and not pages.exception() else [])
+            if not jobs:
+                step, prog = "Searching the web", min(0.9, 0.1 + el / 10)
+            elif "pages" not in done:
+                step, prog = "Searching the web", min(0.35, 0.08 + el / 12)
+            elif "images" not in done:
+                step, prog = f"Reading {n} page{'s' if n != 1 else ''}", 0.5 + min(0.1, el / 60)
+            elif "video" not in done:
+                step, prog = "Collecting pictures · finding a TikTok", 0.72 + min(0.1, el / 60)
+            else:
+                step, prog = "Writing the answer", min(0.95, 0.88 + el / 200)
+            self.bus.emit("hud.task", {"title": title, "step": step, "progress": prog,
+                                       "sources": max(1, n), "source": query.upper()[:28], "elapsed": int(el)})
+            time.sleep(0.35)
+
+    def search_finished(self, sid: int | None = None) -> None:
+        """Clear the progress widget (the widgets are showing, or the search failed)."""
+        s = self.__dict__.get("_search") or {}
+        if sid is not None and s.get("id") != sid:
+            return
+        s["shown"] = True
+        self.bus.emit("hud.task", {"title": "", "progress": 1, "done": True})
+
     def show_search(self, mode: Any, query: Any, text: Any) -> None:
-        """Search results as several widgets: news stories, or a summary with a TikTok, pictures and pages."""
+        """Search results as several widgets: news stories, or a summary with a TikTok, pictures and pages.
+
+        Shown straight away with whatever has arrived (the search was prefetched when it began), so
+        the widgets are there as JARVIS starts to answer; a picture or TikTok still loading joins later."""
         mode, query, text = str(mode or "search").lower(), str(query or "").strip(), str(text or "")
+        s = self.__dict__.get("_search") or {}
         if mode == "news" or not query:
+            self.search_finished(s.get("id"))
             self.show_content(f"{mode.upper()} — {query[:38]}" if query else mode.upper(), text)
             return
+        jobs = s.get("jobs") if s.get("query") == query and s.get("jobs") else None
+        sid = s.get("id")
 
         def build() -> None:
+            nonlocal jobs
+            from concurrent.futures import wait
+
+            from jarvis.core import media
+
+            from .web_media import result, start
             try:
-                from .web_media import gather
-                pages, images, video = gather(query)
+                if jobs is None:
+                    jobs = start(query)
+                wait([jobs["pages"]], timeout=2.5)       # the pages are quick and make most of the cards
+                wait(list(jobs.values()), timeout=1.0)   # a moment for the rest
             except Exception as e:  # noqa: BLE001 — the summary still shows
                 log.info("search widgets: %s", e)
-                pages, images, video = [], [], None
-            from jarvis.core import media
-            for im in images:
-                if im.get("file"):
-                    im["image"] = media.share(im["file"])
-            self.bus.emit("hud.report", {"cards": cards.search_cards(query, text, pages, images, video),
-                                         "append": False})
+                jobs = jobs or {}
+
+            def pictures() -> list[dict[str, Any]]:
+                ims = result(jobs, "images", [])
+                for im in ims:
+                    if im.get("file"):
+                        im["image"] = media.share(im["file"])
+                return ims
+
+            pages, video = result(jobs, "pages", []), result(jobs, "video")
+            ims = pictures()
+            built = cards.search_cards(query, text, pages, ims, video)
+            self.search_finished(sid)
+            if not built:
+                return
+            self.bus.emit("hud.report", {"cards": built, "append": False})
             if video:
                 self._play_tiktok_file(query, video)
+            late = [k for k in ("images", "video") if k in jobs and not jobs[k].done()]
+            if not late:
+                return
+            wait([jobs[k] for k in late], timeout=12)
+            late_ims = pictures() if "images" in late else []
+            v = result(jobs, "video") if "video" in late else None
+            if not late_ims and not v:
+                return
+            more = [c for c in cards.search_cards(query, "", [], late_ims, v) if c.get("kind") in ("image", "video")]
+            if more:
+                # if_showing: only while these widgets are still up.
+                self.bus.emit("hud.report", {"cards": more, "append": True, "if_showing": built[0].get("id")})
+            if v:
+                self._play_tiktok_file(query, v)
 
         threading.Thread(target=build, name="search-widgets", daemon=True).start()
 

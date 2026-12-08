@@ -1749,8 +1749,15 @@ class JarvisLive:
                     args["mode"] = "improve"
                 _ctx = {"player": self.ui, "speak": self.speak,
                         "response": None, "session_memory": None}
+                # web_search: the HUD shows a progress widget and starts fetching pictures and a
+                # TikTok now, so its widgets are ready when the answer is spoken.
+                if name == "web_search":
+                    self.ui.search_started(args.get("mode", "search"),
+                                           args.get("query") or ", ".join(args.get("items", [])))
                 r = await loop.run_in_executor(None, lambda: self._action_registry.run(name, args, _ctx))
                 result = r or "Done."
+                if name == "web_search" and (not r or r.startswith(("No results", "Search failed"))):
+                    self.ui.search_finished()
                 # web_search: mirror results to the on-screen content panel
                 if (name == "web_search" and r
                         and not r.startswith("No results")
