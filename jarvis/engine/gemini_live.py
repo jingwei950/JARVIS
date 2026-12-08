@@ -40,6 +40,7 @@ LIVE_MODELS = [
     "models/gemini-2.5-flash-native-audio-preview-12-2025",
 ]
 SUMMARY_MODEL = "gemini-2.5-flash"
+API_VERSION = "v1beta"
 VOICES = ("Charon", "Puck", "Kore", "Fenrir", "Aoede")
 QUOTA_COOLDOWN = 300.0
 GONE_COOLDOWN = 6 * 3600.0
@@ -166,8 +167,12 @@ class GeminiLiveEngine(Engine):
     def _make_client(self) -> Any:
         if self._client is None:
             from google import genai
+            from google.genai import types as t
 
-            self._client = genai.Client(api_key=self._api_key())
+            # Live and preview models are served on v1beta; this SDK defaults to v1, where the
+            # Live socket answers 404 for them.
+            self._client = genai.Client(api_key=self._api_key(),
+                                        http_options=t.HttpOptions(api_version=API_VERSION))
         return self._client
 
     def _open(self, model: str, config: Any) -> Any:
@@ -290,6 +295,11 @@ class GeminiLiveEngine(Engine):
         else:
             log.error("this API key can't use any Gemini Live model; check Google AI Studio")
             self.a.set_state("error", "No Gemini Live model is available for this API key.")
+            self._key_changed.clear()
+            await self._key_changed.wait()  # try again once a new key is saved
+            self._client = None
+            self._discovered = False
+            self.ladder.cooldown_until.clear()
         return found
 
     async def _session(self, model: str) -> None:
