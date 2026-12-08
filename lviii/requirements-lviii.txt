@@ -150,3 +150,5 @@ av>=12            # Video summarizer: reads the sound of a video file
 #
 # Not installed by default (about 50 MB): the Push-up counter's body tracking.
 #   pip install mediapipe
+
+tzfpy                        # weather: the place's own time zone (else estimated from longitude)
