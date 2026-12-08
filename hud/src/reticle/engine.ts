@@ -39,6 +39,9 @@ function rng(seed: number) {
 export class ReticleEngine {
   private G: any = null;
   private p = { open: 1, dock: 0, glow: 0.45, lit: 0, sweep: 0, spinK: 1, wobK: 1, pulse: 0, env: 0, reveal: 0, dim: 0 };
+  // Idle play: while resting or asleep the rig opens up (the exploded view) now and then, at
+  // random times, for a random while and by a random amount, then folds back to the reticle.
+  private burst = { wait: 4 + Math.random() * 6, left: 0, amt: 0, rate: 2.2 };
   private t = 0;
   private last = performance.now();
   private raf = 0;
@@ -574,11 +577,31 @@ export class ReticleEngine {
     if (st === 'thinking') { tg.open = 0; tg.glow = 0.7; tg.sweep = 1; tg.spinK = 5; tg.wobK = 1.2; }
     if (st === 'speaking') { tg.open = 0; tg.glow = 0.7 + env * 0.6; tg.spinK = 0.6; tg.wobK = 0.5; tg.pulse = env; }
     if (st === 'rest') { tg.open = 0; tg.glow = 0.5; tg.spinK = 0.6; tg.wobK = 0.7; }
-    // Not on the board: muted holds closed and quiet; sleeping opens, dims and nearly stops.
+    // Not on the board: muted holds closed and quiet; sleeping dims and nearly stops, and like rest
+    // it opens up now and then (the idle play below).
     if (st === 'muted') { tg.open = 0; tg.glow = 0.22; tg.spinK = 0.25; tg.wobK = 0.3; tg.dim = 0.6; }
-    if (st === 'sleeping') { tg.open = 1; tg.glow = 0.12; tg.spinK = 0.12; tg.wobK = 0.15; tg.dim = 1; }
+    if (st === 'sleeping') { tg.open = 0; tg.glow = 0.12; tg.spinK = 0.12; tg.wobK = 0.15; tg.dim = 1; }
+    let openRate = 0;
+    if ((st === 'rest' || st === 'sleeping') && !tg.dock && !R) {
+      const b = this.burst;
+      if (b.left > 0) {
+        b.left -= dt;
+        tg.open = b.amt;
+        openRate = b.rate;
+        if (b.left <= 0) b.wait = (st === 'sleeping' ? 8 : 6) + Math.random() * (st === 'sleeping' ? 16 : 12);
+      } else if ((b.wait -= dt) <= 0) {
+        b.left = 2.5 + Math.random() * 4.5;
+        b.amt = 0.55 + Math.random() * 0.45;
+        b.rate = 0.9 + Math.random() * 2.2;
+        tg.spinK *= 1.6;
+      }
+      if (b.left > 0) { tg.spinK = Math.max(tg.spinK, 0.5 + b.amt * 0.6); tg.wobK = Math.max(tg.wobK, 0.6); }
+    } else if (st !== 'idle') {
+      this.burst.left = 0;
+      this.burst.wait = Math.max(this.burst.wait, 3 + Math.random() * 4);
+    }
     if (tg.dock) tg.open = 0;
-    p.open = ap(p.open, tg.open, tg.open > p.open ? 2.2 : 4.2);
+    p.open = ap(p.open, tg.open, openRate || (tg.open > p.open ? 2.2 : 4.2));
     p.dock = ap(p.dock, tg.dock, 4.5);
     p.glow = ap(p.glow, tg.glow, 9);
     p.lit = ap(p.lit, tg.lit, 9);
