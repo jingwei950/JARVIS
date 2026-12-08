@@ -1,7 +1,8 @@
 """Pictures, pages and a TikTok for a search, fetched side by side for the HUD's widgets.
 
-TikTok has no open search API, so the video is the first tiktok.com/@user/video/ID link that a
-web search (DuckDuckGo, through the old web_search helpers) returns. TikTok's oEmbed endpoint then
+TikTok has no open search API, so the video is the first tiktok.com/@user/video/ID link on a
+Bing or DuckDuckGo results page for "site:tiktok.com <query>" (then the old web_search helpers).
+TikTok's oEmbed endpoint then
 gives its caption and author, and the HUD plays it in TikTok's own embed player.
 """
 
@@ -33,26 +34,57 @@ def _oembed(url: str) -> dict[str, Any]:
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
-def find_tiktok(query: str) -> dict[str, str] | None:
-    ws = _ws()
-    hits: list[dict[str, Any]] = []
-    for q in (f"{query} site:tiktok.com", f"{query} tiktok video"):
+_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+       "(KHTML, like Gecko) Version/18.0 Safari/605.1.15")
+# Result pages that still carry the real tiktok.com address (DDG's lite page wraps it in uddg=...).
+_PAGES = ("https://www.bing.com/search?q={q}&count=30",
+          "https://html.duckduckgo.com/html/?q={q}")
+
+
+def _first_video(text: str) -> tuple[str, str] | None:
+    for _ in range(2):  # links can be URL-encoded twice
+        text = urllib.parse.unquote(text)
+    return tiktok_id(text)
+
+
+def _from_pages(query: str) -> tuple[str, str] | None:
+    q = urllib.parse.quote_plus(f"site:tiktok.com {query}")
+    for page in _PAGES:
         try:
-            hits = ws.search_results(q, max_results=10)
+            req = urllib.request.Request(page.format(q=q), headers={"User-Agent": _UA, "Accept-Language": "en"})
+            with urllib.request.urlopen(req, timeout=4) as r:
+                hit = _first_video(r.read(800_000).decode("utf-8", "replace"))
+            if hit:
+                return hit
         except Exception as e:  # noqa: BLE001
-            log.info("tiktok search failed: %s", e)
-            hits = []
-        hits = [h for h in hits if tiktok_id(h.get("url", ""))]
-        if hits:
-            break
-    if not hits:
+            log.info("tiktok lookup on %s failed: %s", page.split("/")[2], e)
+    return None
+
+
+def _from_ddgs(query: str) -> tuple[str, str] | None:
+    try:
+        hits = _ws().search_results(f"{query} site:tiktok.com", max_results=10)
+    except Exception as e:  # noqa: BLE001
+        log.info("tiktok search failed: %s", e)
         return None
-    url = hits[0]["url"]
-    author, vid = tiktok_id(url)  # type: ignore[misc]
-    video = {"id": vid, "author": author, "url": url, "title": hits[0].get("title", "")}
+    for h in hits:
+        found = _first_video(" ".join(str(v) for v in h.values()))
+        if found:
+            return found
+    return None
+
+
+def find_tiktok(query: str) -> dict[str, str] | None:
+    """The first TikTok video a web search finds for the query, with its caption, or None."""
+    found = _from_pages(query) or _from_ddgs(query)
+    if not found:
+        return None
+    author, vid = found
+    url = f"https://www.tiktok.com/@{author}/video/{vid}"
+    video = {"id": vid, "author": author, "url": url, "title": ""}
     try:
         meta = _oembed(url)
-        video["title"] = meta.get("title") or video["title"]
+        video["title"] = meta.get("title") or ""
         video["author"] = meta.get("author_unique_id") or author
     except Exception as e:  # noqa: BLE001 — the player works without the caption
         log.info("tiktok oembed failed: %s", e)

@@ -52,3 +52,9 @@ def test_search_cards_mix():
 def test_tiktok_id():
     assert cards.tiktok_id("https://www.tiktok.com/@vr.guy/video/123?lang=en") == ("vr.guy", "123")
     assert cards.tiktok_id("https://www.tiktok.com/tag/vr") is None
+
+
+def test_tiktok_link_found_in_encoded_results_page():
+    from jarvis.engine import web_media
+    page = '<a href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.tiktok.com%2F%40vr.daily%2Fvideo%2F7301%3Flang%3Den">'
+    assert web_media._first_video(page) == ("vr.daily", "7301")
