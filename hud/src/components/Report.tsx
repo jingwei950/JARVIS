@@ -10,18 +10,10 @@ import { play } from '../lib/sound';
 export interface Motion { speed: number; gap: number; travel: number; from: 'edges' | 'centre'; preview: boolean; reveal: boolean }
 export const MOTION: Motion = { speed: 550, gap: 90, travel: 160, from: 'edges', preview: true, reveal: true };
 
-// Where each card usually lands: [left, top, width, height]. Loose on purpose, not a grid.
-const HOMES: Record<number, [number, number, number, number]> = {
-  1: [60, 128, 300, 168], 2: [408, 96, 408, 220], 3: [1168, 268, 220, 172], 4: [560, 368, 352, 196],
-  5: [176, 344, 288, 152], 6: [876, 136, 280, 188], 7: [700, 600, 220, 172], 8: [200, 574, 408, 192],
-};
-const ORDER = [2, 7, 1, 6, 4, 8, 3, 5];
 const SIZE: Record<ReportCard['kind'], [number, number]> = {
   bars: [408, 220], stat: [220, 172], headline: [300, 168], image: [280, 188], hbars: [352, 196], line: [408, 192], text: [300, 168],
   news: [300, 150], weather: [344, 222], video: [252, 452],
 };
-// These keep their own size wherever they land instead of taking the landing spot's.
-const OWN_SIZE = new Set<ReportCard['kind']>(['news', 'weather', 'video']);
 // Text widgets grow to fit what they say: wider when few are showing, taller when the text is long.
 const FIT = new Set<ReportCard['kind']>(['news', 'text', 'headline']);
 const textLen = (c: ReportCard) => (c.title || '').length * 1.6 + (c.body || '').length;
@@ -388,30 +380,30 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
   const later = (fn: () => void, ms: number) => { timers.current.push(window.setTimeout(fn, ms)); };
   const clearTimers = () => { timers.current.forEach(clearTimeout); timers.current = []; };
 
+  // Cards line up from the left in columns: a video first (top left), then the rest in order,
+  // each column filled top to bottom before the next one starts. Cards the user dragged stay put.
   const layout = useCallback((list: ReportCard[], keep: Record<string, { x: number; y: number; moved: boolean }>) => {
-    const out: Placed[] = [];
-    const used = new Set<number>();
-    const taken: number[][] = [];
-    list.forEach((card, i) => {
-      const key = card.id || `card-${i}`;
-      let slot = card.slot && HOMES[card.slot] && !used.has(card.slot) ? card.slot : ORDER.find((s) => !used.has(s));
+    const sized = list.map((card, i) => {
       const [dw, dh] = FIT.has(card.kind) ? fitSize(card, list.length) : SIZE[card.kind] || [300, 168];
-      let w = card.w || dw, h = card.h || dh, x = 0, y = 0;
-      if (slot) {
-        used.add(slot);
-        const home = HOMES[slot];
-        if (!card.w && !card.h && !OWN_SIZE.has(card.kind) && !FIT.has(card.kind)) { w = home[2]; h = home[3]; }
-        x = home[0]; y = home[1];
-      } else {
-        slot = undefined;
-        x = 120 + ((i * 97) % 900); y = 110 + ((i * 61) % 520);
-      }
-      const k = keep[key];
-      const pos = k ? { x: k.x, y: k.y } : freeSpot(w, h, x, y, taken);
-      taken.push([pos.x, pos.y, w, h]);
-      out.push({ card, key, w, h, x: pos.x, y: pos.y, z: z[key] || 10 + i });
+      return { card, i, key: card.id || `card-${i}`, w: card.w || dw, h: card.h || dh };
     });
-    return out;
+    const order = sized.slice().sort((a, b) => (a.card.kind === 'video' ? 0 : 1) - (b.card.kind === 'video' ? 0 : 1) || a.i - b.i);
+    const LEFT = 48, TOP = 96, BOTTOM = 826, GAP = 16;
+    const taken: number[][] = [];
+    const pos: Record<string, { x: number; y: number }> = {};
+    let x = LEFT, y = TOP, colW = 0;
+    for (const c of order) {
+      const k = keep[c.key];
+      if (k?.moved) { pos[c.key] = { x: k.x, y: k.y }; taken.push([k.x, k.y, c.w, c.h]); continue; }
+      const blocked = (cx: number, cy: number) => cy + c.h > BOTTOM || hits([cx, cy, c.w, c.h], RETICLE, 0);
+      if (y > TOP && blocked(x, y)) { x += colW + GAP; y = TOP; colW = 0; }
+      let p = { x, y };
+      if (x + c.w > 1440 - 24 || blocked(x, y) || taken.some((t) => hits([x, y, c.w, c.h], t))) p = freeSpot(c.w, c.h, x, y, taken);
+      else { y += c.h + GAP; colW = Math.max(colW, c.w); }
+      pos[c.key] = p;
+      taken.push([p.x, p.y, c.w, c.h]);
+    }
+    return sized.map((c): Placed => ({ card: c.card, key: c.key, w: c.w, h: c.h, x: pos[c.key].x, y: pos[c.key].y, z: z[c.key] || 10 + c.i }));
   }, [z]);
 
   // A new report: preview blink, then each card lands one after another.
@@ -425,7 +417,7 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
       const prev = placed[p.key];
       if (prev?.moved) jitter[p.key] = prev;
       else {
-        const n = clamp(p.w, p.h, p.x + (quick ? 0 : (Math.random() - 0.5) * 12), p.y + (quick ? 0 : (Math.random() - 0.5) * 10));
+        const n = clamp(p.w, p.h, p.x, p.y);
         jitter[p.key] = { ...n, moved: false };
       }
     });
@@ -478,10 +470,8 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
   const onFront = (key: string) => setZ((s) => (s[key] === zTop.current ? s : { ...s, [key]: ++zTop.current }));
 
   const list = layout(cards, placed);
-  const order = list.slice().sort((a, b) => {
-    const ia = ORDER.indexOf(a.card.slot || 0), ib = ORDER.indexOf(b.card.slot || 0);
-    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
-  });
+  // Cards land column by column, left to right.
+  const order = list.slice().sort((a, b) => a.x - b.x || a.y - b.y);
   const visible = new Set(order.slice(0, shown).map((p) => p.key));
 
   return (

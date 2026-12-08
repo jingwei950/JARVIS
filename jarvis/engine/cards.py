@@ -97,7 +97,7 @@ def weather_card(text: str) -> dict[str, Any] | None:
             except ValueError:
                 day = d[5:]
             days.append({"label": day, "lo": round(float(lo)), "hi": round(float(hi)), "sky": _sky(sky)})
-    return {"id": "weather", "kind": "weather", "slot": 5, "label": f"WEATHER // {head.group(1).strip().upper()}",
+    return {"id": "weather", "kind": "weather", "label": f"WEATHER // {head.group(1).strip().upper()}",
             "value": _deg(now.group(2)), "title": _sky(now.group(1)).upper(), "body": " · ".join(details),
             "lines": lines, "days": days[:4]}
 
@@ -135,7 +135,7 @@ def tiktok_card(query: str, video: dict[str, str]) -> dict[str, Any]:
     """A card that plays one TikTok inside the HUD with TikTok's own embed player."""
     title = _trim(video.get("title") or query, 90)
     who = video.get("author") or ""
-    return {"id": "tiktok", "kind": "video", "slot": 6, "label": "TIKTOK" + (f" // @{who.upper()}" if who else ""),
+    return {"id": "tiktok", "kind": "video", "label": "TIKTOK" + (f" // @{who.upper()}" if who else ""),
             "title": title, "src": f"https://www.tiktok.com/player/v1/{video['id']}?autoplay=0&loop=1&rel=0&music_info=1",
             "url": video.get("url", "")}
 
