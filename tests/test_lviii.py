@@ -137,3 +137,56 @@ def test_video_player_round_trip(a: Assistant, tmp_path) -> None:
     ui.media_report({"type": "media.closed"})
     assert not ui.video_is_playing()
     assert media.lookup("nope") is None
+
+
+def test_file_and_folder_handed_over(a: Assistant, tmp_path) -> None:
+    ev = events(a)
+    ui = L.HudUI(a)
+    said: list[str] = []
+    ui.on_text_command = said.append
+    doc = tmp_path / "notes.txt"
+    doc.write_text("hello")
+    proj = tmp_path / "proj"
+    (proj / "node_modules").mkdir(parents=True)
+    (proj / "node_modules" / "x.js").write_text("")
+    (proj / "app.py").write_text("")
+    ui.load_file(str(doc))
+    ui.load_file(str(proj))
+    import time as _t
+    _t.sleep(0.2)
+    files = [e for e in ev if e["type"] == "file"]
+    assert files[0]["name"] == "notes.txt" and files[0]["detail"] == "5 B"
+    assert files[1]["kind"] == "folder" and files[1]["detail"] == "1 files"
+    assert ui.current_file == str(proj)
+    assert said[0].startswith("[FILE_UPLOADED]") and said[1].startswith("[FOLDER_UPLOADED]")
+    ui.clear_file()
+    assert ui.current_file is None and ev[-1]["name"] == ""
+
+
+def test_quiz_code_job_and_review(a: Assistant) -> None:
+    import time as _t
+    ev = events(a)
+    ui = L.HudUI(a)
+    said: list[str] = []
+    ui.on_text_command = said.append
+    qs = [{"question": "2+2?", "options": ["3", "4"], "answer": "4", "type": "mc"},
+          {"question": "Capital of France?", "answer": "Paris", "type": "open"}]
+    ui.show_quiz("maths", qs, lambda q, g: (g == q["answer"]) if q["type"] == "mc" else None)
+    board = [e for e in ev if e["type"] == "hud.board"]
+    assert board[-1]["quiz"]["question"] == "2+2?" and "answer" not in board[-1]["quiz"]
+    ui.quiz_command({"type": "quiz.answer", "given": "4"})
+    assert [e for e in ev if e["type"] == "hud.board"][-1]["quiz"]["result"]["correct"] is True
+    ui.quiz_command({"type": "quiz.next"})
+    ui.quiz_command({"type": "quiz.answer", "given": "paris"})
+    ui.quiz_command({"type": "quiz.next"})
+    _t.sleep(0.2)
+    assert said and said[0].startswith("[QUIZ_DONE] topic=maths | auto-marked 1/2 correct, 1 still need")
+    assert [e for e in ev if e["type"] == "hud.board"][-1]["closed"] == "quiz"
+
+    ui.show_code_job({"status": "writing", "started": 0, "request": "add tests", "folder": "app", "model": "m",
+                      "files": {"a.py": {"state": "done", "what": "x"}}, "steps": [(1.0, "read"), (2.0, "plan")]})
+    code = [e for e in ev if e["type"] == "hud.board"][-1]["code"]
+    assert code["files"][0]["path"] == "a.py" and code["steps"][0]["msg"] == "plan"
+    ui.show_review("Contract", "Two issues.",
+                   [{"heading": "b", "severity": "note"}, {"heading": "a", "severity": "serious"}])
+    assert [f["heading"] for f in ev[-1]["review"]["findings"]] == ["a", "b"]

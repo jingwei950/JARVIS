@@ -49,6 +49,8 @@ export type ServerEvent =
   | { type: 'hud.task'; title: string; step?: string; progress: number; sources?: number; source?: string; elapsed?: number; done?: boolean }
   | { type: 'hud.media'; kind: string; open?: boolean; source?: string; [k: string]: unknown }
   | { type: 'hud.clear' }
+  | { type: 'hud.board'; kind: '' | 'code' | 'quiz' | 'review'; closed?: string; code?: CodeJob; quiz?: QuizInfo; review?: ReviewInfo }
+  | { type: 'file'; name: string; kind: string; detail: string; hint: string }
   | { type: 'confirm.request'; id: string; question: string; timeout: number }
   | { type: 'confirm.closed'; id: string }
   | { type: 'system'; cpu: number; mem: number; net: number; disk?: number }
@@ -80,6 +82,8 @@ export type Command =
   | { type: 'hud.hold' }
   | { type: 'media.state'; seq: number; position: number; duration: number; paused: boolean }
   | { type: 'media.closed' }
+  | { type: 'quiz.answer'; given: string } | { type: 'quiz.next' } | { type: 'quiz.close' }
+  | { type: 'file.pick'; folder: boolean } | { type: 'file.clear' }
   | { type: 'confirm.answer'; id: string; yes: boolean }
   | { type: 'settings.update'; patch: Partial<Settings> }
   | { type: 'plugin.enable'; id: string; enabled: boolean }
@@ -91,3 +95,17 @@ export type Command =
 
 export interface PlayerInfo { open: boolean; media: 'video' | 'image'; src: string; audio?: string; title?: string; muted?: boolean; seq: number }
 export interface PlayerCmd { n: number; cmd: 'mute' | 'seek' | 'pause'; muted?: boolean; seconds?: number; relative?: boolean; paused?: boolean }
+
+export interface CodeJob {
+  title: string; status: string; phases: string[]; finished: boolean; seconds: number; request: string; summary: string;
+  files: { path: string; state: string; new: boolean; what: string }[]; steps: { t: number; msg: string }[];
+}
+export interface QuizInfo {
+  topic: string; i: number; total: number; question: string; options: string[];
+  result: { correct: boolean | null; answer: string; note: string; given: string } | null;
+}
+export interface ReviewInfo {
+  title: string; summary: string; unclear: string[];
+  findings: { heading: string; detail: string; severity: string; quote: string; suggestion: string }[];
+}
+export type Board = { kind: 'code'; code: CodeJob } | { kind: 'quiz'; quiz: QuizInfo } | { kind: 'review'; review: ReviewInfo };

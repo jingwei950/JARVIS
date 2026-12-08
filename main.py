@@ -38,8 +38,11 @@ def open_window(url: str, title: str) -> bool:
         import webview  # type: ignore[import-not-found]
     except ImportError:
         return False
-    webview.create_window(title, url, width=1440, height=900, background_color="#05070B",
-                          min_size=(960, 600))
+    from jarvis.core import window as hud_window
+
+    win = webview.create_window(title, url, width=1440, height=900, background_color="#05070B",
+                                min_size=(960, 600))
+    hud_window.attach(win)
     webview.start()  # blocks until the window closes
     return True
 

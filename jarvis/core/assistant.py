@@ -117,6 +117,11 @@ class Assistant:
         on("hud.hold", self._to_engine)
         on("media.state", self._to_engine)
         on("media.closed", self._to_engine)
+        on("file.pick", self._to_engine)
+        on("quiz.answer", self._to_engine)
+        on("quiz.next", self._to_engine)
+        on("quiz.close", self._to_engine)
+        on("file.clear", self._to_engine)
         # The ROUTINES and PLUGINS panels: the engine that owns them answers.
         for cmd in ("routines.refresh", "routine.toggle", "routine.run", "routine.remove", "routines.quiet",
                     "plugins.refresh", "plugin.config", "plugin.test"):

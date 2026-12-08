@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { JarvisState, PlayerCmd, PlayerInfo, PluginInfo, ReportCard, RoutineInfo, ServerEvent, Settings, TaskInfo } from './api/types';
+import type { Board, JarvisState, PlayerCmd, PlayerInfo, PluginInfo, ReportCard, RoutineInfo, ServerEvent, Settings, TaskInfo } from './api/types';
 
 export interface Message { who: 'You' | 'JARVIS'; text: string; at: string }
 
@@ -16,6 +16,8 @@ export interface HudStore {
   reportSeq: number;       // bumps on every new report so cards re-enter
   closing: boolean;
   camera: { open: boolean; source: string };
+  file: { name: string; kind: string; detail: string; hint: string };  // the file or folder JARVIS is working on
+  board: Board | null;        // the coding agent's job, a quiz or a document review
   player: PlayerInfo | null;  // a video or picture JARVIS put on the display
   playerCmd: PlayerCmd | null;
   confirm: { id: string; question: string } | null;
@@ -25,7 +27,7 @@ export interface HudStore {
   routines: { ready: boolean; items: RoutineInfo[]; quiet: string; note: string };
   plugins: { ready: boolean; items: PluginInfo[] };
   // UI-only
-  panel: 'history' | 'look' | 'routines' | 'plugins' | null;
+  panel: 'history' | 'look' | 'routines' | 'plugins' | 'file' | null;
   apply: (e: ServerEvent) => void;
   setPanel: (p: HudStore['panel']) => void;
 }
@@ -53,6 +55,8 @@ export const useHud = create<HudStore>((set, get) => ({
   closing: false,
   camera: { open: false, source: '' },
   player: null,
+  board: null,
+  file: { name: '', kind: '', detail: '', hint: '' },
   playerCmd: null,
   confirm: null,
   system: { cpu: 0, mem: 0, net: 0 },
@@ -142,6 +146,17 @@ export const useHud = create<HudStore>((set, get) => ({
         return;
       case 'settings':
         set({ settings: e.settings });
+        return;
+      case 'hud.board': {
+        const cur = get().board;
+        if (!e.kind) { if (!e.closed || cur?.kind === e.closed) set({ board: null }); return; }
+        if (e.kind === 'code' && e.code) set({ board: { kind: 'code', code: e.code } });
+        if (e.kind === 'quiz' && e.quiz) set({ board: { kind: 'quiz', quiz: e.quiz } });
+        if (e.kind === 'review' && e.review) set({ board: { kind: 'review', review: e.review } });
+        return;
+      }
+      case 'file':
+        set({ file: { name: e.name || '', kind: e.kind || '', detail: e.detail || '', hint: e.hint || '' } });
         return;
       case 'routines':
         set({ routines: { ready: e.ready, items: e.items || [], quiet: e.quiet || '', note: e.note || '' } });

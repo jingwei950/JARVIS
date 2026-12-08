@@ -26,6 +26,7 @@ export function ChipRow({ soundOn, onSound, onTidy, onClear }: {
   const muted = useHud((s) => s.muted);
   const camera = useHud((s) => s.camera);
   const connected = useHud((s) => s.connected);
+  const file = useHud((s) => s.file.name);
 
   return (
     <div style={{ position: 'absolute', right: 48, top: 28, zIndex: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -40,6 +41,7 @@ export function ChipRow({ soundOn, onSound, onTidy, onClear }: {
       </Chip>
       <Chip active={panel === 'routines'} onClick={() => setPanel(panel === 'routines' ? null : 'routines')}>ROUTINES</Chip>
       <Chip active={panel === 'plugins'} onClick={() => setPanel(panel === 'plugins' ? null : 'plugins')}>PLUGINS</Chip>
+      <Chip active={panel === 'file' || !!file} onClick={() => setPanel(panel === 'file' ? null : 'file')} label={file ? `File: ${file}` : 'Give JARVIS a file or folder'}>{file ? 'FILE ●' : 'FILE'}</Chip>
       <Chip onClick={onTidy}>TIDY</Chip>
       <Chip active={panel === 'look'} onClick={() => setPanel(panel === 'look' ? null : 'look')}>LOOK</Chip>
       <Chip active={!!soundOn} onClick={onSound}>{soundOn === null ? 'ENABLE SOUND' : soundOn ? 'SOUND ON' : 'SOUND OFF'}</Chip>

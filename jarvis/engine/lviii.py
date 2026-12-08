@@ -52,6 +52,7 @@ class HudUI:
         self._win = _Win()
         self.current_file: str | None = None
         self._media: dict[str, Any] = {}
+        self._quiz: dict[str, Any] = {}
         self._media_seq = 0
         self._state = "LISTENING"
         self._floor = 0.05
@@ -157,6 +158,158 @@ class HudUI:
         card = cards.weather_card(str(text or ""))
         if card:
             self.bus.emit("hud.report", {"cards": [card], "append": True})
+
+    # --- the board: the coding agent's job, a quiz, a document review ---------------
+
+    def show_code_job(self, job: Any) -> None:
+        job = dict(job or {})
+        if not job:
+            return
+        files = job.get("files") or {}
+        self.bus.emit("hud.board", {"kind": "code", "code": {
+            "title": f"CODE AGENT — {job.get('folder', '')} · {job.get('model', '')}"[:60],
+            "status": str(job.get("status", "")),
+            "phases": list(job.get("phases") or ("reading", "planning", "writing", "checking", "testing")),
+            "finished": bool(job.get("finished")),
+            "seconds": round(float((job.get("finished") or time.time()) - float(job.get("started") or time.time()))),
+            "request": str(job.get("request", "")), "summary": str(job.get("summary") or ""),
+            "files": [{"path": str(path), "state": str(f.get("state", "")), "new": f.get("action") == "create",
+                       "what": str(f.get("what", ""))[:110]} for path, f in files.items()],
+            "steps": [{"t": round(float(t), 1), "msg": str(msg)}
+                      for t, msg in list(job.get("steps") or [])[-14:]][::-1],
+        }})
+
+    def show_review(self, title: Any, summary: Any, findings: Any, unclear: Any = None) -> None:
+        order = {"serious": 0, "caution": 1, "note": 2}
+        items = sorted((dict(f) for f in (findings or [])), key=lambda f: order.get(str(f.get("severity")), 3))
+        self.bus.emit("hud.board", {"kind": "review", "review": {
+            "title": str(title or ""), "summary": str(summary or ""),
+            "findings": [{k: str(f.get(k) or "") for k in ("heading", "detail", "severity", "quote", "suggestion")}
+                         for f in items],
+            "unclear": [str(u) for u in (unclear or [])]}})
+
+    def show_quiz(self, topic: Any, questions: Any, grade: Any = None) -> None:
+        qs = [dict(q) for q in (questions or [])]
+        if not qs:
+            return
+        self._quiz = {"topic": str(topic or ""), "questions": qs, "grade": grade, "i": 0, "results": []}
+        self._quiz_show()
+
+    def _quiz_show(self, result: dict[str, Any] | None = None) -> None:
+        q = self._quiz["questions"][self._quiz["i"]]
+        self.bus.emit("hud.board", {"kind": "quiz", "quiz": {
+            "topic": self._quiz["topic"], "i": self._quiz["i"], "total": len(self._quiz["questions"]),
+            "question": str(q.get("question", "")), "options": [str(o) for o in (q.get("options") or [])],
+            "result": result}})
+
+    def hide_quiz(self) -> None:
+        if self._quiz:
+            self._quiz = {}
+            self.bus.emit("hud.board", {"kind": "", "closed": "quiz"})
+
+    def quiz_command(self, m: dict[str, Any]) -> None:
+        """quiz.answer {given} marks the current question; quiz.next moves on or hands the result back."""
+        if not self._quiz:
+            return
+        if m.get("type") == "quiz.answer":
+            if len(self._quiz["results"]) > self._quiz["i"]:
+                return  # already answered
+            q = self._quiz["questions"][self._quiz["i"]]
+            given = str(m.get("given") or "").strip()
+            verdict = None
+            if callable(self._quiz.get("grade")):
+                try:
+                    verdict = self._quiz["grade"](q, given)
+                except Exception:  # noqa: BLE001
+                    verdict = None
+            self._quiz["results"].append({"question": q.get("question", ""), "type": q.get("type", ""),
+                                          "given": given, "answer": q.get("answer", ""), "correct": verdict})
+            self._quiz_show({"correct": verdict, "answer": str(q.get("answer", "")), "note": str(q.get("note") or ""),
+                             "given": given})
+            return
+        if m.get("type") == "quiz.close":
+            if self._quiz["results"]:
+                self._quiz_finish()
+            else:
+                self.hide_quiz()
+            return
+        if m.get("type") == "quiz.next" and len(self._quiz["results"]) > self._quiz["i"]:
+            if self._quiz["i"] < len(self._quiz["questions"]) - 1:
+                self._quiz["i"] += 1
+                self._quiz_show()
+            else:
+                self._quiz_finish()
+
+    def _quiz_finish(self) -> None:
+        topic, results = self._quiz["topic"], self._quiz["results"]
+        self.hide_quiz()
+        right = sum(1 for r in results if r["correct"] is True)
+        unsure = sum(1 for r in results if r["correct"] is None)
+        total = len(results)
+        self.write_log(f"SYS: QUIZ: {topic or 'quiz'} — {right}/{total} correct")
+        lines = [f"[QUIZ_DONE] topic={topic or 'general'} | auto-marked {right}/{total} correct"
+                 + (f", {unsure} still need your marking" if unsure else "")]
+        for i, r in enumerate(results, 1):
+            state = "correct" if r["correct"] is True else "wrong" if r["correct"] is False else "NEEDS MARKING"
+            lines.append(f"{i}. [{r['type']}] {r['question']} | they answered: {r['given'] or '(blank)'} | "
+                         f"expected: {r['answer']} | {state}")
+        lines.append(
+            "Mark every question flagged NEEDS MARKING yourself — accept an answer that means the same thing. "
+            "Then tell them how they did in their own language: the score, what they got wrong and why, in a "
+            "couple of sentences. Offer another round only if it fits. Remember something only if it would still "
+            "matter next week — that they are working through a subject, or keep missing the same thing. A score "
+            "from one session is not worth a memory, and a memory per quiz would bury the things that are.")
+        threading.Thread(target=self.on_text_command, args=("\n".join(lines),), daemon=True).start()
+
+    # --- a file or folder handed to JARVIS (the old window's drop box) ---------------
+
+    _SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", "venv", ".venv", "env", "__pycache__", ".mypy_cache",
+                  ".pytest_cache", "dist", "build", ".idea", ".vscode", ".next", "target", ".jarvis_backup"}
+
+    @staticmethod
+    def _size(n: int) -> str:
+        for unit, step in (("B", 1), ("KB", 1024), ("MB", 1024**2), ("GB", 1024**3)):
+            if n < step * 1024 or unit == "GB":
+                return f"{n} B" if unit == "B" else f"{n / step:.1f} {unit}"
+        return f"{n} B"
+
+    def load_file(self, path: str) -> None:
+        """What the old drop box did: remember the path and tell the model it arrived."""
+        import os
+        from pathlib import Path
+
+        p = Path(path).expanduser()
+        if not p.exists():
+            return
+        self.current_file = str(p)
+        name = (self._a.settings.get("assistant_name") or "JARVIS")
+        if p.is_dir():
+            n = 0
+            for _root, dirs, files in os.walk(p):
+                dirs[:] = [d for d in dirs if d not in self._SKIP_DIRS]
+                n += len(files)
+                if n > 20000:
+                    break
+            self.bus.emit("file", {"name": p.name, "kind": "folder", "detail": f"{n} files",
+                                   "hint": f"Tell {name} what to change in it"})
+            msg = (f"[FOLDER_UPLOADED] path={p} | name={p.name} | files={n} | "
+                   f"Briefly tell the user the project folder '{p.name}' is loaded "
+                   "and that you can improve, fix or extend it with the coding "
+                   "model — ask what they want changed. When they say, call "
+                   "dev_agent with mode='improve' and their request as the description.")
+        else:
+            size = self._size(p.stat().st_size)
+            self.bus.emit("file", {"name": p.name, "kind": "file", "detail": size,
+                                   "hint": f"Tell {name} what to do with it"})
+            msg = (f"[FILE_UPLOADED] path={p} | name={p.name} | type={p.suffix.lstrip('.')} | size={size} | "
+                   f"Briefly tell the user you can see the file '{p.name}' ({size}) has been uploaded "
+                   "and ask what they'd like to do with it.")
+        self.write_log(f"SYS: {'FOLDER' if p.is_dir() else 'FILE'}: {p.name} loaded")
+        threading.Thread(target=self.on_text_command, args=(msg,), daemon=True).start()
+
+    def clear_file(self) -> None:
+        self.current_file = None
+        self.bus.emit("file", {"name": "", "kind": "", "detail": "", "hint": ""})
 
     # --- video and pictures on the display ------------------------------------------
 
@@ -427,6 +580,9 @@ class LegacyEngine(Engine):
             return
         _install_ui_module()
         loop = asyncio.get_running_loop()
+        from jarvis.core import window
+
+        window.on_file = self.ui.load_file  # a file dropped on the HUD window
 
         def runner() -> None:
             try:
@@ -473,6 +629,22 @@ class LegacyEngine(Engine):
             return
         if kind in ("plugin.enable", "plugin.config", "plugin.test"):
             await asyncio.to_thread(panels.plugin, m)
+            return
+        if kind in ("quiz.answer", "quiz.next", "quiz.close"):
+            await asyncio.to_thread(ui.quiz_command, m)
+            return
+        if kind == "file.pick":
+            from jarvis.core import window
+
+            path = await asyncio.to_thread(window.pick, bool(m.get("folder")))
+            if path:
+                ui.load_file(path)
+            elif window.WINDOW is None:
+                self.bus.emit("file", {"name": "", "kind": "", "detail": "",
+                                       "hint": "Choosing files needs the JARVIS window (not a browser tab)."})
+            return
+        if kind == "file.clear":
+            ui.clear_file()
             return
         if kind in ("media.state", "media.closed"):
             ui.media_report(m)

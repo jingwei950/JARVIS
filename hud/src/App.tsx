@@ -8,6 +8,8 @@ import { CameraCard, ConfirmBanner, HistoryPanel, LookMenu } from './components/
 import { PluginsPanel, RoutinesPanel } from './components/ManagePanels';
 import { MOTION, ReportLayer, type ReportHandle, TaskCard } from './components/Report';
 import { Player } from './components/Player';
+import { FilePanel } from './components/FilePanel';
+import { BoardPanel } from './components/Board';
 import { play, setSoundEnabled, unlockSound } from './lib/sound';
 import { setAccent } from './theme/tokens';
 
@@ -81,11 +83,13 @@ export default function App() {
         <ChipRow soundOn={soundOn} onSound={toggleSound} onTidy={() => report.current?.tidy()} onClear={() => { send({ type: 'interrupt' }); useHud.getState().apply({ type: 'hud.clear' }); useHud.getState().setPanel(null); }} />
         <TaskCard />
         <Player />
+        <BoardPanel />
         <ReportLayer ref={report} motion={motion} />
         <CameraCard />
         {panel === 'history' && <HistoryPanel />}
         {panel === 'look' && <LookMenu />}
         {panel === 'routines' && <RoutinesPanel />}
+        {panel === 'file' && <FilePanel />}
         {panel === 'plugins' && <PluginsPanel />}
         <ConfirmBanner />
         <BottomLine />
