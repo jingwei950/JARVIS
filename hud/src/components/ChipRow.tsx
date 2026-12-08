@@ -43,6 +43,7 @@ export function ChipRow({ soundOn, onSound, onTidy, onClear }: {
       <Chip active={panel === 'plugins'} onClick={() => setPanel(panel === 'plugins' ? null : 'plugins')}>PLUGINS</Chip>
       <Chip active={panel === 'file' || !!file} onClick={() => setPanel(panel === 'file' ? null : 'file')} label={file ? `File: ${file}` : 'Give JARVIS a file or folder'}>{file ? 'FILE ●' : 'FILE'}</Chip>
       <Chip onClick={onTidy}>TIDY</Chip>
+      <Chip active={panel === 'setup'} onClick={() => setPanel(panel === 'setup' ? null : 'setup')}>SETUP</Chip>
       <Chip active={panel === 'look'} onClick={() => setPanel(panel === 'look' ? null : 'look')}>LOOK</Chip>
       <Chip active={!!soundOn} onClick={onSound}>{soundOn === null ? 'ENABLE SOUND' : soundOn ? 'SOUND ON' : 'SOUND OFF'}</Chip>
       <Chip active={muted} onClick={() => send({ type: 'mic.toggle' })} label={muted ? 'Unmute the microphone' : 'Mute the microphone'}>{muted ? 'MUTED' : 'MIC'}</Chip>

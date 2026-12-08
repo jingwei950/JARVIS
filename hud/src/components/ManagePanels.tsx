@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { send } from '../api/socket';
-import type { PluginInfo, RoutineInfo } from '../api/types';
+import type { PluginInfo, RoutineInfo, TaskItem } from '../api/types';
 import { useHud } from '../store';
 import { CloseIcon, head, iconBtn, panelBox } from './Panels';
 
@@ -60,16 +60,61 @@ function RoutineRow({ r }: { r: RoutineInfo }) {
   );
 }
 
+const STATUS: Record<string, string> = { running: 'RUNNING', waiting_quota: 'WAITING', queued: 'QUEUED', scheduled: 'SCHEDULED', done: 'DONE', failed: 'FAILED', cancelled: 'CANCELLED' };
+
+function TaskRow({ t, open }: { t: TaskItem; open: boolean }) {
+  return (
+    <div style={row}>
+      <button type="button" onClick={() => send({ type: 'task.open', id: open ? '' : t.id })} aria-expanded={open}
+        style={{ all: 'unset', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <span style={{ fontSize: 13, lineHeight: '20px' }}>{t.title}</span>
+        <span style={{ ...small, color: t.status === 'failed' ? 'var(--accent)' : t.active ? 'var(--ink)' : 'var(--ink-label)' }}>
+          {STATUS[t.status] || t.status.toUpperCase()} · {t.agent.toUpperCase()} · {t.minutes}/{t.budget} MIN · {t.rounds} ROUNDS
+        </span>
+      </button>
+      {open && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 4 }}>
+          {t.error && <span style={{ fontSize: 12, lineHeight: '18px', color: 'var(--accent)' }}>{t.error}</span>}
+          {t.result
+            ? <span style={{ fontSize: 12, lineHeight: '18px', color: 'var(--ink-body)', whiteSpace: 'pre-wrap' }}>{t.result}</span>
+            : (t.events || []).map((e, i) => <span key={i} style={{ fontSize: 12, lineHeight: '18px', color: 'var(--ink-label)' }}>· {e}</span>)}
+          {t.report && <span style={small}>FULL REPORT: {t.report}</span>}
+        </div>
+      )}
+      {t.active && (
+        <div><button type="button" className="jv-chip" style={mini} onClick={() => send({ type: 'task.cancel', id: t.id })}>CANCEL</button></div>
+      )}
+    </div>
+  );
+}
+
+function Tabs({ tab, setTab }: { tab: 'routines' | 'tasks'; setTab: (t: 'routines' | 'tasks') => void }) {
+  const tasks = useHud((s) => s.tasks.items.filter((t) => t.active).length);
+  const b = (id: 'routines' | 'tasks', text: string) => (
+    <button type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className="jv-chip"
+      style={{ ...mini, borderColor: tab === id ? 'var(--accent)' : undefined }}>{text}</button>
+  );
+  return <div role="tablist" style={{ display: 'flex', gap: 8, padding: '10px 16px', borderBottom: '1px solid var(--line-soft)' }}>{b('routines', 'ROUTINES')}{b('tasks', tasks ? `TASKS · ${tasks} ACTIVE` : 'TASKS')}</div>;
+}
+
 export function RoutinesPanel() {
   const { ready, items, quiet, note } = useHud((s) => s.routines);
+  const tasks = useHud((s) => s.tasks);
   const setPanel = useHud((s) => s.setPanel);
   const [between, setBetween] = useState('');
-  useEffect(() => { send({ type: 'routines.refresh' }); }, []);
+  const [tab, setTab] = useState<'routines' | 'tasks'>('routines');
+  useEffect(() => { send({ type: 'routines.refresh' }); send({ type: 'tasks.refresh' }); }, []);
   useEffect(() => { setBetween(quiet && quiet !== 'off' ? quiet : ''); }, [quiet]);
+  // Background tasks move on their own; keep the list fresh while it's showing.
+  useEffect(() => {
+    if (tab !== 'tasks') return;
+    const id = window.setInterval(() => send(useHud.getState().tasks.open ? { type: 'task.open', id: useHud.getState().tasks.open } : { type: 'tasks.refresh' }), 3000);
+    return () => clearInterval(id);
+  }, [tab]);
 
   return (
-    <Shell title="ROUTINES // SCHEDULE" onClose={() => setPanel(null)}
-      foot={
+    <Shell title={tab === 'tasks' ? 'TASKS // BACKGROUND' : 'ROUTINES // SCHEDULE'} onClose={() => setPanel(null)}
+      foot={tab === 'routines' ? (
         <form style={{ flex: 'none', display: 'flex', alignItems: 'flex-end', gap: 12, padding: '10px 16px 14px', borderTop: '1px solid var(--line-soft)' }}
           onSubmit={(e) => { e.preventDefault(); send({ type: 'routines.quiet', between: between.trim() || 'off' }); }}>
           <label style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -78,12 +123,24 @@ export function RoutinesPanel() {
           </label>
           <button type="submit" className="jv-chip" style={mini}>SET</button>
         </form>
-      }>
-      {!ready && <div style={{ ...row, borderBottom: 0 }}><span style={small}>Routines start once JARVIS is connected.</span></div>}
-      {ready && items.length === 0 && <div style={row}><span style={small}>No routines yet.</span></div>}
-      {items.map((r) => <RoutineRow key={r.id} r={r} />)}
-      {note && <div style={{ padding: '10px 16px', fontSize: 12, lineHeight: '18px', color: 'var(--ink-label)' }}>{note}</div>}
-      <div style={{ padding: '10px 16px 12px', ...small }}>To add one, ask JARVIS: "remind me every weekday at 8:30 to…"</div>
+      ) : undefined}>
+      <Tabs tab={tab} setTab={setTab} />
+      {tab === 'routines' ? (
+        <>
+          {!ready && <div style={{ ...row, borderBottom: 0 }}><span style={small}>Routines start once JARVIS is connected.</span></div>}
+          {ready && items.length === 0 && <div style={row}><span style={small}>No routines yet.</span></div>}
+          {items.map((r) => <RoutineRow key={r.id} r={r} />)}
+          {note && <div style={{ padding: '10px 16px', fontSize: 12, lineHeight: '18px', color: 'var(--ink-label)' }}>{note}</div>}
+          <div style={{ padding: '10px 16px 12px', ...small }}>To add one, ask JARVIS: "remind me every weekday at 8:30 to…"</div>
+        </>
+      ) : (
+        <>
+          {!tasks.ready && <div style={row}><span style={small}>Background tasks start once JARVIS is connected.</span></div>}
+          {tasks.ready && tasks.items.length === 0 && <div style={row}><span style={small}>No background tasks yet.</span></div>}
+          {tasks.items.map((t) => <TaskRow key={t.id} t={t} open={tasks.open === t.id} />)}
+          <div style={{ padding: '10px 16px 12px', ...small }}>To start one, ask JARVIS: "research the best VR headsets in the background"</div>
+        </>
+      )}
     </Shell>
   );
 }

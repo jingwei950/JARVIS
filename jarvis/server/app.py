@@ -93,7 +93,11 @@ def create_app(assistant: Assistant, hud_dist: Path = HUD_DIST, start: bool = Tr
                     continue
                 if not isinstance(message, dict) or "type" not in message:
                     continue
-                handled = await bus.dispatch(message)
+                try:
+                    handled = await bus.dispatch(message)
+                except Exception:  # one bad command must not drop the HUD's connection
+                    log.exception("command %s failed", message.get("type"))
+                    continue
                 if not handled:
                     log.debug("no handler for %s", message.get("type"))
         except WebSocketDisconnect:

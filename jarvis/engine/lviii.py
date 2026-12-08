@@ -451,6 +451,211 @@ class Panels:
     def __init__(self, bus: Any, live: Any) -> None:
         self.bus, self.live = bus, live
 
+    # --- the SETTINGS tab: wake word, push-to-talk, auto-start, proactive audio, brief ---
+
+    def publish_prefs(self, note: str = "") -> None:
+        from jarvis.core import autostart, window
+
+        ui = getattr(self.live, "ui", None)
+        prefs: dict[str, Any] = {"note": note, "window": window.WINDOW is not None}
+        try:
+            st = ui.wake_get_state() if ui is not None else {}
+            prefs["wake"] = {"ready": bool(st.get("ready")), "enabled": bool(st.get("enabled")),
+                             "awake": bool(st.get("awake", True))}
+        except Exception:  # noqa: BLE001
+            prefs["wake"] = {"ready": False, "enabled": False, "awake": True}
+        try:
+            from core.hotkey import chord_label
+
+            from memory import config_manager as cm
+
+            prefs["ptt"] = bool(cm.get_push_to_talk_enabled())
+            prefs["ptt_key"] = chord_label()
+            prefs["proactive"] = bool(cm.get_proactive_audio_enabled())
+            prefs["brief"] = bool(cm.get_brief_enabled())
+        except Exception as e:  # noqa: BLE001
+            prefs["note"] = note or f"Settings could not be read: {e}"
+        try:
+            prefs["autostart"] = autostart.enabled()
+        except Exception:  # noqa: BLE001
+            prefs["autostart"] = False
+        self.bus.emit("prefs", prefs)
+
+    def pref(self, m: dict[str, Any]) -> None:
+        from jarvis.core import autostart, window
+
+        key, on = str(m.get("key") or ""), bool(m.get("value"))
+        ui = getattr(self.live, "ui", None)
+        note = ""
+        try:
+            if key == "wake" and ui is not None:
+                st = ui.wake_get_state()
+                if on and not st.get("ready"):
+                    self.publish_prefs("Downloading the wake word model (one time)…")
+                    ok, msg = ui.on_wake_install() if callable(ui.on_wake_install) else (False, "not available")
+                    note = "Wake word downloaded and on." if ok else f"Download failed: {msg}"
+                    if ok:
+                        ui.on_wake_toggle(True)
+                else:
+                    ui.on_wake_toggle(on)
+            elif key == "awake" and ui is not None:
+                if bool(ui.wake_get_state().get("awake", True)) != on:
+                    ui.on_wake_manual()
+            elif key == "ptt" and ui is not None:
+                from memory import config_manager as cm
+
+                cm.save_push_to_talk_enabled(on)
+                scope = ui.on_push_to_talk(on)
+                note = f"Push-to-talk: {scope}." if on and scope else ""
+            elif key == "proactive":
+                from memory import config_manager as cm
+
+                cm.save_proactive_audio_enabled(on)
+                note = "Takes effect on the next connection."
+            elif key == "brief":
+                from core.routines import desktop as routines
+
+                from memory import config_manager as cm
+
+                cm.save_brief_enabled(on)
+                routines.set_builtin_enabled("briefing", on)
+            elif key == "autostart":
+                autostart.set_enabled(on)
+            elif key == "fullscreen":
+                if not window.toggle_fullscreen():
+                    note = "Full screen needs the JARVIS window (not a browser tab)."
+        except Exception as e:  # noqa: BLE001
+            note = f"Not changed: {e}"
+        self.publish_prefs(note)
+
+    # --- the VOICE tab: names, voice, microphone and speaker ------------------------
+
+    def publish_voice(self, note: str = "", test: dict[str, Any] | None = None, refresh: bool = False) -> None:
+        from core import audio_devices as ad
+
+        from memory import config_manager as cm
+
+        try:
+            inputs, outputs = ad.list_devices("input", refresh=refresh), ad.list_devices("output", refresh=refresh)
+        except Exception as e:  # noqa: BLE001
+            inputs, outputs, note = [], [], note or f"Devices could not be listed: {e}"
+        self.bus.emit("voice", {
+            "assistant_name": cm.get_assistant_name(), "user_name": cm.get_user_name(),
+            "voice": cm.get_voice(), "voices": list(cm.AVAILABLE_VOICES),
+            "input": cm.get_input_device(), "output": cm.get_output_device(),
+            "inputs": [str(d) for d in inputs], "outputs": [str(d) for d in outputs],
+            "note": note, "test": test or None})
+
+    def voice(self, m: dict[str, Any]) -> None:
+        from core import audio_devices as ad
+
+        from memory import config_manager as cm
+
+        kind = m.get("type")
+        ui = getattr(self.live, "ui", None)
+        if kind == "voice.set":
+            note, changed_voice, changed_dev = "Saved.", False, False
+            if "assistant_name" in m or "user_name" in m:
+                cm.save_assistant_config(str(m.get("assistant_name", cm.get_assistant_name())),
+                                         str(m.get("user_name", cm.get_user_name())))
+            if m.get("voice") and m["voice"] != cm.get_voice():
+                cm.save_voice(str(m["voice"]))
+                changed_voice = True
+            if "input" in m and str(m["input"]) != cm.get_input_device():
+                cm.save_input_device(str(m["input"]))
+                changed_dev = True
+            if "output" in m and str(m["output"]) != cm.get_output_device():
+                cm.save_output_device(str(m["output"]))
+                changed_dev = True
+            if ui is not None and changed_voice:
+                ui.on_voice_change()
+                note = "Saved. Reconnecting with the new voice…"
+            elif ui is not None and changed_dev:
+                ui.on_audio_device_change()
+                note = "Saved. Reopening the microphone and speaker…"
+            self.publish_voice(note)
+        elif kind == "voice.test":
+            if m.get("what") == "output":
+                r = ad.play_tone(str(m.get("device") or cm.get_output_device()))
+                r.setdefault("verdict", "Did you hear a tone?")
+                self.publish_voice(test={"what": "output", **r})
+            else:
+                self.publish_voice("Listening for 3 seconds — say something…")
+                r = ad.measure_input(str(m.get("device") or cm.get_input_device()), 3.0)
+                self.publish_voice(test={"what": "input", **r})
+        else:
+            self.publish_voice(refresh=bool(m.get("refresh")))
+
+    # --- memory (what JARVIS remembers) ---------------------------------------------
+
+    def publish_memory(self, note: str = "") -> None:
+        try:
+            from memory.memory_manager import all_entries_for_ui
+
+            rows = all_entries_for_ui()
+        except Exception as e:  # noqa: BLE001
+            rows, note = [], note or f"Memory could not be read: {e}"
+        try:
+            from memory.memory_sync import sync_dir
+
+            shared = str(sync_dir() or "")
+        except Exception:  # noqa: BLE001
+            shared = ""
+        self.bus.emit("memory", {"items": [{k: str(r.get(k) or "") for k in ("category", "key", "value", "updated")}
+                                           for r in rows], "shared": shared, "note": note})
+
+    def memory(self, m: dict[str, Any]) -> None:
+        note = ""
+        if m.get("type") == "memory.forget":
+            from memory.memory_manager import forget
+
+            note = forget(str(m.get("key") or ""), str(m.get("category") or "notes"))
+        self.publish_memory(note)
+
+    # --- background tasks (the TASKS tab) ------------------------------------------
+
+    _ACTIVE = ("running", "waiting_quota", "queued", "scheduled")
+
+    def publish_tasks(self, open_id: str = "") -> None:
+        try:
+            from core.tasks import desktop
+
+            eng = desktop.engine()
+            tasks = eng.list(12) if eng else []
+        except Exception:  # noqa: BLE001
+            eng, tasks = None, []
+        active = [t for t in tasks if t.get("status") in self._ACTIVE]
+        shown = active + [t for t in tasks if t not in active]
+        items = []
+        for t in shown:
+            used, budget = t.get("used") or {}, t.get("budget") or {}
+            item = {"id": t["id"], "title": str(t.get("title") or ""), "status": str(t.get("status") or ""),
+                    "agent": str(t.get("agent") or ""), "created": float(t.get("created") or 0),
+                    "minutes": round(float(used.get("seconds") or 0) / 60, 1),
+                    "budget": int(budget.get("minutes") or 0),
+                    "rounds": int(used.get("rounds") or 0), "active": t.get("status") in self._ACTIVE}
+            if t["id"] == open_id:
+                item["result"] = str(t.get("result") or "")[:4000]
+                item["report"] = str(t.get("report") or "")
+                item["error"] = str(t.get("error") or "")
+                item["events"] = [str(e.get("text") or "") for e in (t.get("events") or [])[-14:]
+                                  if e.get("kind") in ("progress", "tool", "note", "state", "finding")]
+            items.append(item)
+        self.bus.emit("tasks", {"ready": eng is not None, "items": items, "open": open_id})
+
+    def task(self, m: dict[str, Any]) -> None:
+        kind, tid = m.get("type"), str(m.get("id") or "")
+        if kind == "task.cancel" and tid:
+            try:
+                from core.tasks import desktop
+
+                eng = desktop.engine()
+                if eng:
+                    eng.cancel(tid)
+            except Exception as e:  # noqa: BLE001
+                log.info("task cancel failed: %s", e)
+        self.publish_tasks(tid if kind == "task.open" else "")
+
     # --- routines --------------------------------------------------------------------
 
     def _routines(self) -> Any:
@@ -672,6 +877,21 @@ class LegacyEngine(Engine):
             return
         if kind.startswith("routine"):
             await asyncio.to_thread(panels.routine, m)
+            return
+        if kind in ("voice.refresh", "voice.set", "voice.test"):
+            await asyncio.to_thread(panels.voice, m)
+            return
+        if kind in ("prefs.refresh", "pref.set"):
+            if kind == "pref.set":
+                await asyncio.to_thread(panels.pref, m)
+            else:
+                await asyncio.to_thread(panels.publish_prefs)
+            return
+        if kind in ("memory.refresh", "memory.forget"):
+            await asyncio.to_thread(panels.memory, m)
+            return
+        if kind in ("tasks.refresh", "task.open", "task.cancel"):
+            await asyncio.to_thread(panels.task, m)
             return
         if kind == "plugins.refresh":
             await asyncio.to_thread(panels.publish_plugins)

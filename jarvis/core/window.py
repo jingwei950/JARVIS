@@ -62,3 +62,15 @@ def pick(folder: bool = False) -> str | None:
     if not got:
         return None
     return str(got[0] if isinstance(got, (list, tuple)) else got)
+
+
+def toggle_fullscreen() -> bool:
+    """Full screen on or off. False when there is no window to change."""
+    if WINDOW is None:
+        return False
+    try:
+        WINDOW.toggle_fullscreen()
+        return True
+    except Exception as e:  # noqa: BLE001
+        log.info("fullscreen failed: %s", e)
+        return False
