@@ -221,9 +221,9 @@ function Grip() {
 
 interface Placed { card: ReportCard; key: string; w: number; h: number; x: number; y: number; z: number }
 
-interface CardProps { p: Placed; motion: Motion; onMove: (key: string, x: number, y: number, done: boolean) => void; onFront: (key: string) => void }
+interface CardProps { p: Placed; motion: Motion; onMove: (key: string, x: number, y: number, done: boolean) => void; onFront: (key: string) => void; onSize: (key: string, h: number) => void }
 
-function Card({ p, motion, onMove, onFront }: CardProps) {
+function Card({ p, motion, onMove, onFront, onSize }: CardProps) {
   const el = useRef<HTMLDivElement>(null);
   const drag = useRef<{ px: number; py: number; x: number; y: number; nx: number; ny: number; k: number; on: boolean } | null>(null);
 
@@ -231,7 +231,13 @@ function Card({ p, motion, onMove, onFront }: CardProps) {
   const [mh, setMh] = useState<number | null>(fit ? null : p.h);
   const entered = useRef(false);
   // Fitted cards are measured first, so the border is drawn around the real size.
-  useLayoutEffect(() => { if (fit && el.current) setMh(el.current.offsetHeight); }, [fit, p.card.title, p.card.body, p.w]);
+  useLayoutEffect(() => {
+    if (!fit || !el.current) return;
+    const h = el.current.offsetHeight;
+    setMh(h);
+    onSize(p.key, h); // the layout stacks the next card under the real height, not the estimate
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fit, p.card.title, p.card.body, p.w]);
   useLayoutEffect(() => {
     if (mh === null || entered.current || !el.current) return;
     entered.current = true;
@@ -373,6 +379,9 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
   const [ghosts, setGhosts] = useState<Ghost[]>([]);
   const [placed, setPlaced] = useState<Record<string, { x: number; y: number; moved: boolean }>>({});
   const [z, setZ] = useState<Record<string, number>>({});
+  // Real heights of the fitted cards, measured once drawn.
+  const [heights, setHeights] = useState<Record<string, number>>({});
+  const onSize = useCallback((key: string, h: number) => setHeights((st) => (st[key] === h ? st : { ...st, [key]: h })), []);
   const zTop = useRef(20);
   const timers = useRef<number[]>([]);
   const landing = useRef(false);
@@ -385,7 +394,8 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
   const layout = useCallback((list: ReportCard[], keep: Record<string, { x: number; y: number; moved: boolean }>) => {
     const sized = list.map((card, i) => {
       const [dw, dh] = FIT.has(card.kind) ? fitSize(card, list.length) : SIZE[card.kind] || [300, 168];
-      return { card, i, key: card.id || `card-${i}`, w: card.w || dw, h: card.h || dh };
+      const key = card.id || `card-${i}`;
+      return { card, i, key, w: card.w || dw, h: card.h || heights[key] || dh };
     });
     const order = sized.slice().sort((a, b) => (a.card.kind === 'video' ? 0 : 1) - (b.card.kind === 'video' ? 0 : 1) || a.i - b.i);
     const LEFT = 48, TOP = 96, BOTTOM = 826, GAP = 16;
@@ -404,7 +414,7 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
       taken.push([p.x, p.y, c.w, c.h]);
     }
     return sized.map((c): Placed => ({ card: c.card, key: c.key, w: c.w, h: c.h, x: pos[c.key].x, y: pos[c.key].y, z: z[c.key] || 10 + c.i }));
-  }, [z]);
+  }, [z, heights]);
 
   // A new report: preview blink, then each card lands one after another.
   useEffect(() => {
@@ -481,7 +491,7 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
       </div>
       <div onPointerDownCapture={() => setTouched((n) => n + 1)} style={{ position: 'absolute', left: 0, top: 0, width: 1440, height: 900, zIndex: 2, opacity: closing ? 0 : 1, transition: 'opacity 0.22s ease-out', pointerEvents: 'none' }}>
         {list.filter((p) => visible.has(p.key)).map((p) => (
-          <Card key={`${seq}-${p.key}`} p={p} motion={motion} onMove={onMove} onFront={onFront} />
+          <Card key={`${seq}-${p.key}`} p={p} motion={motion} onMove={onMove} onFront={onFront} onSize={onSize} />
         ))}
       </div>
     </>

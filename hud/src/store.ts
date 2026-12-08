@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Board, JarvisState, PlayerCmd, PlayerInfo, PluginInfo, ReportCard, RoutineInfo, ServerEvent, Settings, TaskInfo } from './api/types';
+import type { Board, MemoryItem, Prefs, VoiceInfo, TaskItem, JarvisState, PlayerCmd, PlayerInfo, PluginInfo, ReportCard, RoutineInfo, ServerEvent, Settings, TaskInfo } from './api/types';
 
 export interface Message { who: 'You' | 'JARVIS'; text: string; at: string }
 
@@ -17,6 +17,10 @@ export interface HudStore {
   closing: boolean;
   camera: { open: boolean; source: string };
   file: { name: string; kind: string; detail: string; hint: string };  // the file or folder JARVIS is working on
+  prefs: Prefs | null;
+  voice: VoiceInfo | null;
+  memory: { items: MemoryItem[]; shared: string; note: string; ready: boolean };
+  tasks: { ready: boolean; items: TaskItem[]; open: string };
   board: Board | null;        // the coding agent's job, a quiz or a document review
   player: PlayerInfo | null;  // a video or picture JARVIS put on the display
   playerCmd: PlayerCmd | null;
@@ -27,7 +31,7 @@ export interface HudStore {
   routines: { ready: boolean; items: RoutineInfo[]; quiet: string; note: string };
   plugins: { ready: boolean; items: PluginInfo[] };
   // UI-only
-  panel: 'history' | 'look' | 'routines' | 'plugins' | 'file' | null;
+  panel: 'history' | 'look' | 'routines' | 'plugins' | 'file' | 'setup' | null;
   apply: (e: ServerEvent) => void;
   setPanel: (p: HudStore['panel']) => void;
 }
@@ -56,6 +60,10 @@ export const useHud = create<HudStore>((set, get) => ({
   camera: { open: false, source: '' },
   player: null,
   board: null,
+  tasks: { ready: false, items: [], open: '' },
+  memory: { items: [], shared: '', note: '', ready: false },
+  prefs: null,
+  voice: null,
   file: { name: '', kind: '', detail: '', hint: '' },
   playerCmd: null,
   confirm: null,
@@ -155,6 +163,24 @@ export const useHud = create<HudStore>((set, get) => ({
         if (e.kind === 'review' && e.review) set({ board: { kind: 'review', review: e.review } });
         return;
       }
+      case 'prefs': {
+        const { type: _t, ...p } = e;
+        void _t;
+        set({ prefs: p });
+        return;
+      }
+      case 'voice': {
+        const { type: _v, ...v } = e;
+        void _v;
+        set({ voice: v });
+        return;
+      }
+      case 'memory':
+        set({ memory: { items: e.items || [], shared: e.shared || '', note: e.note || '', ready: true } });
+        return;
+      case 'tasks':
+        set({ tasks: { ready: e.ready, items: e.items || [], open: e.open || '' } });
+        return;
       case 'file':
         set({ file: { name: e.name || '', kind: e.kind || '', detail: e.detail || '', hint: e.hint || '' } });
         return;

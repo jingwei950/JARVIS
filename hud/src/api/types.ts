@@ -50,6 +50,10 @@ export type ServerEvent =
   | { type: 'hud.media'; kind: string; open?: boolean; source?: string; [k: string]: unknown }
   | { type: 'hud.clear' }
   | { type: 'hud.board'; kind: '' | 'code' | 'quiz' | 'review'; closed?: string; code?: CodeJob; quiz?: QuizInfo; review?: ReviewInfo }
+  | { type: 'prefs' } & Prefs
+  | { type: 'voice' } & VoiceInfo
+  | { type: 'memory'; items: MemoryItem[]; shared: string; note: string }
+  | { type: 'tasks'; ready: boolean; items: TaskItem[]; open: string }
   | { type: 'file'; name: string; kind: string; detail: string; hint: string }
   | { type: 'confirm.request'; id: string; question: string; timeout: number }
   | { type: 'confirm.closed'; id: string }
@@ -82,6 +86,11 @@ export type Command =
   | { type: 'hud.hold' }
   | { type: 'media.state'; seq: number; position: number; duration: number; paused: boolean }
   | { type: 'media.closed' }
+  | { type: 'voice.refresh'; refresh?: boolean } | { type: 'voice.test'; what: 'input' | 'output'; device: string }
+  | { type: 'voice.set'; assistant_name?: string; user_name?: string; voice?: string; input?: string; output?: string }
+  | { type: 'prefs.refresh' } | { type: 'pref.set'; key: string; value: boolean }
+  | { type: 'memory.refresh' } | { type: 'memory.forget'; category: string; key: string }
+  | { type: 'tasks.refresh' } | { type: 'task.open' | 'task.cancel'; id: string }
   | { type: 'quiz.answer'; given: string } | { type: 'quiz.next' } | { type: 'quiz.close' }
   | { type: 'file.pick'; folder: boolean } | { type: 'file.clear' }
   | { type: 'confirm.answer'; id: string; yes: boolean }
@@ -109,3 +118,16 @@ export interface ReviewInfo {
   findings: { heading: string; detail: string; severity: string; quote: string; suggestion: string }[];
 }
 export type Board = { kind: 'code'; code: CodeJob } | { kind: 'quiz'; quiz: QuizInfo } | { kind: 'review'; review: ReviewInfo };
+export interface TaskItem {
+  id: string; title: string; status: string; agent: string; created: number; minutes: number; budget: number; rounds: number; active: boolean;
+  result?: string; report?: string; error?: string; events?: string[];
+}
+export interface MemoryItem { category: string; key: string; value: string; updated: string }
+export interface Prefs {
+  note?: string; window?: boolean; wake?: { ready: boolean; enabled: boolean; awake: boolean };
+  ptt?: boolean; ptt_key?: string; proactive?: boolean; brief?: boolean; autostart?: boolean;
+}
+export interface VoiceInfo {
+  assistant_name: string; user_name: string; voice: string; voices: string[]; input: string; output: string;
+  inputs: string[]; outputs: string[]; note: string; test: { what: string; ok: boolean; verdict: string; level?: number } | null;
+}

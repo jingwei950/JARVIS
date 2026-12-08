@@ -1,0 +1,163 @@
+import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
+import { send } from '../api/socket';
+import { useHud } from '../store';
+import { CloseIcon, head, iconBtn, panelBox } from './Panels';
+
+// SETUP: the things you set once, as the old window's gear drawer had them.
+// Each section is a tab; more join as they are built.
+
+export const small = { fontSize: 11, lineHeight: '16px', letterSpacing: '0.06em', color: 'var(--ink-label)' } as const;
+export const rowBox = { display: 'flex', flexDirection: 'column' as const, gap: 6, padding: '12px 16px', borderBottom: '1px solid var(--line-soft)' };
+export const mini = { height: 28, padding: '0 10px' } as const;
+
+export type SetupTab = 'settings' | 'voice' | 'memory';
+const TABS: { id: SetupTab; label: string; render: () => ReactNode }[] = [];
+export function registerSetupTab(id: SetupTab, label: string, render: () => ReactNode) {
+  if (!TABS.some((t) => t.id === id)) TABS.push({ id, label, render });
+}
+
+function MemoryTab() {
+  const { items, shared, note, ready } = useHud((s) => s.memory);
+  const [filter, setFilter] = useState('');
+  useEffect(() => { send({ type: 'memory.refresh' }); }, []);
+  const f = filter.trim().toLowerCase();
+  const shown = f ? items.filter((m) => `${m.category} ${m.key} ${m.value}`.toLowerCase().includes(f)) : items;
+  return (
+    <>
+      <div style={rowBox}>
+        <span style={small}>
+          {items.length} STORED FACTS, NEWEST FIRST. {shared ? `SHARED WITH YOUR OTHER COMPUTERS THROUGH ${shared.toUpperCase()}.` : 'KEPT ONLY ON THIS COMPUTER (MEMORY/LONG_TERM.JSON).'}
+        </span>
+        <input className="jv-input" value={filter} placeholder="Search what JARVIS remembers" onChange={(e) => setFilter(e.target.value)} aria-label="Search memory" />
+        {note && <span style={{ ...small, color: 'var(--ink)' }}>{note}</span>}
+      </div>
+      {!ready && <div style={rowBox}><span style={small}>Loading…</span></div>}
+      {ready && shown.length === 0 && <div style={rowBox}><span style={small}>{items.length ? 'Nothing matches.' : 'Nothing stored yet.'}</span></div>}
+      {shown.map((m) => (
+        <div key={`${m.category}/${m.key}`} style={{ ...rowBox, flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
+            <span style={small}>{m.category.toUpperCase()} · {m.key.replace(/_/g, ' ').toUpperCase()}{m.updated ? ` · ${m.updated}` : ''}</span>
+            <span style={{ fontSize: 13, lineHeight: '20px', overflowWrap: 'anywhere' }}>{m.value}</span>
+          </div>
+          <button type="button" className="jv-chip" style={{ ...mini, flex: 'none' }} aria-label={`Forget ${m.key}`}
+            onClick={() => send({ type: 'memory.forget', category: m.category, key: m.key })}>FORGET</button>
+        </div>
+      ))}
+    </>
+  );
+}
+function Switch({ name, hint, on, onChange, disabled }: { name: string; hint: string; on: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
+  return (
+    <div style={{ ...rowBox, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 3 }}>
+        <span style={{ fontSize: 13, lineHeight: '20px' }}>{name}</span>
+        <span style={small}>{hint}</span>
+      </div>
+      <button type="button" className="jv-chip" role="switch" aria-checked={on} aria-label={`${name}: ${on ? 'on' : 'off'}`} disabled={disabled}
+        onClick={() => onChange(!on)} style={{ ...mini, flex: 'none', minWidth: 52, borderColor: on ? 'var(--accent)' : undefined, color: on ? 'var(--ink)' : 'var(--ink-label)' }}>
+        {on ? 'ON' : 'OFF'}
+      </button>
+    </div>
+  );
+}
+
+function SettingsTab() {
+  const p = useHud((s) => s.prefs);
+  useEffect(() => { send({ type: 'prefs.refresh' }); }, []);
+  const set = (key: string, value: boolean) => send({ type: 'pref.set', key, value });
+  if (!p) return <div style={rowBox}><span style={small}>Settings appear once JARVIS is connected.</span></div>;
+  const w = p.wake || { ready: false, enabled: false, awake: true };
+  return (
+    <>
+      {p.note && <div style={rowBox}><span style={{ ...small, color: 'var(--ink)' }}>{p.note}</span></div>}
+      <Switch name="Wake word" on={w.enabled} onChange={(v) => set('wake', v)}
+        hint={w.ready ? 'Sleeps until you say “Jarvis”.' : 'Turning it on downloads the wake word model once.'} />
+      {w.enabled && (
+        <Switch name="Awake now" on={w.awake} onChange={(v) => set('awake', v)} hint={w.awake ? 'Listening. Turn off to put JARVIS to sleep.' : 'Asleep until the wake word.'} />
+      )}
+      <Switch name="Push-to-talk" on={!!p.ptt} onChange={(v) => set('ptt', v)}
+        hint={p.ptt ? `The mic opens only while you hold ${p.ptt_key || 'the key'}.` : 'Hold a key to talk instead of an open mic.'} />
+      <Switch name="Morning brief" on={!!p.brief} onChange={(v) => set('brief', v)} hint="News and weather when JARVIS starts." />
+      <Switch name="Proactive audio" on={!!p.proactive} onChange={(v) => set('proactive', v)} hint="Lets JARVIS ignore talk that isn’t for it. Applies on the next connection." />
+      <Switch name="Start at login" on={!!p.autostart} onChange={(v) => set('autostart', v)} hint="Opens JARVIS when you log in to this computer." />
+      <div style={{ ...rowBox, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 3 }}>
+          <span style={{ fontSize: 13, lineHeight: '20px' }}>Full screen</span>
+          <span style={small}>{p.window ? 'Fill the screen with the HUD.' : 'Needs the JARVIS window, not a browser tab.'}</span>
+        </div>
+        <button type="button" className="jv-chip" style={{ ...mini, flex: 'none' }} disabled={!p.window} onClick={() => set('fullscreen', true)}>TOGGLE</button>
+      </div>
+    </>
+  );
+}
+registerSetupTab('settings', 'SETTINGS', () => <SettingsTab />);
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}><span style={small}>{label}</span>{children}</label>;
+}
+
+function VoiceTab() {
+  const v = useHud((s) => s.voice);
+  const [form, setForm] = useState({ assistant_name: '', user_name: '', voice: '', input: '', output: '' });
+  useEffect(() => { send({ type: 'voice.refresh', refresh: true }); }, []);
+  useEffect(() => { if (v) setForm({ assistant_name: v.assistant_name, user_name: v.user_name, voice: v.voice, input: v.input, output: v.output }); }, [v?.assistant_name, v?.user_name, v?.voice, v?.input, v?.output]);
+  if (!v) return <div style={rowBox}><span style={small}>Loading…</span></div>;
+  const set = (k: keyof typeof form, val: string) => setForm((f) => ({ ...f, [k]: val }));
+  const select = (k: 'input' | 'output', list: string[]) => (
+    <select className="jv-input" value={form[k]} onChange={(e) => set(k, e.target.value)}>
+      <option value="">System default</option>
+      {list.map((d) => <option key={d} value={d}>{d}</option>)}
+    </select>
+  );
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); send({ type: 'voice.set', ...form }); }} style={{ display: 'flex', flexDirection: 'column' }}>
+      <div style={{ ...rowBox, gap: 10 }}>
+        <Field label="ASSISTANT NAME"><input className="jv-input" value={form.assistant_name} onChange={(e) => set('assistant_name', e.target.value)} /></Field>
+        <Field label="WHAT IT CALLS YOU"><input className="jv-input" value={form.user_name} placeholder="sir" onChange={(e) => set('user_name', e.target.value)} /></Field>
+      </div>
+      <div style={{ ...rowBox, gap: 8 }}>
+        <span style={small}>VOICE</span>
+        <div role="radiogroup" aria-label="Voice" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          {v.voices.map((name) => (
+            <button key={name} type="button" role="radio" aria-checked={form.voice === name} className="jv-chip" onClick={() => set('voice', name)}
+              style={{ ...mini, borderColor: form.voice === name ? 'var(--accent)' : undefined }}>{name.toUpperCase()}</button>
+          ))}
+        </div>
+      </div>
+      <div style={{ ...rowBox, gap: 10 }}>
+        <Field label="MICROPHONE">{select('input', v.inputs)}</Field>
+        <div><button type="button" className="jv-chip" style={mini} onClick={() => send({ type: 'voice.test', what: 'input', device: form.input })}>TEST MICROPHONE</button></div>
+        <Field label="SPEAKER">{select('output', v.outputs)}</Field>
+        <div><button type="button" className="jv-chip" style={mini} onClick={() => send({ type: 'voice.test', what: 'output', device: form.output })}>PLAY A TONE</button></div>
+        {v.test && <span style={{ fontSize: 12, lineHeight: '18px', color: v.test.ok ? 'var(--ink)' : 'var(--accent)' }}>{v.test.what === 'input' ? 'MICROPHONE: ' : 'SPEAKER: '}{v.test.verdict}</span>}
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px 14px' }}>
+        <button type="submit" className="jv-chip" style={{ ...mini, borderColor: 'var(--accent)' }}>SAVE</button>
+        {v.note && <span style={small}>{v.note}</span>}
+      </div>
+    </form>
+  );
+}
+registerSetupTab('voice', 'VOICE & AUDIO', () => <VoiceTab />);
+registerSetupTab('memory', 'MEMORY', () => <MemoryTab />);
+
+export function SetupPanel() {
+  const setPanel = useHud((s) => s.setPanel);
+  const [tab, setTab] = useState<SetupTab>(TABS[0].id);
+  const cur = TABS.find((t) => t.id === tab) || TABS[0];
+  return (
+    <div className="in" role="dialog" aria-label="Setup" style={{ ...panelBox, width: 460, maxHeight: 680, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <div style={head}>
+        <span>SETUP // {cur.label}</span>
+        <button type="button" onClick={() => setPanel(null)} aria-label="Close" style={iconBtn}><CloseIcon /></button>
+      </div>
+      <div role="tablist" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, padding: '10px 16px', borderBottom: '1px solid var(--line-soft)' }}>
+        {TABS.map((t) => (
+          <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} className="jv-chip" onClick={() => setTab(t.id)}
+            style={{ ...mini, borderColor: tab === t.id ? 'var(--accent)' : undefined }}>{t.label}</button>
+        ))}
+      </div>
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>{cur.render()}</div>
+    </div>
+  );
+}

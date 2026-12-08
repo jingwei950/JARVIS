@@ -123,7 +123,9 @@ class Assistant:
         on("quiz.close", self._to_engine)
         on("file.clear", self._to_engine)
         # The ROUTINES and PLUGINS panels: the engine that owns them answers.
-        for cmd in ("routines.refresh", "routine.toggle", "routine.run", "routine.remove", "routines.quiet",
+        for cmd in ("tasks.refresh", "task.open", "task.cancel", "memory.refresh", "memory.forget",
+                    "prefs.refresh", "pref.set", "voice.refresh", "voice.set", "voice.test",
+                    "routines.refresh", "routine.toggle", "routine.run", "routine.remove", "routines.quiet",
                     "plugins.refresh", "plugin.config", "plugin.test"):
             on(cmd, self._to_engine)
 

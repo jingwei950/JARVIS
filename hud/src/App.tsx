@@ -10,6 +10,7 @@ import { MOTION, ReportLayer, type ReportHandle, TaskCard } from './components/R
 import { Player } from './components/Player';
 import { FilePanel } from './components/FilePanel';
 import { BoardPanel } from './components/Board';
+import { SetupPanel } from './components/SetupPanel';
 import { play, setSoundEnabled, unlockSound } from './lib/sound';
 import { setAccent } from './theme/tokens';
 
@@ -90,6 +91,7 @@ export default function App() {
         {panel === 'look' && <LookMenu />}
         {panel === 'routines' && <RoutinesPanel />}
         {panel === 'file' && <FilePanel />}
+        {panel === 'setup' && <SetupPanel />}
         {panel === 'plugins' && <PluginsPanel />}
         <ConfirmBanner />
         <BottomLine />
