@@ -159,10 +159,47 @@ def _ddg_news(query: str, max_results: int = 8) -> list[dict]:
     except Exception as e:
         print(f"[WebSearch] ⚠️ DDG news() failed ({e}) — falling back to text search")
     # Also covers the legacy-package case, where news() returns an empty list
-    # instead of raising.
+    # instead of raising. DDG answers a throttled client with a 403 or nothing,
+    # so Google News' RSS feed comes next, then a plain text search.
+    if not results:
+        results = _google_news(query, max_results=max_results)
     if not results:
         results = _ddg_search(query, max_results=max_results)
     return results
+
+
+def _google_news(query: str, max_results: int = 8) -> list[dict]:
+    """Google News RSS: headlines with their source, no key needed."""
+    import html
+    import re as _re
+    import urllib.parse
+    import urllib.request
+    import xml.etree.ElementTree as ET
+
+    q = urllib.parse.quote_plus(query or "world news")
+    url = f"https://news.google.com/rss/search?q={q}&hl=en-SG&gl=SG&ceid=SG:en"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            root = ET.fromstring(r.read(2_000_000))
+    except Exception as e:
+        print(f"[WebSearch] ⚠️ Google News RSS failed: {e}")
+        return []
+    out = []
+    for item in root.iter("item"):
+        title = (item.findtext("title") or "").strip()
+        source = (item.findtext("source") or "").strip()
+        if source and title.endswith(" - " + source):
+            title = title[: -len(source) - 3]
+        desc = _re.sub(r"<[^>]+>", " ", html.unescape(item.findtext("description") or ""))
+        desc = _re.sub(r"\s+", " ", desc).strip()
+        if desc.startswith(title):
+            desc = ""
+        out.append({"title": title, "snippet": desc, "url": (item.findtext("link") or "").strip(),
+                    "source": source})
+        if len(out) >= max_results:
+            break
+    return out
 
 
 def _ddg_images(query: str, max_results: int = 12) -> list[dict]:
