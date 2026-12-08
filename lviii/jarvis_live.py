@@ -1845,7 +1845,7 @@ class JarvisLive:
                 r = await loop.run_in_executor(None, lambda: self._action_registry.run(name, args, _ctx))
                 result = r or "Done."
                 if name == "web_search" and (not r or r.startswith(("No results", "Search failed"))):
-                    self.ui.search_finished()
+                    self.ui.search_failed(args.get("query") or ", ".join(args.get("items", [])))
                 # web_search: mirror results to the on-screen content panel
                 if (name == "web_search" and r
                         and not r.startswith("No results")

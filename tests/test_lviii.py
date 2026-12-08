@@ -265,3 +265,34 @@ def test_listening_while_asleep_stays_sleeping(a: Assistant) -> None:
     ui.wake_get_state = lambda: {"enabled": True, "awake": True, "ready": True}
     ui.set_state("LISTENING")
     assert [e["state"] for e in ev if e["type"] == "state"][-1] == "standby"
+
+
+def test_several_searches_make_one_set_of_widgets(a: Assistant, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    from concurrent.futures import Future
+
+    import jarvis.engine.web_media as wm
+
+    def ready(v):
+        f: Future = Future()
+        f.set_result(v)
+        return f
+
+    monkeypatch.setattr(wm, "start", lambda q: {"pages": ready([{"title": f"{q} page", "url": f"https://x.com/{q}"}]),
+                                                "images": ready([]), "video": ready(None)})
+    ev = events(a)
+    ui = L.HudUI(a)
+    ui.search_started("search", "quest 3")
+    ui.show_search("search", "quest 3", "Quest 3 is a headset.")
+    ui.search_started("search", "vision pro")
+    ui.show_search("search", "vision pro", "Vision Pro is a headset.")
+    shown = threading.Event()
+    a.bus.subscribe(lambda e: e["type"] == "hud.report" and shown.set())
+    ui.set_state("SPEAKING")  # JARVIS starts answering: everything goes up at once
+    assert shown.wait(5)
+    reports = [e for e in ev if e["type"] == "hud.report"]
+    assert len(reports) == 1
+    titles = [c.get("title") for c in reports[0]["cards"] if c["kind"] == "news"]
+    assert titles == ["quest 3 page", "vision pro page"]
+    tasks = [e for e in ev if e["type"] == "hud.task"]
+    assert sum(1 for t in tasks if t.get("done")) == 1
