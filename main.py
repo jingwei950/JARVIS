@@ -32,6 +32,10 @@ def wait_until_up(url: str, timeout: float = 15.0) -> bool:
     return False
 
 
+SAFARI_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+             "(KHTML, like Gecko) Version/18.5 Safari/605.1.15")
+
+
 def open_window(url: str, title: str) -> bool:
     """Open the HUD in a native window. Returns False if pywebview isn't available."""
     try:
@@ -43,7 +47,12 @@ def open_window(url: str, title: str) -> bool:
     win = webview.create_window(title, url, width=1440, height=900, background_color="#05070B",
                                 min_size=(960, 600))
     hud_window.attach(win)
-    webview.start()  # blocks until the window closes
+    # WKWebView's default user agent has no "Safari/…" token, so TikTok's player treats the HUD as an
+    # in-app browser and shows "Watch this video on TikTok" instead of the video. Present as Safari.
+    try:
+        webview.start(user_agent=SAFARI_UA)  # blocks until the window closes
+    except TypeError:  # very old pywebview
+        webview.start()
     return True
 
 
