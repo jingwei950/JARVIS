@@ -102,7 +102,11 @@ export const useHud = create<HudStore>((set, get) => ({
         const patch: Partial<HudStore> = { state: e.state, muted: e.muted };
         if (e.state === 'listening' && get().state !== 'listening') { patch.heard = ''; patch.heardFinal = false; }
         if (e.state === 'standby') { patch.heard = ''; }
+        // Going to sleep puts the HUD back to its resting state: widgets and progress card go.
+        const sleeping = e.state === 'sleeping' && get().state !== 'sleeping';
+        if (sleeping) { patch.heard = ''; patch.task = null; }
         set(patch);
+        if (sleeping && get().cards.length) get().apply({ type: 'hud.clear' });
         return;
       }
       case 'mic':
