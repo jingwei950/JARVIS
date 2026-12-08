@@ -58,3 +58,15 @@ def test_tiktok_link_found_in_encoded_results_page():
     from jarvis.engine import web_media
     page = '<a href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.tiktok.com%2F%40vr.daily%2Fvideo%2F7301%3Flang%3Den">'
     assert web_media._first_video(page) == ("vr.daily", "7301")
+
+
+def test_search_cards_without_pages_use_the_answer():
+    from jarvis.engine import cards as C
+    listed = ("Search results for: vr\n\n1. VR guide\n   What VR is.\n   Source: https://a.com/vr\n\n"
+              "2. Best headsets\n   Source: https://b.com/x")
+    got = C.search_cards("vr", listed, [], [], None)
+    assert [c["title"] for c in got if c["kind"] == "news"] == ["VR guide", "Best headsets"]
+    long = " ".join(f"Sentence number {i} says something useful about VR headsets." for i in range(30))
+    got = C.search_cards("vr", long, [], [], None)
+    kinds = [c["kind"] for c in got]
+    assert kinds[0] == "text" and kinds.count("news") >= 2

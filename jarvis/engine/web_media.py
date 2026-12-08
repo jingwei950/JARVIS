@@ -159,13 +159,28 @@ def _pictures(query: str) -> list[dict[str, Any]]:
     return local_images([i for i in found if str(i.get("image", "")).startswith("https://")])
 
 
+def _page_results(query: str) -> list[dict[str, Any]]:
+    """Pages for a query: DuckDuckGo's web results, or its news results when those come back empty
+    (it returns nothing, rather than an error, when it is throttling us)."""
+    ws = _ws()
+    for fetch in (ws.search_results, ws.news_results):
+        try:
+            found = fetch(query, 6) or []
+        except Exception as e:  # noqa: BLE001
+            log.info("pages %s: %s", getattr(fetch, "__name__", "?"), e)
+            found = []
+        if found:
+            return found
+    return []
+
+
 def start(query: str) -> dict[str, Future]:
     """Start fetching pages, pictures (downloaded) and a TikTok for a query, in the background.
 
     Started as soon as a web search begins, so the widgets are ready when JARVIS starts answering."""
-    ws = _ws()
+    _ws()  # import the search module here, not on the pool threads
     pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="search-media")
-    jobs = {"pages": pool.submit(ws.search_results, query, 6), "images": pool.submit(_pictures, query),
+    jobs = {"pages": pool.submit(_page_results, query), "images": pool.submit(_pictures, query),
             "video": pool.submit(find_tiktok, query)}
     pool.shutdown(wait=False)
     return jobs

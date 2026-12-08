@@ -140,11 +140,44 @@ def tiktok_card(query: str, video: dict[str, str]) -> dict[str, Any]:
             "url": video.get("url", "")}
 
 
+_RESULT = re.compile(r"^\s*\d+\.\s+(.+?)\s*$\n(?:^\s{2,}(?!Source:)(.+?)\s*$\n)?(?:^\s*Source:\s*(\S+))?", re.M)
+
+
+def parse_results(text: str) -> list[dict[str, str]]:
+    """The pages listed in a plain search result ("1. title / snippet / Source: url")."""
+    out = []
+    for m in _RESULT.finditer(_clean(text)):
+        if m.group(3):
+            out.append({"title": m.group(1), "snippet": m.group(2) or "", "url": m.group(3)})
+    return out
+
+
+def _points(answer: str, skip: int) -> list[str]:
+    """The rest of a long answer, past the summary card, in a few readable pieces."""
+    rest = _plain(answer)[skip:].strip()
+    sentences = re.split(r"(?<=[.!?])\s+", re.sub(r"\s+", " ", rest))
+    out, cur = [], ""
+    for snt in sentences:
+        if len(cur) + len(snt) > 260 and cur:
+            out.append(cur.strip())
+            cur = ""
+        cur += " " + snt
+    if len(cur.strip()) > 40:
+        out.append(cur.strip())
+    return out[:3]
+
+
 def search_cards(query: str, answer: str, results: list[dict[str, str]], images: list[dict[str, str]],
                  video: dict[str, str] | None) -> list[dict[str, Any]]:
-    """A summary, a TikTok, up to two pictures and the top pages: at most MAX_CARDS widgets."""
+    """A summary, a TikTok, up to two pictures and the top pages: at most MAX_CARDS widgets.
+
+    Without pages (the page search was throttled or slow) the pages listed in the answer itself are
+    used, and failing that the rest of a long answer becomes a few text widgets, so there is always
+    something to read beside the pictures."""
     q = (query or "").strip()
     out: list[dict[str, Any]] = []
+    if not results:
+        results = parse_results(answer)
     summary = _trim(_plain(answer), 420)
     if summary and not re.match(r"^(Search results for|No results)", summary):
         out.append({"id": "summary", "kind": "text", "slot": 2, "label": f"SEARCH // {q.upper()[:30]}",
@@ -167,6 +200,13 @@ def search_cards(query: str, answer: str, results: list[dict[str, str]], images:
         n += 1
         out.append({"id": f"web-{n}", "kind": "news", "label": f"WEB // {n:02d} · {_host(url)}"[:44],
                     "title": _trim(r["title"], 90), "body": _trim(r.get("snippet", ""), 150)})
+    if n == 0 and summary and not summary.startswith(("Search results for", "No results")):
+        cut = len(summary.rstrip("…").rsplit(" ", 1)[0]) if summary.endswith("…") else len(_plain(answer))
+        for i, pt in enumerate(_points(answer, cut), 1):
+            if len(out) >= MAX_CARDS:
+                break
+            out.append({"id": f"point-{i}", "kind": "news", "label": f"MORE // {i:02d} · {q.upper()[:24]}",
+                        "body": _trim(pt, 300)})
     if not out:  # nothing parsed: keep the old single card
         out.append({"id": "summary", "kind": "text", "label": f"SEARCH // {q.upper()[:30]}",
                     "body": _trim(_clean(answer), 900)})
