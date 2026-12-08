@@ -452,7 +452,8 @@ TOOL_DECLARATIONS = [
             "or the HUD's wake button, and the HUD shows SLEEPING. Use "
             "when the user says they are done and asks it to sleep: 'go to sleep', "
             "'sleep mode', 'goodnight Jarvis', 'you can rest now', in any language. "
-            "Say one short goodnight line (never how to wake you); the sleep starts once it has been heard. "
+            "Call it at once, before saying anything; then say one short goodnight line "
+            "(never how to wake you), once only. The sleep starts once it has been heard. "
             "NOT for quitting the program (that is shutdown_jarvis)."
         ),
         "parameters": {
@@ -619,6 +620,9 @@ class JarvisLive:
         self._vision_last_time     = 0.0     # monotonic time of last screen_process call (cooldown guard)
         self._vision_busy          = False   # True while a vision capture/inject cycle is in flight
         self._interrupted          = False   # True while draining audio after user interrupt
+        self._last_reply_audio_at  = 0.0     # monotonic time the model's last audio arrived
+        self._spoke_this_turn      = False   # the model has sent audio since the last turn_complete
+        self._hush_until           = 0.0     # drop the model's audio until this turn ends (or then)
         # Which engine is holding the conversation, and what it can do.
         # None means Gemini Live — the default and, unless somebody has gone to
         # the providers settings and chosen otherwise, always the case. Every
@@ -1793,8 +1797,16 @@ class JarvisLive:
                 if self._turn_done_event:
                     self._turn_done_event.clear()   # wait for THIS reply (the goodnight) to finish
                 self._keep_task(asyncio.create_task(self._sleep_after_reply()))
-                result = ("Going to sleep once this reply has been spoken. Say one short goodnight line "
-                          "only. Do not explain how to wake you and ask nothing.")
+                # Gemini often says its goodnight BEFORE calling the tool and then, told to
+                # say one, says it again after. If it has already spoken since the user's
+                # request, the rest of this reply is dropped, so goodnight is heard once.
+                if self._spoke_this_turn or self._last_reply_audio_at > self._last_user_speech:
+                    self._hush_until = time.monotonic() + 8.0
+                    result = ("Going to sleep now. You have already said goodnight: say nothing "
+                              "more, not even a word.")
+                else:
+                    result = ("Going to sleep once this reply has been spoken. Say one short goodnight "
+                              "line only. Do not explain how to wake you and ask nothing.")
 
             elif name == "shutdown_jarvis":
                 self.ui.write_log("SYS: Shutdown requested.")
@@ -2125,7 +2137,11 @@ class JarvisLive:
                     if response.data:
                         if self._interrupted:
                             pass  # discard: interrupted
+                        elif time.monotonic() < self._hush_until:
+                            pass  # discard: a line that has already been said (go_to_sleep)
                         else:
+                            self._last_reply_audio_at = time.monotonic()
+                            self._spoke_this_turn = True
                             if self._turn_done_event and self._turn_done_event.is_set():
                                 self._turn_done_event.clear()
                             # Split into ~50 ms chunks so interrupt() stops audio within 50 ms
@@ -2138,7 +2154,8 @@ class JarvisLive:
                     if response.server_content:
                         sc = response.server_content
 
-                        if sc.output_transcription and sc.output_transcription.text:
+                        if (sc.output_transcription and sc.output_transcription.text
+                                and time.monotonic() >= self._hush_until):
                             txt = _clean_transcript(sc.output_transcription.text)
                             # A turn that involves a tool call passes through
                             # several turn_completes, and the API re-sends the
@@ -2162,6 +2179,8 @@ class JarvisLive:
                                 self._last_user_speech = time.monotonic()
 
                         if sc.turn_complete:
+                            self._hush_until = 0.0
+                            self._spoke_this_turn = False
                             if self._turn_done_event:
                                 self._turn_done_event.set()
 
