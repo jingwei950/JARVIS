@@ -308,38 +308,79 @@ function Card({ p, motion, onMove, onFront, onSize }: CardProps) {
 }
 
 // --- preview ghosts ------------------------------------------------------------------------
-// One ghost per card showing that card's real content, sized like the card and travelling from the reticle to the exact spot where the card will land.
+// One ghost per card: its real content plus a readout, sized like the card, flying in from a random direction to the spot where the card will land.
 
 interface Ghost { key: string; x: number; y: number; w: number; h: number; card: ReportCard; wait: number; arrive: number }
 
-const ORIGIN = { x: 720, y: 450 };
+// Readouts for the ghosts: a little bar chart, a trace and figures, made up fresh each time.
+function ghostData() {
+  const r = (lo: number, hi: number) => lo + Math.random() * (hi - lo);
+  return {
+    bars: Array.from({ length: 7 + Math.floor(r(0, 5)) }, () => r(0.15, 1)),
+    trace: Array.from({ length: 14 }, () => r(0.1, 0.95)),
+    nums: [`${Math.floor(r(10, 99))}.${Math.floor(r(0, 9))}%`, `0x${Math.floor(r(4096, 65535)).toString(16).toUpperCase()}`, `${Math.floor(r(100, 999))} MS`],
+  };
+}
+
+function GhostReadout({ d }: { d: ReturnType<typeof ghostData> }) {
+  const pts = d.trace.map((v, i) => `${(i / (d.trace.length - 1)) * 100},${(1 - v) * 30 + 2}`).join(' ');
+  return (
+    <div style={{ flex: 'none', display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 8, borderTop: '1px solid rgba(143,208,255,0.18)' }}>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', height: 34 }}>
+        <div style={{ flex: 1, height: '100%', display: 'flex', alignItems: 'flex-end', gap: 3 }}>
+          {d.bars.map((v, i) => <div key={i} style={{ flex: 1, height: `${v * 100}%`, background: i === d.bars.length - 1 ? 'var(--accent)' : 'var(--ink)', opacity: 0.85 }} />)}
+        </div>
+        <svg viewBox="0 0 100 34" preserveAspectRatio="none" style={{ flex: 1, height: '100%' }}>
+          <polyline points={pts} fill="none" stroke="var(--ink)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+        </svg>
+      </div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, lineHeight: '12px', letterSpacing: '0.08em', color: 'var(--ink-label)', fontVariantNumeric: 'tabular-nums' }}>
+        {d.nums.map((n) => <span key={n}>{n}</span>)}
+      </div>
+    </div>
+  );
+}
 
 function GhostBox({ g }: { g: Ghost }) {
   const el = useRef<HTMLDivElement>(null);
+  const data = useRef(ghostData()).current;
   useLayoutEffect(() => {
     const node = el.current;
     if (!node?.animate) return;
-    const dx = ORIGIN.x - (g.x + g.w / 2), dy = ORIGIN.y - (g.y + g.h / 2);
-    const travel = Math.max(240, g.arrive - g.wait), fade = 260, total = travel + fade;
-    node.animate({ transform: [`translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) scale(0.32)`, 'translate(0px, 0px) scale(1)'] },
-      { duration: travel, delay: g.wait, easing: 'cubic-bezier(0.22, 0.61, 0.36, 1)', fill: 'both' });
+    // Each ghost comes in from a random direction along a random curve, every time, and settles
+    // where its card will land.
+    const ang = Math.random() * Math.PI * 2, far = 220 + Math.random() * 260, bend = (Math.random() - 0.5) * 260;
+    const sx = Math.cos(ang) * far, sy = Math.sin(ang) * far;
+    const mx = sx * 0.45 - Math.sin(ang) * bend, my = sy * 0.45 + Math.cos(ang) * bend;
+    const rot = (Math.random() - 0.5) * 14, sc = 0.45 + Math.random() * 0.3;
+    const travel = Math.max(260, g.arrive - g.wait), fade = 260, total = travel + fade;
+    node.animate({
+      transform: [
+        `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) rotate(${rot.toFixed(1)}deg) scale(${sc.toFixed(2)})`,
+        `translate(${mx.toFixed(1)}px, ${my.toFixed(1)}px) rotate(${(rot * 0.4).toFixed(1)}deg) scale(${(sc + 0.3).toFixed(2)})`,
+        'translate(0px, 0px) rotate(0deg) scale(1)',
+      ],
+      offset: [0, 0.5, 1],
+    }, { duration: travel, delay: g.wait, easing: 'cubic-bezier(0.3, 0.6, 0.3, 1)', fill: 'both' });
     node.animate({ opacity: [0, 0.85, 0.85, 0], offset: [0, 0.15, travel / total, 1] }, { duration: total, delay: g.wait, easing: 'linear', fill: 'both' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const c = g.card;
-  // The ghost carries the card's real content (its numbers, chart and text), only fainter. A video
-  // shows a still frame with its caption: the player itself loads once the card has landed.
+  // The ghost carries the card's real content, fainter, with a live-looking readout under it.
   return (
-    <div ref={el} className="ghost" style={{ position: 'absolute', left: g.x, top: g.y, width: g.w, height: g.h, boxSizing: 'border-box', padding: '14px 16px', background: 'var(--preview-plate)', border: '1px solid rgba(143,208,255,0.35)', opacity: 0, display: 'flex', flexDirection: 'column', gap: c.kind === 'hbars' ? 10 : 8, overflow: 'hidden', transformOrigin: 'center' }}>
+    <div ref={el} className="ghost" style={{ position: 'absolute', left: g.x, top: g.y, width: g.w, height: g.h, boxSizing: 'border-box', padding: '14px 16px', background: 'var(--preview-plate)', border: '1px solid rgba(143,208,255,0.35)', opacity: 0, display: 'flex', flexDirection: 'column', gap: 8, overflow: 'hidden', transformOrigin: 'center' }}>
       <div style={label}>{c.label}</div>
-      {c.kind === 'video' ? (
-        <>
-          <div style={{ flex: 1, minHeight: 0, background: 'repeating-linear-gradient(135deg, rgba(143,208,255,0.16) 0px, rgba(143,208,255,0.16) 8px, rgba(143,208,255,0.05) 8px, rgba(143,208,255,0.05) 16px)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <div style={{ width: 0, height: 0, borderTop: '16px solid transparent', borderBottom: '16px solid transparent', borderLeft: '26px solid var(--ink)', marginLeft: 6 }} />
-          </div>
-          {c.title && <span style={{ ...body, flex: 'none' }}>{c.title}</span>}
-        </>
-      ) : <Body card={c} />}
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: c.kind === 'hbars' ? 10 : 8, overflow: 'hidden' }}>
+        {c.kind === 'video' ? (
+          <>
+            <div style={{ flex: 1, minHeight: 0, background: 'repeating-linear-gradient(135deg, rgba(143,208,255,0.16) 0px, rgba(143,208,255,0.16) 8px, rgba(143,208,255,0.05) 8px, rgba(143,208,255,0.05) 16px)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <div style={{ width: 0, height: 0, borderTop: '16px solid transparent', borderBottom: '16px solid transparent', borderLeft: '26px solid var(--ink)', marginLeft: 6 }} />
+            </div>
+            {c.title && <span style={{ ...body, flex: 'none' }}>{c.title}</span>}
+          </>
+        ) : <Body card={c} />}
+      </div>
+      <GhostReadout d={data} />
     </div>
   );
 }
