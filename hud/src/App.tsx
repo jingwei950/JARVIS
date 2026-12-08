@@ -4,7 +4,7 @@ import { useHud } from './store';
 import { Reticle } from './reticle/Reticle';
 import { ChipRow } from './components/ChipRow';
 import { BottomLine } from './components/BottomLine';
-import { CameraCard, ConfirmBanner, EdgeGlow, HistoryPanel, LookMenu } from './components/Panels';
+import { CameraCard, ConfirmBanner, HistoryPanel, LookMenu } from './components/Panels';
 import { MOTION, ReportLayer, type ReportHandle, TaskCard } from './components/Report';
 import { play, setSoundEnabled, unlockSound } from './lib/sound';
 import { setAccent } from './theme/tokens';
@@ -80,7 +80,6 @@ export default function App() {
         <TaskCard />
         <ReportLayer ref={report} motion={motion} />
         <CameraCard />
-        <EdgeGlow />
         {panel === 'history' && <HistoryPanel />}
         {panel === 'look' && <LookMenu />}
         <ConfirmBanner />
