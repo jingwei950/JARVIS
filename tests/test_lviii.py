@@ -196,3 +196,16 @@ def test_quiz_code_job_and_review(a: Assistant) -> None:
     ui.show_review("Contract", "Two issues.",
                    [{"heading": "b", "severity": "note"}, {"heading": "a", "severity": "serious"}])
     assert [f["heading"] for f in ev[-1]["review"]["findings"]] == ["a", "b"]
+
+
+def test_tiktok_file_replaces_embed(a: Assistant, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    import jarvis.engine.web_media as wm
+    f = tmp_path / "123.mp4"
+    f.write_bytes(b"x" * 20_000)
+    monkeypatch.setattr(wm, "download_tiktok", lambda v: f)
+    ev = events(a)
+    L.HudUI(a)._play_tiktok_file("vr", {"id": "123", "author": "a", "url": "u"})
+    e = [e for e in ev if e["type"] == "hud.report"][-1]
+    card = e["cards"][0]
+    assert e["replace_only"] and e["append"] and card["id"] == "tiktok" and card["file"] is True
+    assert card["src"].startswith("/media/") and card["src"].endswith("/123.mp4")

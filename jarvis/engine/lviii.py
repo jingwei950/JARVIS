@@ -166,8 +166,26 @@ class HudUI:
                 pages, images, video = [], [], None
             self.bus.emit("hud.report", {"cards": cards.search_cards(query, text, pages, images, video),
                                          "append": False})
+            if video:
+                self._play_tiktok_file(query, video)
 
         threading.Thread(target=build, name="search-widgets", daemon=True).start()
+
+    def _play_tiktok_file(self, query: str, video: dict[str, str]) -> None:
+        """Swap the TikTok embed (which won't play in an app window) for the video file itself."""
+        try:
+            from jarvis.core import media
+
+            from .web_media import download_tiktok
+            path = download_tiktok(video)
+        except Exception as e:  # noqa: BLE001 — the embed card stays
+            log.info("tiktok file: %s", e)
+            return
+        if not path:
+            return
+        card = dict(cards.tiktok_card(query, video), src=media.share(path), file=True)
+        # replace_only: if the widgets were closed meanwhile, don't bring the video back on its own.
+        self.bus.emit("hud.report", {"cards": [card], "append": True, "replace_only": True})
 
     def show_weather(self, text: Any) -> None:
         """A weather card beside whatever is showing (the briefing reads news and weather together)."""

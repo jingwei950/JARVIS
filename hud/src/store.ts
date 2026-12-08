@@ -133,6 +133,9 @@ export const useHud = create<HudStore>((set, get) => ({
         const s = get();
         // An append to an empty HUD is a new report, so it gets its entrance; an appended card with
         // the id of one already showing (the weather, asked twice) replaces it.
+        // A replacement for a card that is no longer showing (the TikTok file arriving after the
+        // widgets closed) is dropped.
+        if (e.replace_only && (s.closing || !e.cards.every((c) => c.id && s.cards.some((o) => o.id === c.id)))) return;
         const fresh = !e.append || !s.cards.length || s.closing;
         const ids = new Set(e.cards.map((c) => c.id).filter(Boolean));
         const cards = fresh ? e.cards : [...s.cards.filter((c) => !c.id || !ids.has(c.id)), ...e.cards];

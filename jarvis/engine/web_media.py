@@ -174,3 +174,43 @@ def gather(query: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict
 
     images = [i for i in got("images", []) if str(i.get("image", "")).startswith("https://")]
     return got("pages", []), images, got("video", None)
+
+
+def download_tiktok(video: dict[str, str], timeout: float = 45.0) -> Path | None:
+    """Fetch a TikTok's video file with yt-dlp, so the HUD can play it in its own <video> player.
+
+    TikTok's embed player refuses to play inside an app window ("Watch this video on TikTok"), but
+    the file itself needs no account. Files are kept in memory/tiktok_videos (gitignored), newest 20.
+    """
+    vid = str(video.get("id") or "")
+    if not vid.isdigit():
+        return None
+    folder = _cache_file().parent / "tiktok_videos"
+    target = folder / f"{vid}.mp4"
+    if target.is_file() and target.stat().st_size > 10_000:
+        return target
+    try:
+        import yt_dlp  # type: ignore[import-untyped]
+    except ImportError:
+        log.info("tiktok download: yt-dlp is not installed (pip install yt-dlp)")
+        return None
+    folder.mkdir(parents=True, exist_ok=True)
+    url = video.get("url") or f"https://www.tiktok.com/@_/video/{vid}"
+    opts = {"quiet": True, "no_warnings": True, "noplaylist": True, "socket_timeout": timeout / 3,
+            "format": "best[ext=mp4][vcodec!=none][acodec!=none]/best[ext=mp4]/best",
+            "outtmpl": str(folder / "%(id)s.%(ext)s"), "overwrites": True}
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            got = Path(ydl.prepare_filename(info))
+    except Exception as e:  # noqa: BLE001 — the embed card stays
+        log.info("tiktok download failed: %s", e)
+        return None
+    if got.is_file() and got != target:
+        got.replace(target)
+    if not target.is_file():
+        return None
+    old = sorted(folder.glob("*.mp4"), key=lambda p: p.stat().st_mtime)[:-20]
+    for p in old:
+        p.unlink(missing_ok=True)
+    return target
