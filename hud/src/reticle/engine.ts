@@ -1,7 +1,7 @@
 // @ts-nocheck
 // The JARVIS centre visual, ported from the "JARVIS HUD" design board (Hud.dc.html).
 // Five looks share one rig: reticle (default), armillary, eclipse, constellation, galaxy.
-// It opens up at rest, pulls together when you talk, and docks at the bottom right while a
+// It rests as a flat reticle (opened up only while starting or reconnecting), comes alive when you talk, and docks at the bottom right while a
 // report or the camera is showing. Only the inputs changed in the port: the voice level now
 // comes from Python instead of a made-up curve, and muted and sleeping have their own targets.
 import * as THREE from 'three';

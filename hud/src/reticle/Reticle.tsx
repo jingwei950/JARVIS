@@ -12,6 +12,9 @@ export function visFor(state: JarvisState, reportSpeaking: boolean): Vis {
     case 'camera': return 'rest';
     case 'muted': return 'muted';
     case 'sleeping': return 'sleeping';
+    // Connected and waiting: the flat reticle with a slow wobble (the "Idle" board in
+    // ReticleStates). The opened-up rig is only for starting up or a lost connection.
+    case 'standby': return 'rest';
     default: return 'idle';
   }
 }
@@ -61,7 +64,7 @@ export function Reticle({ scale }: { scale: number }) {
       <canvas
         ref={canvas}
         role="img"
-        aria-label="The JARVIS centre visual: it opens up while idle, pulls together when you talk, and docks at the bottom right while a report or the camera is showing"
+        aria-label="The JARVIS centre visual: it rests as a flat reticle, comes alive when you talk, and docks at the bottom right while a report or the camera is showing"
         style={{ position: 'absolute', left: 0, top: 0, width: 1440, height: 900, display: 'block', pointerEvents: 'none' }}
       />
       {noGL && (
