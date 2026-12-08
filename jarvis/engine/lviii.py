@@ -400,6 +400,7 @@ class HudUI:
         self.bus.emit("hud.media", {"kind": "camera", "open": False})
 
     def notify_phone_connected(self) -> None:
+        self.bus.emit("phone.connected", {})
         self.bus.emit("log", {"text": "Phone connected."})
 
     def prompt_reconfig(self) -> None:
@@ -585,6 +586,179 @@ class Panels:
                 self.publish_voice(test={"what": "input", **r})
         else:
             self.publish_voice(refresh=bool(m.get("refresh")))
+
+    # --- the ENGINE tab: Gemini Live or your own speech/model/voice stack ------------
+
+    _SLOTS = (("stt", "stt"), ("llm", "llm"), ("tts", "tts"))
+
+    def _services(self, kind: str) -> list[dict[str, Any]]:
+        from providers import registry
+        from providers.base import Field
+
+        from memory import config_manager as cm
+
+        out = []
+        for decl in registry.discover(kind):
+            entries = decl.get("catalog") or ({"id": decl["id"], "label": decl["label"],
+                                               "note": decl.get("hint", ""), "local": None, "values": {}},)
+            for e in entries:
+                sid = f"{decl['id']}@{e['id']}" if decl.get("catalog") else decl["id"]
+                stored = dict(registry.defaults(sid))
+                stored.update(e.get("values") or {})
+                stored.update(cm.get_provider_config(sid))
+                fields = []
+                for f in decl.get("needs", ()):
+                    if not isinstance(f, Field):
+                        continue
+                    value = stored.get(f.key, f.default)
+                    item = {"key": f.key, "label": f.label, "kind": f.kind, "choices": list(f.choices or ()),
+                            "required": bool(f.required), "hint": f.hint, "advanced": bool(f.advanced)}
+                    if f.kind == "secret":
+                        item["set"] = bool(str(value or "").strip())
+                    else:
+                        item["value"] = "" if value is None else str(value)
+                    fields.append(item)
+                out.append({"sid": sid, "label": str(e.get("label") or decl["label"]), "note": str(e.get("note") or ""),
+                            "local": e.get("local"), "available": bool(decl.get("_available", True)),
+                            "requires": list(decl.get("requires", ())), "install": str(decl.get("install") or ""),
+                            "fields": fields})
+        return out
+
+    def publish_engine(self, note: str = "", test: dict[str, Any] | None = None) -> None:
+        from memory import config_manager as cm
+
+        try:
+            services = {kind: self._services(kind) for kind, _ in self._SLOTS}
+        except Exception as e:  # noqa: BLE001
+            services, note = {"stt": [], "llm": [], "tts": []}, note or f"Providers could not be listed: {e}"
+        self.bus.emit("engine", {
+            "mode": cm.get_provider_mode(), "gemini_key": bool(cm.get_gemini_key()),
+            "pipeline": dict(cm.get_pipeline()), "sidecar": cm.get_sidecar_provider(),
+            "sidecar_first": cm.get_sidecar_first(), "coding": cm.get_coding_provider(),
+            "services": services, "note": note, "test": test})
+
+    def _creds(self, given: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """The form's values per service; an empty secret keeps the stored one."""
+        from providers import registry
+        from providers.base import Field
+
+        from memory import config_manager as cm
+
+        out: dict[str, dict[str, Any]] = {}
+        for sid, values in (given or {}).items():
+            decl = registry.get_declaration(sid) or {}
+            secrets = {f.key for f in decl.get("needs", ()) if isinstance(f, Field) and f.kind == "secret"}
+            stored = cm.get_provider_config(sid)
+            clean = {}
+            for k, v in dict(values or {}).items():
+                if k in secrets and not str(v or "").strip():
+                    if stored.get(k):
+                        continue
+                clean[str(k)] = v
+            entry = sid.partition("@")[2]
+            if entry:
+                clean.setdefault("catalog", entry)
+            out[str(sid)] = clean
+        return out
+
+    def _fingerprint(self) -> str:
+        import json
+
+        from memory import config_manager as cm
+
+        mode, pipe = cm.get_provider_mode(), dict(cm.get_pipeline())
+        used = {sid: cm.get_provider_config(sid) for sid in pipe.values() if sid} if mode == "pipeline" else {}
+        return json.dumps([mode, pipe, used, bool(cm.get_gemini_key())], sort_keys=True, default=str)
+
+    def engine(self, m: dict[str, Any]) -> None:
+        from providers import registry
+
+        from memory import config_manager as cm
+
+        kind = m.get("type")
+        if kind == "engine.save":
+            before = self._fingerprint()
+            key = str(m.get("gemini_key") or "").strip()
+            if key:
+                cm.save_api_keys(key)
+            cm.save_providers(mode=m.get("mode"), pipeline=m.get("pipeline"),
+                              creds=self._creds(m.get("creds") or {}), sidecar=m.get("sidecar"),
+                              sidecar_first=m.get("sidecar_first"), coding=m.get("coding"))
+            try:
+                registry.reset()
+            except Exception:  # noqa: BLE001
+                pass
+            note = "Saved."
+            ui = getattr(self.live, "ui", None)
+            if self._fingerprint() != before and ui is not None:
+                ui.on_audio_device_change()  # the old panel's way to rebuild the session
+                note = "Saved. Reconnecting with the new engine…"
+            self.publish_engine(note)
+        elif kind == "engine.test":
+            sid = str(m.get("sid") or "")
+            values = dict(cm.get_provider_config(sid))
+            values.update(self._creds({sid: m.get("values") or {}}).get(sid, {}))
+            try:
+                inst = registry.build(sid, values)
+                if m.get("what") == "list":
+                    if hasattr(inst, "models"):
+                        items = [str(x) for x in inst.models()]
+                    elif hasattr(inst, "voices"):
+                        items = [str(v[0] if isinstance(v, (list, tuple)) else v) for v in inst.voices()]
+                    else:
+                        items = []
+                    res = {"sid": sid, "ok": bool(items), "msg": f"{len(items)} available." if items else "None found.",
+                           "items": items[:200]}
+                else:
+                    probe = getattr(inst, "probe", None)
+                    ok, msg = probe() if probe else (True, "Nothing to check for this one.")
+                    res = {"sid": sid, "ok": bool(ok), "msg": str(msg)}
+            except Exception as e:  # noqa: BLE001
+                res = {"sid": sid, "ok": False, "msg": f"{type(e).__name__}: {str(e)[:150]}"}
+            self.publish_engine(test=res)
+        elif kind == "engine.install":
+            import subprocess
+            import sys
+
+            decl = registry.get_declaration(str(m.get("sid") or "")) or {}
+            pkg = decl.get("install")
+            if pkg:
+                self.publish_engine(f"Installing {pkg}. This can take a minute…")
+                r = subprocess.run([sys.executable, "-m", "pip", "install", pkg], capture_output=True, timeout=900)
+                tail = (r.stdout or b"").decode("utf-8", "replace").strip().splitlines()
+                self.publish_engine(f"Installed {pkg}. Restart JARVIS to use it." if r.returncode == 0
+                                    else f"Install failed: {tail[-1][:150] if tail else 'pip failed'}")
+        else:
+            self.publish_engine()
+
+    # --- the PHONE tab: pair a phone with the dashboard (the old REMOTE CONTROL) ------
+
+    def phone(self, m: dict[str, Any]) -> None:
+        ui = getattr(self.live, "ui", None)
+        if m.get("type") != "phone.pair":
+            return
+        got = ui.on_remote_clicked() if ui is not None and callable(ui.on_remote_clicked) else None
+        if not got:
+            self.bus.emit("phone", {"ready": False, "note": "The phone dashboard isn't running on this computer."})
+            return
+        url, key = str(got[0]), str(got[1])
+        auto = str(got[2]) if len(got) > 2 and got[2] else ""
+        manual = str(got[3]) if len(got) > 3 and got[3] else url
+        bind_error = str(got[4]) if len(got) > 4 and got[4] else ""
+        qr = ""
+        try:
+            import io
+
+            import qrcode  # type: ignore[import-not-found]
+            import qrcode.image.svg  # type: ignore[import-not-found]
+
+            buf = io.BytesIO()
+            qrcode.make(auto or url, image_factory=qrcode.image.svg.SvgPathImage, box_size=10, border=2).save(buf)
+            qr = buf.getvalue().decode("utf-8")
+        except Exception as e:  # noqa: BLE001
+            log.info("QR code unavailable: %s", e)
+        self.bus.emit("phone", {"ready": True, "url": manual, "key": key, "qr": qr, "expires": time.time() + 600,
+                                "note": bind_error, "connected": False})
 
     # --- memory (what JARVIS remembers) ---------------------------------------------
 
@@ -877,6 +1051,12 @@ class LegacyEngine(Engine):
             return
         if kind.startswith("routine"):
             await asyncio.to_thread(panels.routine, m)
+            return
+        if kind in ("engine.refresh", "engine.save", "engine.test", "engine.install"):
+            await asyncio.to_thread(panels.engine, m)
+            return
+        if kind == "phone.pair":
+            await asyncio.to_thread(panels.phone, m)
             return
         if kind in ("voice.refresh", "voice.set", "voice.test"):
             await asyncio.to_thread(panels.voice, m)

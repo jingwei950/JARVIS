@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { send } from '../api/socket';
 import { useHud } from '../store';
 import { CloseIcon, head, iconBtn, panelBox } from './Panels';
+import { EngineTab } from './EngineTab';
 
 // SETUP: the things you set once, as the old window's gear drawer had them.
 // Each section is a tab; more join as they are built.
@@ -11,7 +12,7 @@ export const small = { fontSize: 11, lineHeight: '16px', letterSpacing: '0.06em'
 export const rowBox = { display: 'flex', flexDirection: 'column' as const, gap: 6, padding: '12px 16px', borderBottom: '1px solid var(--line-soft)' };
 export const mini = { height: 28, padding: '0 10px' } as const;
 
-export type SetupTab = 'settings' | 'voice' | 'memory';
+export type SetupTab = 'settings' | 'voice' | 'engine' | 'memory' | 'phone';
 const TABS: { id: SetupTab; label: string; render: () => ReactNode }[] = [];
 export function registerSetupTab(id: SetupTab, label: string, render: () => ReactNode) {
   if (!TABS.some((t) => t.id === id)) TABS.push({ id, label, render });
@@ -139,7 +140,41 @@ function VoiceTab() {
   );
 }
 registerSetupTab('voice', 'VOICE & AUDIO', () => <VoiceTab />);
+registerSetupTab('engine', 'ENGINE', () => <EngineTab />);
 registerSetupTab('memory', 'MEMORY', () => <MemoryTab />);
+
+function PhoneTab() {
+  const ph = useHud((s) => s.phone);
+  const [now, setNow] = useState(Date.now() / 1000);
+  useEffect(() => { const id = window.setInterval(() => setNow(Date.now() / 1000), 1000); return () => clearInterval(id); }, []);
+  const left = ph?.expires ? Math.max(0, Math.round(ph.expires - now)) : 0;
+  const svg = (ph?.qr || '').replace(/^<\?xml[^>]*>\s*/, '');
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column' }}>
+      <div style={rowBox}>
+        <span style={{ fontSize: 13, lineHeight: '20px' }}>Use JARVIS from your phone</span>
+        <span style={small}>Scan the code with your phone’s camera while it’s on the same network (or Tailscale). The key works once and expires in 10 minutes.</span>
+      </div>
+      {ph?.ready && (
+        <div style={{ ...rowBox, alignItems: 'center', gap: 10 }}>
+          {svg
+            ? <div aria-label="Pairing QR code" role="img" style={{ width: 220, height: 220, padding: 10, background: '#fff' }} dangerouslySetInnerHTML={{ __html: svg.replace('<svg ', '<svg width="200" height="200" ') }} />
+            : <span style={small}>Install qrcode to show a code; use the address and key below instead.</span>}
+          <span style={{ fontSize: 13, lineHeight: '20px', overflowWrap: 'anywhere', textAlign: 'center' }}>{ph.url}</span>
+          <span style={{ ...small, color: 'var(--ink)', fontSize: 16, letterSpacing: '0.2em' }}>KEY {ph.key}</span>
+          <span style={{ ...small, color: ph.connected ? '#5fe0a0' : 'var(--ink-label)' }}>
+            {ph.connected ? 'PHONE CONNECTED' : left ? `EXPIRES IN ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'EXPIRED: MAKE A NEW KEY'}
+          </span>
+        </div>
+      )}
+      {ph?.note && <div style={rowBox}><span style={{ ...small, color: ph.ready ? 'var(--ink-label)' : 'var(--accent)' }}>{ph.note}</span></div>}
+      <div style={{ padding: '12px 16px 14px' }}>
+        <button type="button" className="jv-chip" style={{ ...mini, borderColor: 'var(--accent)' }} onClick={() => send({ type: 'phone.pair' })}>{ph?.ready ? 'NEW KEY' : 'SHOW PAIRING CODE'}</button>
+      </div>
+    </div>
+  );
+}
+registerSetupTab('phone', 'PHONE', () => <PhoneTab />);
 
 export function SetupPanel() {
   const setPanel = useHud((s) => s.setPanel);

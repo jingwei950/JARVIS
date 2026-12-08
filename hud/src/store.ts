@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Board, MemoryItem, Prefs, VoiceInfo, TaskItem, JarvisState, PlayerCmd, PlayerInfo, PluginInfo, ReportCard, RoutineInfo, ServerEvent, Settings, TaskInfo } from './api/types';
+import type { Board, EngineInfo, MemoryItem, Prefs, VoiceInfo, TaskItem, JarvisState, PlayerCmd, PlayerInfo, PluginInfo, ReportCard, RoutineInfo, ServerEvent, Settings, TaskInfo } from './api/types';
 
 export interface Message { who: 'You' | 'JARVIS'; text: string; at: string }
 
@@ -19,6 +19,9 @@ export interface HudStore {
   file: { name: string; kind: string; detail: string; hint: string };  // the file or folder JARVIS is working on
   prefs: Prefs | null;
   voice: VoiceInfo | null;
+  maximised: boolean;
+  engine: EngineInfo | null;
+  phone: { ready: boolean; url?: string; key?: string; qr?: string; expires?: number; note?: string; connected?: boolean } | null;
   memory: { items: MemoryItem[]; shared: string; note: string; ready: boolean };
   tasks: { ready: boolean; items: TaskItem[]; open: string };
   board: Board | null;        // the coding agent's job, a quiz or a document review
@@ -64,6 +67,9 @@ export const useHud = create<HudStore>((set, get) => ({
   memory: { items: [], shared: '', note: '', ready: false },
   prefs: null,
   voice: null,
+  phone: null,
+  maximised: false,
+  engine: null,
   file: { name: '', kind: '', detail: '', hint: '' },
   playerCmd: null,
   confirm: null,
@@ -173,6 +179,26 @@ export const useHud = create<HudStore>((set, get) => ({
         const { type: _v, ...v } = e;
         void _v;
         set({ voice: v });
+        return;
+      }
+      case 'phone': {
+        const { type: _p, ...ph } = e;
+        void _p;
+        set({ phone: ph });
+        return;
+      }
+      case 'engine': {
+        const { type: _e, ...en } = e;
+        void _e;
+        set({ engine: en });
+        return;
+      }
+      case 'window':
+        set({ maximised: e.maximised });
+        return;
+      case 'phone.connected': {
+        const ph = get().phone;
+        if (ph) set({ phone: { ...ph, connected: true } });
         return;
       }
       case 'memory':

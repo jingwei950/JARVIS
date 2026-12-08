@@ -123,12 +123,20 @@ class Assistant:
         on("quiz.close", self._to_engine)
         on("file.clear", self._to_engine)
         on("home.change", self._to_engine)
+        on("window.maximise", self._on_maximise)
         # The ROUTINES and PLUGINS panels: the engine that owns them answers.
         for cmd in ("tasks.refresh", "task.open", "task.cancel", "memory.refresh", "memory.forget",
                     "prefs.refresh", "pref.set", "voice.refresh", "voice.set", "voice.test",
+                    "phone.pair", "engine.refresh", "engine.save", "engine.test", "engine.install",
                     "routines.refresh", "routine.toggle", "routine.run", "routine.remove", "routines.quiet",
                     "plugins.refresh", "plugin.config", "plugin.test"):
             on(cmd, self._to_engine)
+
+    async def _on_maximise(self, m: dict[str, Any]) -> None:
+        from jarvis.core import window
+
+        state = await asyncio.to_thread(window.toggle_maximise)
+        self.bus.emit("window", {"native": state is not None, "maximised": bool(state)})
 
     def _on_confirm(self, m: dict[str, Any]) -> None:
         fut = self._confirms.get(str(m.get("id")))
