@@ -811,6 +811,15 @@ class JarvisLive:
 
     def _on_wake_detected(self) -> None:
         """Called from the detector thread when 'Hey Jarvis' is heard."""
+        # Never woken by its own voice: a detection while JARVIS is speaking, just after it
+        # spoke, or right after it fell asleep is its own speaker, not the user.
+        with self._speaking_lock:
+            speaking = self._is_speaking
+        if speaking or time.monotonic() < getattr(self, "_no_wake_until", 0.0):
+            det = getattr(self, "_wake_detector", None)
+            if det is not None:
+                det.reset()
+            return
         self.wake(reason="wake word")
 
     def wake(self, reason: str = "wake word") -> None:
@@ -830,6 +839,7 @@ class JarvisLive:
         if not self._awake:
             return
         self._awake = False
+        self._no_wake_until = time.monotonic() + 2.5
         detector = getattr(self, "_wake_detector", None)
         if detector is not None:
             detector.reset()        # nothing heard before sleeping may wake it again
@@ -1321,6 +1331,7 @@ class JarvisLive:
             # guard still lets a genuine reply through, so answering instantly
             # still works. Only our own echo is dropped.
             self._tail_until = time.monotonic() + self._out_latency + _TAIL_MARGIN
+            self._no_wake_until = max(getattr(self, "_no_wake_until", 0.0), self._tail_until + 1.5)
         if not value:
             # The echo history is deliberately NOT cleared here: the tail above
             # still needs it to recognise our own voice. It is dropped when the
