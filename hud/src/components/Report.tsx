@@ -215,16 +215,16 @@ function Body({ card }: { card: ReportCard }) {
   }
 }
 
-// Plays as soon as it lands; where the window won't start sound on its own, it starts muted
-// (the controls unmute it).
+// Plays muted as soon as it lands (the user's choice); the controls unmute it.
 function AutoVideo({ src, style }: { src: string; style: CSSProperties }) {
   const v = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const el = v.current;
     if (!el) return;
-    el.play().catch(() => { el.muted = true; el.play().catch(() => undefined); });
+    el.muted = true;
+    el.play().catch(() => undefined);
   }, [src]);
-  return <video ref={v} src={src} autoPlay controls loop playsInline preload="auto" style={style} />;
+  return <video ref={v} src={src} autoPlay muted controls loop playsInline preload="auto" style={style} />;
 }
 
 function Grip() {
