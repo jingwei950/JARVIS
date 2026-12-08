@@ -899,8 +899,20 @@ class JarvisLive:
 
     async def _run_sleep_watch(self) -> None:
         """Auto-sleep after the configured silence window (wake-word mode only)."""
+        last_keepalive = time.monotonic()
         while True:
             await asyncio.sleep(5)
+            # Asleep, the mic sends nothing and Gemini closes the idle session ("1008 client
+            # inactivity"). A tenth of a second of silence every 20 s keeps it open.
+            if self._wake_enabled and not self._awake:
+                if time.monotonic() - last_keepalive > 20 and self.session is not None:
+                    last_keepalive = time.monotonic()
+                    try:
+                        self.out_queue.put_nowait({"data": b"\x00\x00" * (SEND_SAMPLE_RATE // 10),
+                                                   "mime_type": "audio/pcm"})
+                    except Exception:
+                        pass
+                continue
             if not self._wake_enabled or not self._awake:
                 continue
             # Asleep with no detector running is asleep for good.
