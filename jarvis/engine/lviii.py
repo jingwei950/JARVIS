@@ -249,7 +249,7 @@ class HudUI:
                 return
             self.bus.emit("hud.report", {"cards": built, "append": False})
             if video:
-                self._play_tiktok_file(query, video)
+                self._play_tiktok_file(query, video, sid)
             late = [k for k in ("images", "video") if k in jobs and not jobs[k].done()]
             if not late:
                 return
@@ -263,11 +263,11 @@ class HudUI:
                 # if_showing: only while these widgets are still up.
                 self.bus.emit("hud.report", {"cards": more, "append": True, "if_showing": built[0].get("id")})
             if v:
-                self._play_tiktok_file(query, v)
+                self._play_tiktok_file(query, v, sid)
 
         threading.Thread(target=build, name="search-widgets", daemon=True).start()
 
-    def _play_tiktok_file(self, query: str, video: dict[str, str]) -> None:
+    def _play_tiktok_file(self, query: str, video: dict[str, str], sid: int | None = None) -> None:
         """Swap the TikTok embed (which won't play in an app window) for the video file itself."""
         try:
             from jarvis.core import media
@@ -279,6 +279,8 @@ class HudUI:
             return
         if not path:
             return
+        if sid is not None and (self.__dict__.get("_search") or {}).get("id") != sid:
+            return  # a newer search has taken over the widgets
         card = dict(cards.tiktok_card(query, video), src=media.share(path), file=True)
         # replace_only: if the widgets were closed meanwhile, don't bring the video back on its own.
         self.bus.emit("hud.report", {"cards": [card], "append": True, "replace_only": True})
