@@ -30,7 +30,7 @@ def _ws() -> Any:
 
 def _oembed(url: str) -> dict[str, Any]:
     req = urllib.request.Request("https://www.tiktok.com/oembed?url=" + urllib.parse.quote(url, safe=""),
-                                 headers={"User-Agent": "Mozilla/5.0 JARVIS"})
+                                 headers={"User-Agent": _UA, "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=4) as r:
         return json.loads(r.read().decode("utf-8", "replace"))
 
@@ -38,9 +38,10 @@ def _oembed(url: str) -> dict[str, Any]:
 _UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
        "(KHTML, like Gecko) Version/18.0 Safari/605.1.15")
 # Result pages that still carry the real tiktok.com address (DDG's lite page wraps it in uddg=...).
-# TikTok's own server-rendered "discover" page for the topic comes first.
-_PAGES = ("https://www.tiktok.com/discover/{slug}",
-          "https://search.yahoo.com/search?p={q}",
+# Yahoo's results keep the real tiktok.com links (checked on the Air: Bing answers this client
+# with an empty page, DuckDuckGo with its anti-bot 202, TikTok's discover page has no links).
+_PAGES = ("https://search.yahoo.com/search?p={q}",
+          "https://www.tiktok.com/discover/{slug}",
           "https://www.bing.com/search?q={q}&count=30",
           "https://html.duckduckgo.com/html/?q={q}")
 

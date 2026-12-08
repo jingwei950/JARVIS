@@ -74,3 +74,24 @@ def toggle_fullscreen() -> bool:
     except Exception as e:  # noqa: BLE001
         log.info("fullscreen failed: %s", e)
         return False
+
+
+_maximised = False
+
+
+def toggle_maximise() -> bool | None:
+    """Maximise the window, or put it back. The new state, or None when there is no window."""
+    global _maximised
+    if WINDOW is None:
+        return None
+    try:
+        if _maximised:
+            WINDOW.restore()
+        else:
+            WINDOW.maximize()
+        _maximised = not _maximised
+    except Exception as e:  # noqa: BLE001 — older pywebview: fall back to full screen
+        log.info("maximise failed (%s); using full screen", e)
+        WINDOW.toggle_fullscreen()
+        _maximised = not _maximised
+    return _maximised

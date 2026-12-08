@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { send } from '../api/socket';
 import { useHud } from '../store';
@@ -17,6 +18,24 @@ function Chip({ active = false, onClick, children, label }: { active?: boolean; 
   );
 }
 
+// In the JARVIS window (pywebview) the window itself is maximised; in a browser tab, full screen.
+function toggleMaximise() {
+  if ((window as unknown as { pywebview?: unknown }).pywebview) { send({ type: 'window.maximise' }); return; }
+  const on = !!document.fullscreenElement;
+  (on ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => undefined);
+  useHud.setState({ maximised: !on });
+}
+
+function MaxIcon({ on }: { on: boolean }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 16 16" style={{ width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'square', display: 'block' }}>
+      {on
+        ? <path d="M6 2v4H2M10 2v4h4M6 14v-4H2M10 14v-4h4" />
+        : <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" />}
+    </svg>
+  );
+}
+
 export function ChipRow({ soundOn, onSound, onTidy, onClear }: {
   soundOn: boolean | null; onSound: () => void; onTidy: () => void; onClear: () => void;
 }) {
@@ -27,6 +46,12 @@ export function ChipRow({ soundOn, onSound, onTidy, onClear }: {
   const camera = useHud((s) => s.camera);
   const connected = useHud((s) => s.connected);
   const file = useHud((s) => s.file.name);
+  const maximised = useHud((s) => s.maximised);
+  useEffect(() => {
+    const sync = () => { if (!(window as unknown as { pywebview?: unknown }).pywebview) useHud.setState({ maximised: !!document.fullscreenElement }); };
+    document.addEventListener('fullscreenchange', sync);
+    return () => document.removeEventListener('fullscreenchange', sync);
+  }, []);
 
   return (
     <div style={{ position: 'absolute', right: 48, top: 28, zIndex: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -47,6 +72,7 @@ export function ChipRow({ soundOn, onSound, onTidy, onClear }: {
       <Chip active={panel === 'look'} onClick={() => setPanel(panel === 'look' ? null : 'look')}>LOOK</Chip>
       <Chip active={!!soundOn} onClick={onSound}>{soundOn === null ? 'ENABLE SOUND' : soundOn ? 'SOUND ON' : 'SOUND OFF'}</Chip>
       <Chip active={muted} onClick={() => send({ type: 'mic.toggle' })} label={muted ? 'Unmute the microphone' : 'Mute the microphone'}>{muted ? 'MUTED' : 'MIC'}</Chip>
+      <Chip active={maximised} onClick={toggleMaximise} label={maximised ? 'Restore the window size' : 'Maximise the window'}><MaxIcon on={maximised} /></Chip>
       {/* CLEAR VIEW and CAMERA are hidden until they are specced as features. */}
       {SHOW_CLEAR_AND_CAMERA && <Chip onClick={onClear}>CLEAR VIEW</Chip>}
       {SHOW_CLEAR_AND_CAMERA && <Chip active={camera.open} onClick={() => send({ type: 'camera.toggle' })}>CAMERA</Chip>}

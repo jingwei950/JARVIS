@@ -52,6 +52,10 @@ export type ServerEvent =
   | { type: 'hud.board'; kind: '' | 'code' | 'quiz' | 'review'; closed?: string; code?: CodeJob; quiz?: QuizInfo; review?: ReviewInfo }
   | { type: 'prefs' } & Prefs
   | { type: 'voice' } & VoiceInfo
+  | { type: 'phone'; ready: boolean; url?: string; key?: string; qr?: string; expires?: number; note?: string }
+  | { type: 'phone.connected' }
+  | { type: 'engine' } & EngineInfo
+  | { type: 'window'; native: boolean; maximised: boolean }
   | { type: 'memory'; items: MemoryItem[]; shared: string; note: string }
   | { type: 'tasks'; ready: boolean; items: TaskItem[]; open: string }
   | { type: 'file'; name: string; kind: string; detail: string; hint: string }
@@ -88,6 +92,10 @@ export type Command =
   | { type: 'media.closed' }
   | { type: 'voice.refresh'; refresh?: boolean } | { type: 'voice.test'; what: 'input' | 'output'; device: string }
   | { type: 'voice.set'; assistant_name?: string; user_name?: string; voice?: string; input?: string; output?: string }
+  | { type: 'engine.refresh' } | { type: 'engine.install'; sid: string }
+  | { type: 'engine.test'; sid: string; values: Record<string, string>; what?: 'probe' | 'list' }
+  | { type: 'engine.save'; mode: string; gemini_key?: string; pipeline: Record<string, string>; sidecar: string; sidecar_first: boolean; coding: string; creds: Record<string, Record<string, string>> }
+  | { type: 'phone.pair' } | { type: 'window.maximise' }
   | { type: 'prefs.refresh' } | { type: 'pref.set'; key: string; value: boolean }
   | { type: 'memory.refresh' } | { type: 'memory.forget'; category: string; key: string }
   | { type: 'tasks.refresh' } | { type: 'task.open' | 'task.cancel'; id: string }
@@ -130,4 +138,10 @@ export interface Prefs {
 export interface VoiceInfo {
   assistant_name: string; user_name: string; voice: string; voices: string[]; input: string; output: string;
   inputs: string[]; outputs: string[]; note: string; test: { what: string; ok: boolean; verdict: string; level?: number } | null;
+}
+export interface ProviderField { key: string; label: string; kind: string; choices: string[]; required: boolean; hint: string; advanced: boolean; value?: string; set?: boolean }
+export interface Service { sid: string; label: string; note: string; local: boolean | null; available: boolean; requires: string[]; install: string; fields: ProviderField[] }
+export interface EngineInfo {
+  mode: string; gemini_key: boolean; pipeline: Record<string, string>; sidecar: string; sidecar_first: boolean; coding: string;
+  services: Record<'stt' | 'llm' | 'tts', Service[]>; note: string; test: { sid: string; ok: boolean; msg: string; items?: string[] } | null;
 }
