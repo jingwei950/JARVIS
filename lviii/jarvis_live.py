@@ -821,6 +821,30 @@ class JarvisLive:
                 det.reset()
             return
         self.wake(reason="wake word")
+        # Answer the wake word, like someone looking up when their name is called. The user may
+        # say what they want in the same breath, so the reply is a word or two and then it listens.
+        if self._awake:
+            self._say_on_wake()
+
+    def _say_on_wake(self) -> None:
+        loop = getattr(self, "_loop", None)
+        if not loop or not self.session:
+            return
+        line = ("[WAKE] The user just woke you with the wake word. Reply with one very short, natural "
+                "acknowledgement in their language (for example 'Yes, sir?' or 'I'm here.'), vary it, "
+                "and then listen. Do not call any tools.")
+
+        async def _say():
+            try:
+                await self.session.send_client_content(turns={"role": "user", "parts": [{"text": line}]},
+                                                       turn_complete=True)
+            except Exception as e:
+                print(f"[Wake] {e}")
+
+        try:
+            asyncio.run_coroutine_threadsafe(_say(), loop)
+        except Exception as e:
+            print(f"[Wake] {e}")
 
     def wake(self, reason: str = "wake word") -> None:
         if self._awake:
