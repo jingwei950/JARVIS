@@ -123,6 +123,8 @@ class Assistant:
         on("quiz.close", self._to_engine)
         on("file.clear", self._to_engine)
         on("home.change", self._to_engine)
+        on("hud.shown", self._to_engine)
+        on("hud.open", self._to_engine)
         on("window.maximise", self._on_maximise)
         # The ROUTINES and PLUGINS panels: the engine that owns them answers.
         for cmd in ("tasks.refresh", "task.open", "task.cancel", "memory.refresh", "memory.forget",

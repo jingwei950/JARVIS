@@ -28,6 +28,9 @@ function fitSize(card: ReportCard, count: number): [number, number] {
 }
 // With no input, widgets close after this long and the reticle goes back to rest.
 export const AUTO_CLOSE_MS = 120_000;
+// A story opened up by voice: room to read it, and time to.
+const EXPANDED: [number, number] = [640, 640];
+const READ_CLOSE_MS = 300_000;
 
 // Keep clear of the docked reticle (bottom right) and of each other.
 const RETICLE: [number, number, number, number] = [1120, 590, 320, 310];
@@ -98,8 +101,51 @@ const label: CSSProperties = { flex: 'none', paddingRight: 32, whiteSpace: 'nowr
 const body: CSSProperties = { fontSize: 12, lineHeight: '19px', color: 'var(--ink-body)' };
 const display = (size: number): CSSProperties => ({ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: size, lineHeight: `${size === 72 ? 72 : 32}px`, letterSpacing: size === 72 ? undefined : '0.02em', textTransform: 'uppercase' });
 
+function ArticleBody({ card }: { card: ReportCard }) {
+  const art = card.article;
+  const paras = art?.paragraphs || [];
+  const words = paras.join(' ').split(/\s+/).length;
+  const meta = [art?.source || card.source, art?.published].filter(Boolean).join(' · ').toUpperCase();
+  const title = art?.title || card.title;
+  return (
+    <>
+      {title && <span style={{ ...display(30), flex: 'none', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{title}</span>}
+      <div className="jv-row" style={{ flex: 'none' }}>
+        <span>{meta || 'ARTICLE'}</span>
+        <span style={{ fontVariantNumeric: 'tabular-nums' }}>{card.loading ? <>READING<span className="bl">_</span></> : paras.length ? `≈${Math.max(1, Math.round(words / 200))} MIN READ` : ''}</span>
+      </div>
+      {art?.image && (
+        <div style={{ position: 'relative', flex: 'none', height: 150, background: 'rgba(143,208,255,0.05)', overflow: 'hidden' }}>
+          <img src={art.image} alt="" referrerPolicy="no-referrer" onError={(e) => { e.currentTarget.parentElement!.style.display = 'none'; }} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
+        </div>
+      )}
+      {/* The text scrolls; dragging the card is from its header. */}
+      <div className="jv-scroll" onPointerDown={(e) => e.stopPropagation()} style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10, paddingRight: 6, userSelect: 'text', cursor: 'auto' }}>
+        {card.loading && card.body && <span style={body}>{card.body}</span>}
+        {card.loading && <div className="jv-progress jv-progress--busy" role="progressbar" aria-label="Reading the article"><i /></div>}
+        {!card.loading && paras.map((t, i) => t.startsWith('## ')
+          ? <span key={i} style={{ fontSize: 13, lineHeight: '20px', fontWeight: 600, color: 'var(--ink)', marginTop: 4 }}>{t.slice(3)}</span>
+          : <p key={i} style={{ ...body, margin: 0 }}>{t}</p>)}
+        {!card.loading && !paras.length && card.body && <span style={body}>{card.body}</span>}
+        {!card.loading && art?.error && <span style={{ ...body, color: 'var(--ink-label)' }}>Couldn’t read all of it here: {art.error}.</span>}
+      </div>
+      <div style={{ flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingTop: 10, borderTop: '1px solid var(--line-soft)' }}>
+        <span style={{ fontSize: 11, lineHeight: '16px', letterSpacing: '0.08em', color: 'var(--ink-label)' }}>SAY “OPEN IT” TO READ IN YOUR BROWSER</span>
+        {card.id && (
+          <button type="button" className="jv-chip" onPointerDown={(e) => e.stopPropagation()} onClick={() => { play('card'); send({ type: 'hud.open', id: card.id! }); }}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            OPEN
+            <svg aria-hidden="true" viewBox="0 0 24 24" style={{ width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' }}><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" /></svg>
+          </button>
+        )}
+      </div>
+    </>
+  );
+}
+
 function Body({ card }: { card: ReportCard }) {
   const items = card.items || [];
+  if (card.expanded) return <ArticleBody card={card} />;
   switch (card.kind) {
     case 'bars': {
       const max = card.max || Math.max(1, ...items.map((i) => i.value));
@@ -243,7 +289,7 @@ function Card({ p, motion, onMove, onFront, onSize }: CardProps) {
   const el = useRef<HTMLDivElement>(null);
   const drag = useRef<{ px: number; py: number; x: number; y: number; nx: number; ny: number; k: number; on: boolean } | null>(null);
 
-  const fit = FIT.has(p.card.kind) && !p.card.h;
+  const fit = FIT.has(p.card.kind) && !p.card.h && !p.card.expanded;
   const [mh, setMh] = useState<number | null>(fit ? null : p.h);
   const entered = useRef(false);
   // Fitted cards are measured first, so the border is drawn around the real size.
@@ -408,11 +454,14 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
   // each column filled top to bottom before the next one starts. Cards the user dragged stay put.
   const layout = useCallback((list: ReportCard[], keep: Record<string, { x: number; y: number; moved: boolean }>) => {
     const sized = list.map((card, i) => {
-      const [dw, dh] = FIT.has(card.kind) ? fitSize(card, list.length) : SIZE[card.kind] || [300, 168];
       const key = card.id || `card-${i}`;
+      if (card.expanded) return { card, i, key, w: EXPANDED[0], h: EXPANDED[1] };
+      const [dw, dh] = FIT.has(card.kind) ? fitSize(card, list.length) : SIZE[card.kind] || [300, 168];
       return { card, i, key, w: card.w || dw, h: card.h || heights[key] || dh };
     });
-    const order = sized.slice().sort((a, b) => (a.card.kind === 'video' ? 0 : 1) - (b.card.kind === 'video' ? 0 : 1) || a.i - b.i);
+    // A video goes first (top left), then a story opened up to read, then the rest in order.
+    const rank = (c: ReportCard) => (c.kind === 'video' ? 0 : c.expanded ? 1 : 2);
+    const order = sized.slice().sort((a, b) => rank(a.card) - rank(b.card) || a.i - b.i);
     const LEFT = 48, TOP = 96, BOTTOM = 826, GAP = 16;
     const taken: number[][] = [];
     const pos: Record<string, { x: number; y: number }> = {};
@@ -428,7 +477,7 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
       pos[c.key] = p;
       taken.push([p.x, p.y, c.w, c.h]);
     }
-    return sized.map((c): Placed => ({ card: c.card, key: c.key, w: c.w, h: c.h, x: pos[c.key].x, y: pos[c.key].y, z: z[c.key] || 10 + c.i }));
+    return sized.map((c): Placed => ({ card: c.card, key: c.key, w: c.w, h: c.h, x: pos[c.key].x, y: pos[c.key].y, z: z[c.key] || (c.card.expanded ? 40 : 10 + c.i) }));
   }, [z, heights]);
 
   // A new report: preview blink, then each card lands one after another.
@@ -480,9 +529,14 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
   const closeAfter = useHud((s) => s.closeAfter);
   useEffect(() => {
     if (!cards.length) return;
-    const t = window.setTimeout(() => useHud.getState().apply({ type: 'hud.clear' }), closeAfter || AUTO_CLOSE_MS);
+    const reading = cards.some((c) => c.expanded);
+    const wait = reading ? Math.max(READ_CLOSE_MS, closeAfter || 0) : closeAfter || AUTO_CLOSE_MS;
+    const t = window.setTimeout(() => useHud.getState().apply({ type: 'hud.clear' }), wait);
     return () => clearTimeout(t);
   }, [cards, touched, closeAfter]);
+
+  // JARVIS keeps track of which widgets are up, so "the second one" still means the one on screen.
+  useEffect(() => { send({ type: 'hud.shown', ids: cards.map((c) => c.id).filter((i): i is string => !!i) }); }, [cards]);
 
   useImperativeHandle(ref, () => ({
     tidy: () => {
@@ -507,7 +561,8 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
       </div>
       <div onPointerDownCapture={() => setTouched((n) => n + 1)} style={{ position: 'absolute', left: 0, top: 0, width: 1440, height: 900, zIndex: 2, opacity: closing ? 0 : 1, transition: 'opacity 0.22s ease-out', pointerEvents: 'none' }}>
         {list.filter((p) => visible.has(p.key)).map((p) => (
-          <Card key={`${seq}-${p.key}`} p={p} motion={motion} onMove={onMove} onFront={onFront} onSize={onSize} />
+          // Opening a story up redraws its card in place: content wipe, border drawn, one pulse.
+          <Card key={`${seq}-${p.key}${p.card.expanded ? '-open' : ''}`} p={p} motion={p.card.expanded ? { ...motion, travel: 0 } : motion} onMove={onMove} onFront={onFront} onSize={onSize} />
         ))}
       </div>
     </>

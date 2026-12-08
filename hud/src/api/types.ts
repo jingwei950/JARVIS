@@ -6,6 +6,16 @@ export type JarvisState =
 
 export interface CardItem { label: string; value: number }
 
+export interface Article {
+  url: string;
+  title?: string;
+  source?: string;
+  published?: string;
+  image?: string;
+  paragraphs: string[];    // "## " starts a subheading
+  error?: string;
+}
+
 export interface ReportCard {
   id?: string;
   slot?: number;
@@ -22,6 +32,11 @@ export interface ReportCard {
   src?: string;
   file?: boolean;          // video: src is a local file for the HUD's own player
   url?: string;
+  source?: string;
+  n?: number;              // news and web results: its number on screen ("the second one")
+  expanded?: boolean;      // opened up by voice to show the whole article
+  loading?: boolean;       // expanded, the article still being read
+  article?: Article;
   lines?: string[];
   days?: { label: string; lo: number; hi: number; sky?: string }[];
   w?: number;
@@ -107,6 +122,8 @@ export type Command =
   | { type: 'ptt.down' } | { type: 'ptt.up' }
   | { type: 'camera.toggle' }
   | { type: 'hud.hold' }
+  | { type: 'hud.shown'; ids: string[] }
+  | { type: 'hud.open'; id: string }
   | { type: 'home.change'; room?: string; kind?: string; device?: string; power?: boolean; target?: number }
   | { type: 'media.state'; seq: number; position: number; duration: number; paused: boolean }
   | { type: 'media.closed' }

@@ -27,10 +27,15 @@ def news_items(text: str) -> list[dict[str, str]]:
     for line in _clean(text).splitlines():
         m = _ITEM.match(line)
         if m and m.group(2):
-            items.append({"title": m.group(2).strip(), "source": (m.group(3) or "").strip(), "snippet": ""})
+            items.append({"title": m.group(2).strip(), "source": (m.group(3) or "").strip(), "snippet": "", "url": ""})
             continue
         s = line.strip()
-        if items and s and not s.startswith(("http://", "https://")) and not items[-1]["snippet"]:
+        if not items or not s:
+            continue
+        if s.startswith(("http://", "https://")):
+            if not items[-1]["url"]:
+                items[-1]["url"] = s.split()[0]
+        elif not items[-1]["snippet"]:
             items[-1]["snippet"] = s
     return items
 
@@ -40,8 +45,11 @@ def news_cards(label: str, text: str, limit: int = 6) -> list[dict[str, Any]]:
     cards = []
     for i, it in enumerate(items, 1):
         src = it["source"].upper()
-        cards.append({"id": f"news-{i}", "kind": "news", "label": f"NEWS // {i:02d}" + (f" · {src}" if src else ""),
-                      "title": it["title"], "body": it["snippet"]})
+        card = {"id": f"news-{i}", "kind": "news", "label": f"NEWS // {i:02d}" + (f" · {src}" if src else ""),
+                "title": it["title"], "body": it["snippet"], "n": i}
+        if it["url"]:
+            card.update(url=it["url"], source=it["source"])
+        cards.append(card)
     return cards
 
 
@@ -199,7 +207,8 @@ def search_cards(query: str, answer: str, results: list[dict[str, str]], images:
         seen.add(url)
         n += 1
         out.append({"id": f"web-{n}", "kind": "news", "label": f"WEB // {n:02d} · {_host(url)}"[:44],
-                    "title": _trim(r["title"], 90), "body": _trim(r.get("snippet", ""), 150)})
+                    "title": _trim(r["title"], 90), "body": _trim(r.get("snippet", ""), 150), "n": n,
+                    **({"url": url, "source": _host(url).title()} if url.startswith("http") else {})})
     if n == 0 and summary and not summary.startswith(("Search results for", "No results")):
         cut = len(summary.rstrip("…").rsplit(" ", 1)[0]) if summary.endswith("…") else len(_plain(answer))
         for i, pt in enumerate(_points(answer, cut), 1):

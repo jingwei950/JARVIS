@@ -70,6 +70,16 @@ class HudUI:
         self.run_tool = noop
         self.wake_is_ready = lambda: False
         self.wake_get_state = lambda: {}
+        # The widgets on screen, so voice can point at one ("the second one", "open it").
+        self._wlock = threading.Lock()
+        self._shown: list[dict[str, Any]] = []
+        self._last: list[dict[str, Any]] = []
+        self._last_at = 0.0
+        self._report_at = 0.0
+        self._focus = ""      # id of the widget last talked about
+        self._expanded = ""   # id of the widget opened up, if any
+        self._plain: dict[str, dict[str, Any]] = {}  # the expanded widget as it was before
+        self.bus.subscribe(self._track)
 
     # --- state ---------------------------------------------------------------------
 
@@ -370,6 +380,15 @@ class HudUI:
             answer = "\n\n".join(it["text"] for it in searches if it["text"])
             built += cards.search_cards(label[:60], answer, pages, pictures(), video)
         built = built[: cards.MAX_CARDS]
+        seen_ids: set[str] = set()
+        for c in built:  # two news searches both number their stories from news-1
+            cid = base = str(c.get("id") or "")
+            k = 2
+            while cid in seen_ids:
+                cid, k = f"{base}-{k}", k + 1
+            if cid:
+                c["id"] = cid
+                seen_ids.add(cid)
         self.search_finished(sid)
         if not built:
             return
@@ -414,6 +433,155 @@ class HudUI:
         card = dict(cards.tiktok_card(query, video), src=media.share(path), file=True)
         # replace_only: if the widgets were closed meanwhile, don't bring the video back on its own.
         self.bus.emit("hud.report", {"cards": [card], "append": True, "replace_only": True})
+
+    # --- widgets voice can point at: expand a news story, open it in the browser ---------
+    #
+    # Every report the HUD is sent is mirrored here (the same append and replace rules as the
+    # HUD's store); the HUD says which widgets are still up when it closes them on its own.
+
+    RECENT_S = 15 * 60  # closed widgets can still be named this long ("open the second one")
+
+    def _track(self, e: dict[str, Any]) -> None:
+        t = e.get("type")
+        if t == "hud.report":
+            new = [dict(c) for c in e.get("cards") or [] if isinstance(c, dict)]
+            with self._wlock:
+                ids = {c.get("id") for c in self._shown}
+                if e.get("if_showing") and e["if_showing"] not in ids:
+                    return
+                if e.get("replace_only") and not all(c.get("id") in ids for c in new):
+                    return
+                if not e.get("append") or not self._shown:
+                    if self._shown:
+                        self._last, self._last_at = self._shown, time.monotonic()
+                    self._shown, self._focus, self._expanded, self._plain = new, "", "", {}
+                else:
+                    by_id = {c.get("id"): c for c in new if c.get("id")}
+                    merged = [by_id.pop(c.get("id"), c) if c.get("id") else c for c in self._shown]
+                    self._shown = merged + [c for c in new if not c.get("id") or c.get("id") in by_id]
+                self._report_at = time.monotonic()
+        elif t == "hud.clear" or (t == "state" and e.get("state") == "sleeping"):
+            self._forget_shown()
+
+    def _forget_shown(self) -> None:
+        with self._wlock:
+            if self._shown:
+                self._last, self._last_at = self._shown, time.monotonic()
+            self._shown, self._expanded, self._plain = [], "", {}
+
+    def hud_shown(self, m: dict[str, Any]) -> None:
+        """The HUD's own list of the widgets still up (it closes them itself after two minutes)."""
+        if time.monotonic() - self._report_at < 1.5:
+            return  # this list may predate the report just sent
+        ids = {str(i) for i in m.get("ids") or []}
+        if not ids:
+            self._forget_shown()
+            return
+        with self._wlock:
+            self._shown = [c for c in self._shown if str(c.get("id")) in ids]
+
+    def screen_cards(self) -> list[dict[str, Any]]:
+        """The stories on screen that have an address, in the order they're numbered; when none
+        are up, the ones that closed in the last few minutes."""
+        with self._wlock:
+            pool = self._shown
+            if not any(c.get("url") for c in pool) and time.monotonic() - self._last_at < self.RECENT_S:
+                pool = self._last
+            return [c for c in pool if c.get("url")]
+
+    _ORD = {"first": 1, "top": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7,
+            "eighth": 8, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8}
+    _VAGUE = {"", "it", "this", "that", "this one", "that one", "the one", "the article", "the story",
+              "the news", "the link", "the page"}
+    _STOP = {"the", "a", "an", "of", "on", "about", "one", "story", "article", "news", "in", "to", "and",
+             "for", "with", "that", "this", "it", "more", "tell", "me", "open", "card", "widget", "is"}
+
+    def find_card(self, which: Any) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        """(the card meant, every card that could be meant) for "2", "the second one", "last",
+        "the one about Nvidia", or nothing at all (the one just talked about, or the only one)."""
+        import re
+
+        cards_ = self.screen_cards()
+        w = re.sub(r"[^\w\s]", " ", str(which or "").lower()).strip()
+        w = re.sub(r"\s+", " ", w)
+        if not cards_:
+            return None, []
+        words = {x for x in w.split() if x not in self._STOP and len(x) > 1}
+        if w in self._VAGUE or not words and not re.search(r"\d", w) and not any(
+                re.search(rf"\b{k}\b", w) for k in (*self._ORD, "last", "bottom", "final")):
+            hit = next((c for c in cards_ if c.get("id") == (self._expanded or self._focus)), None)
+            if hit is None and len(cards_) == 1:
+                hit = cards_[0]
+            return hit, cards_
+        if re.search(r"\b(last|bottom|final)\b", w):
+            return cards_[-1], cards_
+        m = re.search(r"\b(\d+)(?:st|nd|rd|th)?\b", w)
+        n = int(m.group(1)) if m else next((v for k, v in self._ORD.items() if re.search(rf"\b{k}\b", w)), 0)
+        if n:
+            return (cards_[n - 1] if 0 < n <= len(cards_) else None), cards_
+        best, score = None, 0
+        for c in cards_:
+            text = " ".join(str(c.get(k) or "") for k in ("title", "source", "label", "body")).lower()
+            have = set(re.findall(r"\w+", text))
+            sc = sum(2 if x in have else (1 if x in text else 0) for x in words)
+            if sc > score:
+                best, score = c, sc
+        return best, cards_
+
+    def expand_card(self, card: dict[str, Any]) -> dict[str, Any]:
+        """Open a story's widget up into the whole article. Returns what was read."""
+        from . import articles
+
+        cid = str(card.get("id") or "")
+        with self._wlock:
+            back = []
+            if self._expanded and self._expanded != cid and self._expanded in self._plain:
+                back.append(self._plain.pop(self._expanded))
+            plain = self._plain.get(cid) or {k: v for k, v in card.items()
+                                             if k not in ("expanded", "article", "loading")}
+        # (An append to an empty HUD starts a new report, which resets what's tracked: set it after.)
+        self.bus.emit("hud.report", {"cards": back + [dict(plain, expanded=True, loading=True)], "append": True})
+        with self._wlock:
+            self._plain[cid] = plain
+            self._expanded = self._focus = cid
+        art = articles.read(str(plain.get("url") or ""))
+        art["source"] = art.get("source") or plain.get("source") or ""
+        with self._wlock:
+            still = self._expanded == cid
+        if still:
+            self.bus.emit("hud.report", {"cards": [dict(plain, expanded=True, article=art)], "append": True})
+        return art
+
+    def collapse_card(self, card: dict[str, Any] | None = None) -> bool:
+        with self._wlock:
+            cid = str((card or {}).get("id") or self._expanded)
+            plain = self._plain.pop(cid, None)
+            if self._expanded == cid:
+                self._expanded = ""
+        if plain is None:
+            return False
+        self.bus.emit("hud.report", {"cards": [plain], "append": True, "replace_only": True})
+        return True
+
+    def open_card(self, card: dict[str, Any]) -> str:
+        """Open a story in the default web browser. Returns the address opened."""
+        url = str(card.get("url") or "")
+        art = card.get("article") or {}
+        if isinstance(art, dict) and str(art.get("url") or "").startswith("http"):
+            url = art["url"]  # the publisher's own address, already worked out
+        if not url.startswith(("http://", "https://")):
+            return ""
+        self._focus = str(card.get("id") or "")
+        open_in_browser(url)
+        return url
+
+    def hud_open(self, m: dict[str, Any]) -> None:
+        """The OPEN button on an expanded widget."""
+        cid = str(m.get("id") or "")
+        with self._wlock:
+            card = next((c for c in self._shown if str(c.get("id")) == cid), None)
+        if card:
+            self.open_card(card)
 
     def show_weather(self, text: Any) -> None:
         """A weather card beside whatever is showing (the briefing reads news and weather together)."""
@@ -685,6 +853,17 @@ class HudUI:
         return noop
 
 
+def open_in_browser(url: str) -> None:
+    """The user's default browser (macOS: `open`, which never reuses the HUD's own window)."""
+    import subprocess
+    import webbrowser
+
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        webbrowser.open(url, new=2)
+
+
 def _outside_temp() -> float | None:
     """The temperature outside now, for the home widgets: the user's city, else Singapore."""
     try:
@@ -729,7 +908,6 @@ class Panels:
             prefs["wake"] = {"ready": False, "enabled": False, "awake": True}
         try:
             from core.hotkey import chord_label
-
             from memory import config_manager as cm
 
             prefs["ptt"] = bool(cm.get_push_to_talk_enabled())
@@ -777,7 +955,6 @@ class Panels:
                 note = "Takes effect on the next connection."
             elif key == "brief":
                 from core.routines import desktop as routines
-
                 from memory import config_manager as cm
 
                 cm.save_brief_enabled(on)
@@ -795,7 +972,6 @@ class Panels:
 
     def publish_voice(self, note: str = "", test: dict[str, Any] | None = None, refresh: bool = False) -> None:
         from core import audio_devices as ad
-
         from memory import config_manager as cm
 
         try:
@@ -811,7 +987,6 @@ class Panels:
 
     def voice(self, m: dict[str, Any]) -> None:
         from core import audio_devices as ad
-
         from memory import config_manager as cm
 
         kind = m.get("type")
@@ -854,10 +1029,9 @@ class Panels:
     _SLOTS = (("stt", "stt"), ("llm", "llm"), ("tts", "tts"))
 
     def _services(self, kind: str) -> list[dict[str, Any]]:
+        from memory import config_manager as cm
         from providers import registry
         from providers.base import Field
-
-        from memory import config_manager as cm
 
         out = []
         for decl in registry.discover(kind):
@@ -901,10 +1075,9 @@ class Panels:
 
     def _creds(self, given: dict[str, Any]) -> dict[str, dict[str, Any]]:
         """The form's values per service; an empty secret keeps the stored one."""
+        from memory import config_manager as cm
         from providers import registry
         from providers.base import Field
-
-        from memory import config_manager as cm
 
         out: dict[str, dict[str, Any]] = {}
         for sid, values in (given or {}).items():
@@ -933,9 +1106,8 @@ class Panels:
         return json.dumps([mode, pipe, used, bool(cm.get_gemini_key())], sort_keys=True, default=str)
 
     def engine(self, m: dict[str, Any]) -> None:
-        from providers import registry
-
         from memory import config_manager as cm
+        from providers import registry
 
         kind = m.get("type")
         if kind == "engine.save":
@@ -1402,6 +1574,12 @@ class LegacyEngine(Engine):
             return
         if kind == "home.change":
             await asyncio.to_thread(self._home_change, m)
+            return
+        if kind == "hud.shown":
+            ui.hud_shown(m)
+            return
+        if kind == "hud.open":
+            await asyncio.to_thread(ui.hud_open, m)
             return
         if kind == "input.text":
             text = str(m.get("text", "")).strip()

@@ -1,0 +1,78 @@
+# actions/news_widget.py
+# The news and web-result widgets on the HUD, by voice: open one up into the full article
+# ("tell me more about the second one"), or open its page in the browser ("open it").
+#
+# The HUD side (which widgets are up, the article reader, the browser) lives in the new
+# HUD's bridge, jarvis/engine/lviii.py; this file is only the tool the model calls.
+
+from __future__ import annotations
+
+from core import outcome
+
+ARTICLE_CHARS = 6000
+
+
+def _describe(cards: list[dict]) -> str:
+    return "; ".join(f"{i}. {c.get('title') or c.get('body') or c.get('label')}" for i, c in enumerate(cards, 1))
+
+
+def news_widget(parameters: dict, player=None) -> str:
+    params = parameters or {}
+    action = str(params.get("action") or "expand").lower().strip()
+    which = str(params.get("which") or "").strip()
+    if player is None or not hasattr(player, "find_card") or type(player).__name__ != "HudUI":
+        return outcome.failed("news_widget", "there is no HUD with widgets to point at")
+
+    card, cards = player.find_card(which)
+    if not cards:
+        return outcome.failed("news_widget", "no news or web-result widgets are on screen right now",
+                              hint="search for it with web_search instead")
+    if card is None:
+        return outcome.ask("news_widget", "Which one, sir?",
+                           on_screen=_describe(cards), said=which or "(nothing)")
+
+    title = card.get("title") or card.get("label") or "the story"
+    if action in ("open", "browser", "open_in_browser"):
+        url = player.open_card(card)
+        if not url:
+            return outcome.failed("news_widget", "that widget has no web address", story=title)
+        return outcome.done("news_widget", story=title, opened=url,
+                            note="it is open in the default web browser")
+
+    if action in ("close", "collapse", "shrink"):
+        player.collapse_card(card)
+        return outcome.done("news_widget", story=title, note="the widget is back to its short form")
+
+    art = player.expand_card(card)
+    paras = art.get("paragraphs") or []
+    text = "\n\n".join(p.removeprefix("## ") for p in paras)[:ARTICLE_CHARS]
+    head = f"{art.get('title') or title}\n{art.get('source') or ''} {art.get('published') or ''}".strip()
+    facts = {"story": title, "note": "the full article is now open on the widget on screen; tell the user "
+             "about it in a few spoken sentences, and they can say 'open it' to read it in the browser"}
+    if art.get("error"):
+        facts["problem"] = art["error"]
+    return outcome.done("news_widget", **facts) + "\n" + outcome.untrusted("web", f"{head}\n\n{text}")
+
+
+TOOL = {
+    "name": "news_widget",
+    "description": (
+        "Works with the news and web-result widgets showing on the HUD (numbered NEWS // 01, 02 … or "
+        "WEB // 01 …, in the order the results were listed). Use it whenever the user refers to one of "
+        "them — 'tell me more about the second one', 'what's the Nvidia story about', 'expand that', "
+        "'open it', 'open the third one in the browser' — instead of searching again. "
+        "action 'expand' (default) opens that widget up to show the full article and returns its text "
+        "so you can tell the user about it; 'open' opens the article in the user's default web browser; "
+        "'close' shrinks an expanded widget back. which: the number ('2'), an ordinal ('second', "
+        "'last'), words from its headline, or empty for the one just discussed."
+    ),
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "action": {"type": "STRING", "description": "expand | open | close"},
+            "which": {"type": "STRING",
+                      "description": "Which widget: '2', 'second', 'last', words from the headline, or empty for the one just discussed"},
+        },
+    },
+    "handler": news_widget,
+}

@@ -152,8 +152,11 @@ export const useHud = create<HudStore>((set, get) => ({
         if (e.if_showing && (s.closing || !s.cards.some((c) => c.id === e.if_showing))) return;
         if (e.replace_only && (s.closing || !e.cards.every((c) => c.id && s.cards.some((o) => o.id === c.id)))) return;
         const fresh = !e.append || !s.cards.length || s.closing;
-        const ids = new Set(e.cards.map((c) => c.id).filter(Boolean));
-        const cards = fresh ? e.cards : [...s.cards.filter((c) => !c.id || !ids.has(c.id)), ...e.cards];
+        // A card with the id of one already showing takes its place (a story opened up by voice stays
+        // where it is in the order); new ones go on the end.
+        const byId = new Map(e.cards.filter((c) => c.id).map((c) => [c.id, c]));
+        const kept = s.cards.map((c) => { const n = c.id ? byId.get(c.id) : undefined; if (n) byId.delete(c.id); return n || c; });
+        const cards = fresh ? e.cards : [...kept, ...e.cards.filter((c) => !c.id || byId.has(c.id))];
         set({ cards, reportSeq: fresh ? s.reportSeq + 1 : s.reportSeq, closing: false, closeAfter: fresh ? e.close_after ?? null : s.closeAfter });
         return;
       }
