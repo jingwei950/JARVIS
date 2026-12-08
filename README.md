@@ -20,6 +20,23 @@ HUD in its own window (pywebview). Without pywebview it opens in your browser.
 
 The built HUD is committed in `hud/dist`, so running JARVIS needs no Node or npm.
 
+### Everything from JARVIS-LVIII
+
+`lviii/` holds the old app's code as it was: all 32 tools (web search, files, apps, reminders,
+weather, YouTube, messages, computer control, memory, undo, vision...), the four plugins
+(Obsidian vault, stock quote, Telegram, Chu Lai), the routines (opening briefing, check-in,
+news watch), the phone dashboard and pipeline mode. With `engine: "auto"` the new app runs that
+voice loop with this HUD as its window, as soon as `config/api_keys.json` exists.
+
+To bring your old setup over, copy these from the old folder (they are never committed):
+
+```bash
+cp ~/side-project/JARVIS-LVIII/config/api_keys.json config/
+cp -R ~/side-project/JARVIS-LVIII/memory/*.json memory/   # long-term memory, routines, monitors
+pip install -r lviii/requirements-lviii.txt
+playwright install chromium                               # for browser_control
+```
+
 ### Voice (Gemini Live)
 
 Give JARVIS a Gemini API key, either in `config/settings.json`:

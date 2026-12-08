@@ -1,0 +1,256 @@
+"""The JARVIS-LVIII voice loop, run as it always was, with the new HUD as its window.
+
+``lviii/jarvis_live.py`` is the old app's ``main.py``: the Live session, every built-in
+tool, the plugins, memory, the routines (morning briefing, check-in, news watch), the
+phone dashboard and pipeline mode. It talks to its window through about thirty calls on
+a ``ui`` object. ``HudUI`` answers those calls with HUD events, and HUD commands go back
+through the callbacks the old loop registers on it. Nothing in the old loop changes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import sys
+import threading
+import time
+import types
+from typing import Any
+
+from .base import Engine
+
+log = logging.getLogger("jarvis.engine.lviii")
+
+# The old window's states, as the HUD names them.
+STATES = {"LISTENING": "standby", "SPEAKING": "speaking", "THINKING": "thinking",
+          "SLEEPING": "sleeping", "PROCESSING": "thinking", "MUTED": "muted"}
+
+VOICE_OVER_FLOOR = 0.12   # mic level above the room's floor that counts as a voice
+VOICE_HANG = 0.8          # s of quiet before the HUD stops showing listening
+
+
+class _Win:
+    """The old loop waits on ``ui._win._ready`` after a refused key: ready once the key changes."""
+
+    def __init__(self) -> None:
+        self.refused_key: str | None = None
+
+    @property
+    def _ready(self) -> bool:
+        from jarvis import compat
+
+        return self.refused_key is None or compat.legacy_setting("gemini_api_key") != self.refused_key
+
+
+class HudUI:
+    """The ``ui`` object the old loop expects, backed by the HUD's event bus."""
+
+    def __init__(self, assistant: Any) -> None:
+        self._a = assistant
+        self.bus = assistant.bus
+        self._win = _Win()
+        self.current_file: str | None = None
+        self._state = "LISTENING"
+        self._floor = 0.05
+        self._last_voice = 0.0
+        self._showing_listening = False
+        # Callbacks the old loop assigns (defaults so a HUD command before startup is harmless).
+        noop = lambda *a, **k: None  # noqa: E731
+        self.on_push_to_talk = self.ptt_hold = self.on_text_command = self.on_remote_clicked = noop
+        self.on_interrupt = self.on_voice_change = self.on_audio_device_change = noop
+        self.on_wake_toggle = self.on_wake_manual = self.on_wake_install = noop
+        self.get_plugins = lambda: []
+        self.get_plugin_settings = lambda: []
+        self.request_say = noop
+        self.tool_catalog = lambda: []
+        self.run_tool = noop
+        self.wake_is_ready = lambda: False
+        self.wake_get_state = lambda: {}
+
+    # --- state ---------------------------------------------------------------------
+
+    @property
+    def muted(self) -> bool:
+        return bool(self._a.muted)
+
+    def set_state(self, state: str) -> None:
+        self._state = str(state).upper()
+        self._showing_listening = False
+        self._a.set_state(STATES.get(self._state, "standby"))
+
+    def set_audio_level(self, level: float) -> None:
+        """The old loop sends the mic level while listening and the voice level while speaking."""
+        level = max(0.0, min(1.0, float(level or 0.0)))
+        if self._state == "SPEAKING":
+            self.bus.emit("audio.level", {"in": 0.0, "out": round(level, 3), "db": round(-48 + 36 * level)})
+            return
+        self.bus.emit("audio.level", {"in": round(level, 3), "out": 0.0, "db": round(-48 + 36 * level)})
+        self._voice(level, time.monotonic())
+
+    def _voice(self, level: float, now: float) -> None:
+        # Show listening while the user talks: the old window was always "listening" when idle.
+        if self._state != "LISTENING" or self._a.muted:
+            return
+        if level < self._floor + 0.05:
+            self._floor = 0.97 * self._floor + 0.03 * level
+        if level > self._floor + VOICE_OVER_FLOOR:
+            self._last_voice = now
+            if not self._showing_listening:
+                self._showing_listening = True
+                self._a.set_state("listening")
+        elif self._showing_listening and now - self._last_voice > VOICE_HANG:
+            self._showing_listening = False
+            self._a.set_state("standby")
+
+    def push_visemes(self, frames: Any, hop: Any = 20, at: Any = None) -> None:
+        self.bus.emit("visemes", {"frames": frames, "hop": hop, "at": at or time.time()})
+
+    # --- text ----------------------------------------------------------------------
+
+    def write_log(self, text: Any, *args: Any, **kwargs: Any) -> None:
+        text = str(text)
+        name = (self._a.settings.get("assistant_name") or "JARVIS").lower()
+        head, sep, rest = text.partition(":")
+        who = head.strip().lower()
+        if sep and who == "you":
+            self.bus.emit("transcript", {"role": "user", "text": rest.strip(), "final": True})
+        elif sep and who in (name, "jarvis"):
+            self.bus.emit("transcript", {"role": "jarvis", "text": rest.strip(), "final": True})
+        else:
+            self.bus.emit("log", {"text": text, "level": "error" if who == "err" else "info"})
+        log.info("%s", text)
+
+    def show_content(self, label: Any, text: Any, *args: Any, **kwargs: Any) -> None:
+        body = str(text or "")
+        self.bus.emit("hud.report", {"cards": [{"kind": "text", "label": str(label)[:48], "body": body[:900]}],
+                                     "append": False})
+
+    # --- confirmation, camera, misc ------------------------------------------------
+
+    def show_confirm(self, title: Any, detail: Any = "") -> None:
+        q = f"{title}. {detail}".strip(". ") if detail else str(title)
+        self.bus.emit("confirm.request", {"id": "lviii", "question": q})
+
+    def hide_confirm(self) -> None:
+        self.bus.emit("confirm.closed", {"id": "lviii"})
+
+    def start_camera_stream(self, *args: Any, **kwargs: Any) -> None:
+        self.bus.emit("hud.media", {"kind": "camera", "open": True})
+
+    def stop_camera_stream(self, *args: Any, **kwargs: Any) -> None:
+        self.bus.emit("hud.media", {"kind": "camera", "open": False})
+
+    def notify_phone_connected(self) -> None:
+        self.bus.emit("log", {"text": "Phone connected."})
+
+    def prompt_reconfig(self) -> None:
+        from jarvis import compat
+
+        self._win.refused_key = compat.legacy_setting("gemini_api_key")
+        self._a.set_state("error", "Your Gemini API key was refused. Update it in config/api_keys.json.")
+
+    def wait_for_api_key(self) -> None:
+        return None
+
+    def __getattr__(self, name: str) -> Any:
+        # Any other window call (overlays, video, quiz...): accept it rather than crash the loop.
+        if name.startswith("__"):
+            raise AttributeError(name)
+
+        def noop(*args: Any, **kwargs: Any) -> None:
+            log.debug("ui.%s called (no HUD equivalent yet)", name)
+
+        return noop
+
+
+def _install_ui_module() -> None:
+    """The old main.py does ``from ui import JarvisUI`` (Qt). Give it the HUD one instead."""
+    mod = types.ModuleType("ui")
+    mod.JarvisUI = HudUI  # type: ignore[attr-defined]
+    sys.modules["ui"] = mod
+
+
+class LegacyEngine(Engine):
+    """Runs the old voice loop on its own thread and event loop."""
+
+    def __init__(self, assistant: Any) -> None:
+        super().__init__(assistant)
+        self.ui = HudUI(assistant)
+        self.live: Any = None
+        self._thread: threading.Thread | None = None
+        self._done = asyncio.Event()
+        assistant.bus.on("confirm.answer", self._confirm)
+
+    async def run(self) -> None:
+        from jarvis import compat
+
+        if not compat.activate():
+            self.a.set_state("error", "The lviii/ folder is missing.")
+            return
+        if not compat.legacy_setting("gemini_api_key"):
+            self.a.set_state("error", "Add your Gemini key to config/api_keys.json to start.")
+            return
+        _install_ui_module()
+        loop = asyncio.get_running_loop()
+
+        def runner() -> None:
+            try:
+                import jarvis_live  # the old main.py
+
+                self.live = jarvis_live.JarvisLive(self.ui)
+                asyncio.run(self.live.run())
+            except Exception as exc:  # noqa: BLE001
+                log.exception("the LVIII voice loop stopped")
+                loop.call_soon_threadsafe(self.a.set_state, "error", f"Voice loop stopped: {exc}")
+            finally:
+                loop.call_soon_threadsafe(self._done.set)
+
+        self.a.set_state("initialising")
+        self._thread = threading.Thread(target=runner, name="lviii-live", daemon=True)
+        self._thread.start()
+        await self._done.wait()
+
+    def _confirm(self, m: dict[str, Any]) -> None:
+        if str(m.get("id")) != "lviii":
+            return
+        try:
+            from core import confirm
+
+            threading.Thread(target=confirm.resolve, args=(bool(m.get("yes")),), daemon=True).start()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("confirm failed: %s", exc)
+
+    def say(self, text: str) -> None:
+        self.ui.request_say(text)
+
+    async def handle(self, m: dict[str, Any]) -> None:
+        kind = m.get("type")
+        ui = self.ui
+        if kind == "input.text":
+            text = str(m.get("text", "")).strip()
+            if text:
+                ui.on_text_command(text)
+        elif kind == "interrupt":
+            ui.on_interrupt()
+        elif kind == "ptt.down":
+            ui.ptt_hold(True)
+        elif kind == "ptt.up":
+            ui.ptt_hold(False)
+        elif kind in ("wake", "sleep"):
+            awake = bool(ui.wake_get_state().get("awake", True)) if callable(ui.wake_get_state) else True
+            if (kind == "wake") != awake:
+                ui.on_wake_manual()
+        elif kind == "settings.changed":
+            keys = set(m.get("keys", []))
+            if "voice_name" in keys:
+                ui.on_voice_change()
+            if keys & {"input_device", "output_device"}:
+                ui.on_audio_device_change()
+
+    async def stop(self) -> None:
+        live = self.live
+        if live is not None:
+            await asyncio.to_thread(live.finish, 10.0)
+
+
+__all__ = ["HudUI", "LegacyEngine"]

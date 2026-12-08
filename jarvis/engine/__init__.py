@@ -10,15 +10,20 @@ from .base import Engine
 if TYPE_CHECKING:  # pragma: no cover
     from jarvis.core.assistant import Assistant
 
-ENGINES = ("auto", "gemini", "demo")
+ENGINES = ("auto", "lviii", "gemini", "demo")
 
 
 def resolve(name: str, settings: Any) -> str:
-    """auto picks Gemini Live when an API key is configured, else the demo."""
-    if name == "auto":
-        has_key = bool(settings.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY"))
-        return "gemini" if has_key else "demo"
-    return name
+    """auto: the JARVIS-LVIII voice loop when lviii/ and config/api_keys.json are set up,
+    else the new Gemini Live loop when a key is set, else the demo."""
+    if name != "auto":
+        return name
+    from jarvis import compat
+
+    if compat.LVIII.is_dir() and compat.legacy_setting("gemini_api_key"):
+        return "lviii"
+    has_key = bool(settings.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY"))
+    return "gemini" if has_key else "demo"
 
 
 def make_engine(name: str, assistant: Assistant) -> Engine:
@@ -27,6 +32,10 @@ def make_engine(name: str, assistant: Assistant) -> Engine:
         from .demo import DemoEngine
 
         return DemoEngine(assistant)
+    if name == "lviii":
+        from .lviii import LegacyEngine
+
+        return LegacyEngine(assistant)
     if name == "gemini":
         from .gemini_live import GeminiLiveEngine
 

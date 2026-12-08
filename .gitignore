@@ -1,6 +1,6 @@
 # Never commit personal data: settings and keys, memory, sessions, certificates.
-config/
-memory/
+/config/
+/memory/
 *.session
 *.session-journal
 certs/
