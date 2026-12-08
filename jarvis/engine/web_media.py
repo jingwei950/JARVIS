@@ -11,9 +11,11 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, wait
+from pathlib import Path
 from typing import Any
 
 from .cards import tiktok_id
@@ -41,9 +43,12 @@ _UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
 # Yahoo's results keep the real tiktok.com links (checked on the Air: Bing answers this client
 # with an empty page, DuckDuckGo with its anti-bot 202, TikTok's discover page has no links).
 _PAGES = ("https://search.yahoo.com/search?p={q}",
-          "https://www.tiktok.com/discover/{slug}",
+          "https://search.brave.com/search?q={q}",
+          "https://www.mojeek.com/search?q={q}",
           "https://www.bing.com/search?q={q}&count=30",
           "https://html.duckduckgo.com/html/?q={q}")
+_REST: dict[str, float] = {}  # host -> time it may be asked again (after it refused or came back empty)
+REST_SECONDS = 15 * 60
 
 
 def _first_video(text: str) -> tuple[str, str] | None:
@@ -56,16 +61,66 @@ def _from_pages(query: str) -> tuple[str, str] | None:
     q = urllib.parse.quote_plus(f"site:tiktok.com {query}")
     slug = urllib.parse.quote("-".join(re.findall(r"\w+", query.lower())))
     for page in _PAGES:
+        host = page.split("/")[2]
+        if _REST.get(host, 0) > time.time():
+            continue  # it turned us away recently; asking again only makes that last longer
         try:
             req = urllib.request.Request(page.format(q=q, slug=slug),
                                          headers={"User-Agent": _UA, "Accept-Language": "en"})
             with urllib.request.urlopen(req, timeout=4) as r:
-                hit = _first_video(r.read(800_000).decode("utf-8", "replace"))
+                body = r.read(800_000).decode("utf-8", "replace")
+                status = r.status
+            hit = _first_video(body) if status == 200 else None
             if hit:
                 return hit
+            if status != 200 or len(body) < 20_000:
+                _REST[host] = time.time() + REST_SECONDS
         except Exception as e:  # noqa: BLE001
-            log.info("tiktok lookup on %s failed: %s", page.split("/")[2], e)
+            _REST[host] = time.time() + REST_SECONDS
+            log.info("tiktok lookup on %s failed: %s", host, e)
     return None
+
+
+# Videos found before, so a search engine that is throttling us doesn't empty the widget.
+def _cache_file() -> Path:
+    from jarvis import compat
+
+    return Path(getattr(compat, "ROOT", Path(__file__).resolve().parents[2])) / "memory" / "tiktok_cache.json"
+
+
+def _cache_load() -> dict[str, Any]:
+    try:
+        return json.loads(_cache_file().read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _cache_save(query: str, video: dict[str, str]) -> None:
+    data = _cache_load()
+    data[query.lower().strip()] = {**video, "at": time.time()}
+    if len(data) > 200:
+        for k in sorted(data, key=lambda k: data[k].get("at", 0))[: len(data) - 200]:
+            data.pop(k, None)
+    try:
+        f = _cache_file()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(data), "utf-8")
+    except OSError:
+        pass
+
+
+def _from_cache(query: str) -> dict[str, str] | None:
+    """The same query, or else the one sharing the most words with it."""
+    data, q = _cache_load(), query.lower().strip()
+    if q in data:
+        return {k: v for k, v in data[q].items() if k != "at"}
+    words = set(re.findall(r"\w{3,}", q))
+    best, score = None, 0
+    for k, v in data.items():
+        n = len(words & set(re.findall(r"\w{3,}", k)))
+        if n > score:
+            best, score = v, n
+    return {k: v for k, v in best.items() if k != "at"} if best else None
 
 
 def _from_ddgs(query: str) -> tuple[str, str] | None:
@@ -85,7 +140,7 @@ def find_tiktok(query: str) -> dict[str, str] | None:
     """The first TikTok video a web search finds for the query, with its caption, or None."""
     found = _from_pages(query) or _from_ddgs(query)
     if not found:
-        return None
+        return _from_cache(query)
     author, vid = found
     url = f"https://www.tiktok.com/@{author}/video/{vid}"
     video = {"id": vid, "author": author, "url": url, "title": ""}
@@ -95,6 +150,7 @@ def find_tiktok(query: str) -> dict[str, str] | None:
         video["author"] = meta.get("author_unique_id") or author
     except Exception as e:  # noqa: BLE001 — the player works without the caption
         log.info("tiktok oembed failed: %s", e)
+    _cache_save(query, video)
     return video
 
 
