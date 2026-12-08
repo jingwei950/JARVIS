@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
-import type { CSSProperties, KeyboardEvent, PointerEvent, ReactNode } from 'react';
+import type { CSSProperties, KeyboardEvent, PointerEvent } from 'react';
 import type { ReportCard } from '../api/types';
 import { send } from '../api/socket';
 import { useHud } from '../store';
@@ -307,15 +307,9 @@ function Card({ p, motion, onMove, onFront, onSize }: CardProps) {
 }
 
 // --- preview ghosts ------------------------------------------------------------------------
-// One ghost per card, drawn like that card's real content (a chart only when the card has one),
-// sized like the card and travelling from the reticle to the exact spot where the card will land.
+// One ghost per card showing that card's real content, sized like the card and travelling from the reticle to the exact spot where the card will land.
 
-type GhostKind = 'vbars' | 'hbars' | 'line' | 'stat' | 'weather' | 'text' | 'img' | 'video' | 'home';
-interface Ghost { key: string; x: number; y: number; w: number; h: number; kind: GhostKind; card: ReportCard; wait: number; arrive: number }
-
-const GHOST_KIND: Record<ReportCard['kind'], GhostKind> = {
-  bars: 'vbars', hbars: 'hbars', line: 'line', stat: 'stat', weather: 'weather', image: 'img', video: 'video', headline: 'text', text: 'text', news: 'text', home: 'home',
-};
+interface Ghost { key: string; x: number; y: number; w: number; h: number; card: ReportCard; wait: number; arrive: number }
 
 const ORIGIN = { x: 720, y: 450 };
 
@@ -332,63 +326,19 @@ function GhostBox({ g }: { g: Ghost }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const c = g.card;
-  const line = (w: string, h = 3, col = 'rgba(207,228,247,0.55)') => <div style={{ flex: 'none', width: w, height: h, background: col }} />;
-  const hatch = 'repeating-linear-gradient(135deg, rgba(143,208,255,0.34) 0px, rgba(143,208,255,0.34) 8px, rgba(143,208,255,0.1) 8px, rgba(143,208,255,0.1) 16px)';
-  const vals = (c.items?.length ? c.items.map((i) => i.value) : c.points?.length ? c.points : [3, 5, 4, 6]).slice(0, 12);
-  const top = Math.max(...vals.map((v) => Math.abs(v)), 1);
-  const textLines = Math.max(2, Math.min(14, Math.floor((g.h - 44) / 18)));
-  const widths = ['96%', '88%', '92%', '79%', '94%', '85%'];
-  let body: ReactNode = null;
-  if (g.kind === 'vbars') {
-    body = (
-      <div style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'flex-end', gap: 8, padding: '0 6px' }}>
-        {vals.map((v, j) => <div key={j} style={{ flex: 1, height: `${Math.max(6, (Math.abs(v) / top) * 100)}%`, background: 'var(--ink)' }} />)}
-      </div>
-    );
-  } else if (g.kind === 'hbars') {
-    body = (
-      <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-around' }}>
-        {vals.map((v, j) => <div key={j} style={{ height: 8, width: `${Math.max(6, (Math.abs(v) / top) * 100)}%`, background: 'var(--ink)' }} />)}
-      </div>
-    );
-  } else if (g.kind === 'line') {
-    const lo = Math.min(...vals), span = Math.max(top - lo, 1);
-    const pts = vals.map((v, j) => `${(j / Math.max(vals.length - 1, 1)) * 100},${100 - ((v - lo) / span) * 90 - 5}`).join(' ');
-    body = (
-      <svg viewBox="0 0 100 100" preserveAspectRatio="none" style={{ flex: 1, minHeight: 0, width: '100%' }}>
-        <polyline points={pts} fill="none" stroke="var(--ink)" strokeWidth={2.5} vectorEffect="non-scaling-stroke" />
-      </svg>
-    );
-  } else if (g.kind === 'stat') {
-    body = <><span style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 44, lineHeight: '46px' }}>{c.value || '—'}</span>{line('82%')}{line('54%')}</>;
-  } else if (g.kind === 'weather') {
-    const days = c.days?.length || 4;
-    body = (
-      <>
-        <span style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 44, lineHeight: '46px' }}>{c.value || '—'}</span>
-        {line('70%')}
-        <div style={{ flex: 1, minHeight: 0, display: 'flex', gap: 8, alignItems: 'flex-end' }}>
-          {Array.from({ length: days }, (_, j) => <div key={j} style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4 }}>{line('60%', 3)}{line('100%', 18, 'rgba(143,208,255,0.3)')}</div>)}
-        </div>
-      </>
-    );
-  } else if (g.kind === 'text') {
-    body = <>{line('70%', 9, 'var(--ink)')}{Array.from({ length: textLines }, (_, j) => <div key={j}>{line(j === textLines - 1 ? '58%' : widths[j % widths.length])}</div>)}</>;
-  } else if (g.kind === 'img') {
-    body = <div style={{ flex: 1, minHeight: 0, background: hatch }} />;
-  } else if (g.kind === 'video') {
-    body = (
-      <div style={{ flex: 1, minHeight: 0, background: hatch, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        <div style={{ width: 0, height: 0, borderTop: '16px solid transparent', borderBottom: '16px solid transparent', borderLeft: '26px solid var(--ink)', marginLeft: 6 }} />
-      </div>
-    );
-  } else if (g.kind === 'home') {
-    body = <><span style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 34, lineHeight: '36px' }}>{c.big || '—'}</span>{line('82%')}{line('64%')}{line('100%', 8, 'rgba(143,208,255,0.3)')}</>;
-  }
+  // The ghost carries the card's real content (its numbers, chart and text), only fainter. A video
+  // shows a still frame with its caption: the player itself loads once the card has landed.
   return (
-    <div ref={el} style={{ position: 'absolute', left: g.x, top: g.y, width: g.w, height: g.h, boxSizing: 'border-box', padding: '10px 12px', background: 'var(--preview-plate)', opacity: 0, display: 'flex', flexDirection: 'column', gap: 8, overflow: 'hidden', transformOrigin: 'center' }}>
-      {line('58%', 4, 'rgba(156,195,230,0.75)')}
-      {body}
+    <div ref={el} className="ghost" style={{ position: 'absolute', left: g.x, top: g.y, width: g.w, height: g.h, boxSizing: 'border-box', padding: '14px 16px', background: 'var(--preview-plate)', border: '1px solid rgba(143,208,255,0.35)', opacity: 0, display: 'flex', flexDirection: 'column', gap: c.kind === 'hbars' ? 10 : 8, overflow: 'hidden', transformOrigin: 'center' }}>
+      <div style={label}>{c.label}</div>
+      {c.kind === 'video' ? (
+        <>
+          <div style={{ flex: 1, minHeight: 0, background: 'repeating-linear-gradient(135deg, rgba(143,208,255,0.16) 0px, rgba(143,208,255,0.16) 8px, rgba(143,208,255,0.05) 8px, rgba(143,208,255,0.05) 16px)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <div style={{ width: 0, height: 0, borderTop: '16px solid transparent', borderBottom: '16px solid transparent', borderLeft: '26px solid var(--ink)', marginLeft: 6 }} />
+          </div>
+          {c.title && <span style={{ ...body, flex: 'none' }}>{c.title}</span>}
+        </>
+      ) : <Body card={c} />}
     </div>
   );
 }
@@ -464,7 +414,7 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
     const first = preview ? motion.speed * 1.2 : 160;
     if (preview) {
       const targets = layout(cards, jitter).sort((a, b) => a.x - b.x || a.y - b.y);
-      setGhosts(targets.map((p, k) => ({ key: p.key, x: p.x, y: p.y, w: p.w, h: p.h, kind: GHOST_KIND[p.card.kind] || 'text', card: p.card,
+      setGhosts(targets.map((p, k) => ({ key: p.key, x: p.x, y: p.y, w: p.w, h: p.h, card: p.card,
         wait: k * motion.speed * 0.06, arrive: first + k * motion.gap })));
       later(() => setGhosts([]), first + targets.length * motion.gap + 500);
     } else setGhosts([]);
