@@ -1,0 +1,28 @@
+# Never commit personal data: settings and keys, memory, sessions, certificates.
+config/
+memory/
+*.session
+*.session-journal
+certs/
+*.pem
+.env
+.env.*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# HUD (hud/dist is committed so `python main.py` needs no npm)
+hud/node_modules/
+
+# OS and editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.tsbuildinfo

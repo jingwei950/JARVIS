@@ -1,0 +1,137 @@
+import { useEffect, useRef, useState } from 'react';
+import { send } from '../api/socket';
+import { useHud } from '../store';
+import { LOOKS } from '../reticle/engine';
+import { ACCENTS } from '../theme/tokens';
+
+const panelBox = {
+  position: 'absolute' as const, right: 48, top: 74, zIndex: 7, boxSizing: 'border-box' as const,
+  border: '1px solid rgba(143,208,255,0.75)', background: 'rgba(5,9,15,0.95)', boxShadow: '0 0 14px rgba(110,180,255,0.25)',
+};
+const head = {
+  flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 44, padding: '0 4px 0 16px',
+  borderBottom: '1px solid var(--line-soft)', fontSize: 11, fontWeight: 600, letterSpacing: '0.1em', color: 'var(--ink-label)',
+} as const;
+
+export function CloseIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" style={{ width: 18, height: 18, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' }}>
+      <path d="M6 6l12 12" /><path d="M18 6L6 18" />
+    </svg>
+  );
+}
+
+const iconBtn = { width: 44, height: 44, border: 0, background: 'transparent', color: 'var(--ink)', display: 'flex', alignItems: 'center', justifyContent: 'center' } as const;
+
+export function HistoryPanel() {
+  const messages = useHud((s) => s.messages);
+  const setPanel = useHud((s) => s.setPanel);
+  const [text, setText] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => { input.current?.focus(); }, []);
+  const list = messages.slice().reverse();
+
+  return (
+    <div className="in" style={{ ...panelBox, width: 360, maxHeight: 460, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <div style={head}>
+        <span>HISTORY // CONVERSATION</span>
+        <button type="button" onClick={() => setPanel(null)} aria-label="Hide the history" style={iconBtn}><CloseIcon /></button>
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: '14px 16px 16px', overflowY: 'auto' }}>
+        {list.length === 0 && <span style={{ fontSize: 12, lineHeight: '19px', color: 'var(--ink-label)' }}>Nothing said yet.</span>}
+        {list.map((m, i) => (
+          <div key={list.length - i} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+            <span style={{ fontSize: 11, lineHeight: '16px', letterSpacing: '0.08em', color: 'var(--ink-label)' }}>{m.who.toUpperCase()} · {m.at}</span>
+            <span style={{ fontSize: 13, lineHeight: '20px' }}>{m.text}</span>
+          </div>
+        ))}
+      </div>
+      <form
+        style={{ flex: 'none', padding: '10px 16px 14px', borderTop: '1px solid var(--line-soft)' }}
+        onSubmit={(e) => { e.preventDefault(); const t = text.trim(); if (t) { send({ type: 'input.text', text: t }); setText(''); } }}
+      >
+        <label htmlFor="cmd" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)' }}>Type a command</label>
+        <input id="cmd" ref={input} className="jv-input" type="text" placeholder="Type a command" value={text} onChange={(e) => setText(e.target.value)} autoComplete="off" />
+      </form>
+    </div>
+  );
+}
+
+const NAMES: Record<string, string> = { reticle: 'RETICLE', armillary: 'ARMILLARY', eclipse: 'ECLIPSE', constellation: 'CONSTELLATION', galaxy: 'GALAXY' };
+
+export function LookMenu() {
+  const hud = useHud((s) => s.settings.hud) || {};
+  const setPanel = useHud((s) => s.setPanel);
+  const look = hud.look || 'reticle';
+  const accent = hud.accent || ACCENTS.pink;
+  const pick = (patch: Record<string, string>) => send({ type: 'settings.update', patch: { hud: { ...hud, ...patch } } });
+
+  return (
+    <div className="in" style={{ ...panelBox, width: 260, padding: 6, display: 'flex', flexDirection: 'column', gap: 2 }}>
+      <span style={{ padding: '8px 10px 4px', fontSize: 11, lineHeight: '16px', fontWeight: 600, letterSpacing: '0.1em', color: 'var(--ink-label)' }}>LOOK</span>
+      {LOOKS.map((k) => {
+        const on = k === look;
+        return (
+          <button key={k} type="button" aria-pressed={on} onClick={() => { pick({ look: k }); setPanel(null); }}
+            style={{ display: 'flex', alignItems: 'center', gap: 12, height: 44, padding: '0 10px', border: `1px solid ${on ? 'var(--line-control)' : 'transparent'}`, background: 'transparent', color: 'var(--ink)', fontSize: 12, letterSpacing: '0.08em', textAlign: 'left' }}>
+            <span style={{ flex: 'none', width: 8, height: 8, background: on ? accent : 'transparent', border: `1px solid ${on ? accent : 'var(--line-control)'}` }} />
+            <span style={{ flex: 1 }}>{NAMES[k]}</span>
+            <span style={{ fontSize: 11, color: 'var(--ink-label)' }}>{k === 'reticle' ? 'DEFAULT' : ''}</span>
+          </button>
+        );
+      })}
+      <span style={{ padding: '10px 10px 4px', fontSize: 11, lineHeight: '16px', fontWeight: 600, letterSpacing: '0.1em', color: 'var(--ink-label)' }}>ACCENT</span>
+      <div style={{ display: 'flex', gap: 8, padding: '4px 10px 8px' }}>
+        {Object.entries(ACCENTS).map(([name, hex]) => (
+          <button key={name} type="button" aria-label={`${name} accent`} aria-pressed={hex.toLowerCase() === accent.toLowerCase()} onClick={() => pick({ accent: hex })}
+            style={{ width: 28, height: 28, padding: 0, border: `1px solid ${hex.toLowerCase() === accent.toLowerCase() ? 'var(--ink-white)' : 'var(--line-control)'}`, background: 'transparent', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <span style={{ width: 14, height: 14, background: hex }} />
+          </button>
+        ))}
+      </div>
+      <span style={{ marginTop: 4, padding: '8px 10px 6px', borderTop: '1px solid rgba(143,208,255,0.2)', fontSize: 11, lineHeight: '16px', letterSpacing: '0.08em', color: 'var(--ink-muted)' }}>BUILT ON MARK-LVII BY FATIHMAKES</span>
+    </div>
+  );
+}
+
+export function ConfirmBanner() {
+  const confirm = useHud((s) => s.confirm);
+  if (!confirm) return null;
+  const answer = (yes: boolean) => send({ type: 'confirm.answer', id: confirm.id, yes });
+  return (
+    <div className="in" role="alertdialog" aria-label="Confirm" style={{ position: 'absolute', left: 470, top: 96, zIndex: 8, width: 500, boxSizing: 'border-box', padding: '14px 16px', border: '1px solid var(--accent)', background: 'var(--plate)', boxShadow: 'var(--halo)', display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <span style={{ fontSize: 11, lineHeight: '16px', fontWeight: 600, letterSpacing: '0.1em', color: 'var(--ink-label)' }}>CONFIRM // ACTION</span>
+      <span style={{ fontSize: 13, lineHeight: '20px' }}>{confirm.question}</span>
+      <div style={{ display: 'flex', gap: 8 }}>
+        <button type="button" className="jv-chip" style={{ borderColor: 'var(--accent)' }} onClick={() => answer(true)}>CONFIRM</button>
+        <button type="button" className="jv-chip" onClick={() => answer(false)}>CANCEL</button>
+      </div>
+    </div>
+  );
+}
+
+export function CameraCard() {
+  const camera = useHud((s) => s.camera);
+  if (!camera.open) return null;
+  return (
+    <div className="card" style={{ position: 'absolute', left: 408, top: 230, zIndex: 4, width: 624, height: 400, boxSizing: 'border-box', border: '1px solid rgba(143,208,255,0.75)', background: 'rgba(5,9,15,0.9)', boxShadow: '0 0 14px rgba(110,180,255,0.25)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <div style={head}>
+        <span>CAMERA // {camera.source || 'DESK'}</span>
+        <button type="button" onClick={() => send({ type: 'camera.toggle' })} aria-label="Close the camera" style={iconBtn}><CloseIcon /></button>
+      </div>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, background: 'repeating-linear-gradient(135deg, rgba(143,208,255,0.06) 0px, rgba(143,208,255,0.06) 12px, transparent 12px, transparent 24px)' }}>
+        <span style={{ fontSize: 13, lineHeight: '20px' }}>Camera feed</span>
+        <span style={{ fontSize: 12, lineHeight: '18px', color: 'var(--ink-label)' }}>The live picture arrives with the camera tools</span>
+      </div>
+    </div>
+  );
+}
+
+export function EdgeGlow() {
+  const listening = useHud((s) => s.state === 'listening');
+  return (
+    <div aria-hidden="true" style={{ position: 'absolute', left: 0, top: 0, width: 1440, height: 900, zIndex: 5, opacity: listening ? 1 : 0, transition: 'opacity 0.45s ease-out', pointerEvents: 'none' }}>
+      <div className="jv-edge" />
+    </div>
+  );
+}

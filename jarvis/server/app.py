@@ -1,0 +1,120 @@
+"""The local server: one WebSocket for the HUD, a few REST routes, and the built HUD files."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from jarvis.core.assistant import Assistant
+from jarvis.core.config import HUD_DIST
+
+log = logging.getLogger("jarvis.server")
+
+# Events sent so often that a slow client may drop old ones instead of queueing them.
+LOSSY = {"audio.level", "visemes", "system"}
+QUEUE_MAX = 512
+
+NO_HUD = """<!doctype html><meta charset=utf-8><title>JARVIS</title>
+<body style="background:#05070b;color:#eaf4ff;font:14px/1.6 'IBM Plex Mono',monospace;padding:48px">
+<p>JARVIS is running, but the HUD hasn't been built.</p>
+<p>Run <code>cd hud &amp;&amp; npm install &amp;&amp; npm run build</code>, then reload.</p>"""
+
+
+def create_app(assistant: Assistant, hud_dist: Path = HUD_DIST, start: bool = True) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if start:
+            await assistant.start()
+        try:
+            yield
+        finally:
+            if start:
+                await assistant.stop()
+
+    app = FastAPI(title="JARVIS", lifespan=lifespan, docs_url=None, redoc_url=None)
+    bus = assistant.bus
+
+    @app.get("/api/health")
+    async def health() -> dict[str, Any]:
+        return {"ok": True, "state": assistant.state, "tools": len(assistant.registry.tools)}
+
+    @app.get("/api/plugins")
+    async def plugins() -> dict[str, Any]:
+        return {"plugins": assistant.registry.summary(),
+                "errors": [{"source": e.source, "message": e.message} for e in assistant.registry.errors]}
+
+    @app.get("/api/tools")
+    async def tools() -> list[dict[str, Any]]:
+        return assistant.registry.declarations()
+
+    @app.websocket("/ws")
+    async def ws(socket: WebSocket) -> None:
+        await socket.accept()
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(QUEUE_MAX)
+
+        def push(event: dict[str, Any]) -> None:
+            def put() -> None:
+                if queue.full():
+                    if event["type"] in LOSSY:
+                        return
+                    try:
+                        queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                queue.put_nowait(event)
+
+            loop.call_soon_threadsafe(put)
+
+        unsubscribe = bus.subscribe(push)
+
+        async def sender() -> None:
+            await socket.send_text(json.dumps(bus.snapshot(), default=str))
+            while True:
+                event = await queue.get()
+                await socket.send_text(json.dumps(event, default=str))
+
+        send_task = asyncio.create_task(sender())
+        try:
+            while True:
+                raw = await socket.receive_text()
+                try:
+                    message = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(message, dict) or "type" not in message:
+                    continue
+                handled = await bus.dispatch(message)
+                if not handled:
+                    log.debug("no handler for %s", message.get("type"))
+        except WebSocketDisconnect:
+            pass
+        finally:
+            unsubscribe()
+            send_task.cancel()
+
+    index = hud_dist / "index.html"
+    if (hud_dist / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=hud_dist / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def hud(path: str) -> Any:
+        if path.startswith("api/"):
+            return JSONResponse({"detail": "Not found"}, status_code=404)
+        candidate = (hud_dist / path).resolve()
+        if path and candidate.is_file() and hud_dist.resolve() in candidate.parents:
+            return FileResponse(candidate)
+        if index.exists():
+            return FileResponse(index)
+        return HTMLResponse(NO_HUD)
+
+    return app

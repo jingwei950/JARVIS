@@ -1,0 +1,167 @@
+"""The assistant runtime: state, plugins, the engine, and the commands the HUD sends.
+
+One ``Assistant`` exists per process. The engine (Gemini Live, the pipeline, or the demo)
+drives speech; the assistant owns everything around it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from typing import Any, Literal
+
+from jarvis.sdk import Ctx
+
+from . import system
+from .bus import Bus
+from .config import PLUGINS_DIR, Settings
+from .plugins import Registry, load_all
+
+log = logging.getLogger("jarvis")
+
+State = Literal["initialising", "standby", "listening", "thinking", "speaking", "working",
+                "report", "camera", "muted", "sleeping", "error"]
+STATES: tuple[str, ...] = ("initialising", "standby", "listening", "thinking", "speaking", "working",
+                           "report", "camera", "muted", "sleeping", "error")
+
+
+class Assistant:
+    def __init__(self, settings: Settings | None = None, bus: Bus | None = None) -> None:
+        self.settings = settings or Settings()
+        self.bus = bus or Bus()
+        self.registry: Registry = load_all(PLUGINS_DIR, self.settings.get("plugins_enabled", {}))
+        self.state: str = "initialising"
+        self.muted = False
+        self.asleep = False
+        self.engine: Any = None
+        self._confirms: dict[str, asyncio.Future[bool]] = {}
+        self._tasks: list[asyncio.Task[Any]] = []
+        self._wire_commands()
+
+    # --- state -----------------------------------------------------------------------
+
+    def set_state(self, state: str, reason: str = "") -> None:
+        if state not in STATES:
+            raise ValueError(f"unknown state {state!r}")
+        self.state = state
+        shown = "muted" if self.muted and state in ("standby", "listening") else state
+        self.bus.emit("state", {"state": shown, "reason": reason, "muted": self.muted, "asleep": self.asleep})
+
+    def set_muted(self, muted: bool) -> None:
+        self.muted = muted
+        self.bus.emit("mic", {"muted": muted})
+        self.set_state(self.state)
+
+    # --- plugins ---------------------------------------------------------------------
+
+    def ctx_for(self, plugin_id: str) -> Ctx:
+        conf = self.settings.get("plugin_config", {}).get(plugin_id, {})
+        plugin = self.registry.plugins.get(plugin_id)
+        values = {s.key: conf.get(s.key, s.default) for s in (plugin.settings if plugin else [])}
+        return Ctx(plugin_id=plugin_id, bus=self.bus, settings=values, say_fn=self.say,
+                   confirm_fn=self.confirm, run_tool_fn=self.run_tool_text)
+
+    async def run_tool(self, name: str, args: dict[str, Any]) -> str:
+        spec = self.registry.tools.get(name)
+        pid = spec.plugin_id if spec else ""
+        self.bus.emit("tool.start", {"name": name, "args": _summary(args)})
+        result = await self.registry.run(name, args, self.ctx_for(pid))
+        self.bus.emit("tool.end", {"name": name, "status": result.status, "line": result.status_line()})
+        return result.render()
+
+    run_tool_text = run_tool
+
+    def publish_plugins(self) -> None:
+        self.bus.emit("plugins", {"plugins": self.registry.summary(),
+                                  "errors": [{"source": e.source, "message": e.message} for e in self.registry.errors]})
+
+    # --- speech and confirmation -----------------------------------------------------
+
+    def say(self, text: str) -> None:
+        if self.engine and hasattr(self.engine, "say"):
+            self.engine.say(text)
+        else:
+            self.bus.emit("transcript", {"role": "jarvis", "text": text, "final": True})
+
+    async def confirm(self, question: str, timeout: float = 90.0) -> bool:
+        cid = uuid.uuid4().hex[:12]
+        fut: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        self._confirms[cid] = fut
+        self.bus.emit("confirm.request", {"id": cid, "question": question, "timeout": timeout})
+        try:
+            return await asyncio.wait_for(fut, timeout)
+        except TimeoutError:
+            return False
+        finally:
+            self._confirms.pop(cid, None)
+            self.bus.emit("confirm.closed", {"id": cid})
+
+    # --- HUD commands ----------------------------------------------------------------
+
+    def _wire_commands(self) -> None:
+        on = self.bus.on
+        on("mic.mute", lambda m: self.set_muted(True))
+        on("mic.unmute", lambda m: self.set_muted(False))
+        on("mic.toggle", lambda m: self.set_muted(not self.muted))
+        on("confirm.answer", self._on_confirm)
+        on("settings.update", self._on_settings)
+        on("plugin.enable", self._on_plugin_enable)
+        on("input.text", self._to_engine)
+        on("interrupt", self._to_engine)
+        on("wake", self._to_engine)
+        on("sleep", self._to_engine)
+        on("ptt.down", self._to_engine)
+        on("ptt.up", self._to_engine)
+        on("camera.toggle", self._to_engine)
+        on("hud.hold", self._to_engine)
+
+    def _on_confirm(self, m: dict[str, Any]) -> None:
+        fut = self._confirms.get(str(m.get("id")))
+        if fut and not fut.done():
+            fut.set_result(bool(m.get("yes")))
+
+    def _on_settings(self, m: dict[str, Any]) -> None:
+        patch = m.get("patch")
+        if isinstance(patch, dict):
+            # The HUD may only change HUD-facing settings.
+            allowed = {k: v for k, v in patch.items() if k in ("hud", "user_name", "assistant_name")}
+            self.settings.update(allowed)
+        self.bus.emit("settings", {"settings": self.settings.public()})
+
+    def _on_plugin_enable(self, m: dict[str, Any]) -> None:
+        pid, on = str(m.get("id", "")), bool(m.get("enabled", True))
+        if pid in self.registry.plugins:
+            self.registry.enabled[pid] = on
+            self.settings.update({"plugins_enabled": {pid: on}})
+            self.publish_plugins()
+
+    async def _to_engine(self, m: dict[str, Any]) -> None:
+        if self.engine is not None:
+            await self.engine.handle(m)
+
+    # --- lifecycle -------------------------------------------------------------------
+
+    async def start(self) -> None:
+        from jarvis.engine import make_engine
+
+        self.set_state("initialising")
+        self.bus.emit("settings", {"settings": self.settings.public()})
+        self.publish_plugins()
+        await self.registry.start_all(self.ctx_for)
+        self._tasks.append(asyncio.create_task(system.run(self.bus), name="system-stats"))
+        self.engine = make_engine(self.settings.get("engine", "demo"), self)
+        self._tasks.append(asyncio.create_task(self.engine.run(), name="engine"))
+
+    async def stop(self) -> None:
+        if self.engine is not None:
+            await self.engine.stop()
+        for t in self._tasks:
+            t.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        await self.registry.stop_all()
+
+
+def _summary(args: dict[str, Any], limit: int = 120) -> str:
+    text = ", ".join(f"{k}={v!r}" for k, v in (args or {}).items())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
