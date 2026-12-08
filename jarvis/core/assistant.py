@@ -128,6 +128,7 @@ class Assistant:
         for cmd in ("tasks.refresh", "task.open", "task.cancel", "memory.refresh", "memory.forget",
                     "prefs.refresh", "pref.set", "voice.refresh", "voice.set", "voice.test",
                     "phone.pair", "engine.refresh", "engine.save", "engine.test", "engine.install",
+                    "clipboard.action",
                     "routines.refresh", "routine.toggle", "routine.run", "routine.remove", "routines.quiet",
                     "plugins.refresh", "plugin.config", "plugin.test"):
             on(cmd, self._to_engine)

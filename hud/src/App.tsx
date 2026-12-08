@@ -11,6 +11,7 @@ import { Player } from './components/Player';
 import { FilePanel } from './components/FilePanel';
 import { BoardPanel } from './components/Board';
 import { SetupPanel } from './components/SetupPanel';
+import { ClipboardBar } from './components/ClipboardBar';
 import { play, setSoundEnabled, unlockSound } from './lib/sound';
 import { setAccent } from './theme/tokens';
 
@@ -85,6 +86,7 @@ export default function App() {
         <TaskCard />
         <Player />
         <BoardPanel />
+        <ClipboardBar />
         <ReportLayer ref={report} motion={motion} />
         <CameraCard />
         {panel === 'history' && <HistoryPanel />}

@@ -975,6 +975,7 @@ class LegacyEngine(Engine):
         self.live: Any = None
         self._thread: threading.Thread | None = None
         self._done = asyncio.Event()
+        self._clip = ""
         assistant.bus.on("confirm.answer", self._confirm)
 
     async def run(self) -> None:
@@ -984,8 +985,10 @@ class LegacyEngine(Engine):
             self.a.set_state("error", "The lviii/ folder is missing.")
             return
         if not compat.legacy_setting("gemini_api_key"):
-            self.a.set_state("error", "Add your Gemini key to config/api_keys.json to start.")
-            return
+            # First run: wait for a key from SETUP > ENGINE (or the file) instead of giving up.
+            self.a.set_state("error", "Add your Gemini key in SETUP › ENGINE to start.")
+            while not compat.legacy_setting("gemini_api_key"):
+                await asyncio.sleep(2)
         _install_ui_module()
         loop = asyncio.get_running_loop()
         from jarvis.core import window
@@ -1007,7 +1010,41 @@ class LegacyEngine(Engine):
         self.a.set_state("initialising")
         self._thread = threading.Thread(target=runner, name="lviii-live", daemon=True)
         self._thread.start()
+        if self.a.settings.get("clipboard_actions", True):
+            threading.Thread(target=self._watch_clipboard, name="clipboard", daemon=True).start()
         await self._done.wait()
+
+    # --- clipboard: offer quick actions when text is copied (the old CLIPBOARD panel) ---
+
+    CLIP_ACTIONS = {"translate": "Translate this text to English: {text}", "summarise": "Summarise this: {text}",
+                    "explain": "Explain this: {text}", "fix": "Fix grammar and spelling: {text}"}
+
+    def _watch_clipboard(self) -> None:
+        try:
+            import pyperclip  # type: ignore[import-not-found]
+        except Exception:  # noqa: BLE001
+            return
+        last = None
+        while not self._done.is_set():
+            try:
+                text = (pyperclip.paste() or "").strip()
+            except Exception:  # noqa: BLE001
+                return
+            if last is None:
+                last = text  # what was already on the clipboard at start is not news
+            elif text != last:
+                last = text
+                if len(text) >= 10:
+                    self._clip = text
+                    self.bus.emit("clipboard", {"preview": " ".join(text.split())[:160], "chars": len(text)})
+            time.sleep(1.0)
+
+    def _clipboard_action(self, m: dict[str, Any]) -> None:
+        fmt = self.CLIP_ACTIONS.get(str(m.get("action") or ""))
+        if fmt and self._clip:
+            text = self._clip[:8000]
+            threading.Thread(target=self.ui.on_text_command, args=(fmt.format(text=text),), daemon=True).start()
+        self.bus.emit("clipboard", {"preview": "", "chars": 0})
 
     def _confirm(self, m: dict[str, Any]) -> None:
         if str(m.get("id")) != "lviii":
@@ -1054,6 +1091,9 @@ class LegacyEngine(Engine):
             return
         if kind in ("engine.refresh", "engine.save", "engine.test", "engine.install"):
             await asyncio.to_thread(panels.engine, m)
+            return
+        if kind == "clipboard.action":
+            self._clipboard_action(m)
             return
         if kind == "phone.pair":
             await asyncio.to_thread(panels.phone, m)

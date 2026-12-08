@@ -20,6 +20,7 @@ export interface HudStore {
   prefs: Prefs | null;
   voice: VoiceInfo | null;
   maximised: boolean;
+  clipboard: { preview: string; chars: number };
   engine: EngineInfo | null;
   phone: { ready: boolean; url?: string; key?: string; qr?: string; expires?: number; note?: string; connected?: boolean } | null;
   memory: { items: MemoryItem[]; shared: string; note: string; ready: boolean };
@@ -69,6 +70,7 @@ export const useHud = create<HudStore>((set, get) => ({
   voice: null,
   phone: null,
   maximised: false,
+  clipboard: { preview: '', chars: 0 },
   engine: null,
   file: { name: '', kind: '', detail: '', hint: '' },
   playerCmd: null,
@@ -193,6 +195,9 @@ export const useHud = create<HudStore>((set, get) => ({
         set({ engine: en });
         return;
       }
+      case 'clipboard':
+        set({ clipboard: { preview: e.preview, chars: e.chars } });
+        return;
       case 'window':
         set({ maximised: e.maximised });
         return;
