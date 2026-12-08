@@ -9,8 +9,8 @@ gives its caption and author, and the HUD plays it in TikTok's own embed player.
 from __future__ import annotations
 
 import json
-import re
 import logging
+import re
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, wait
