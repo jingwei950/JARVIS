@@ -448,8 +448,8 @@ TOOL_DECLARATIONS = [
     {
         "name": "go_to_sleep",
         "description": (
-            "Puts the assistant to sleep: it stops listening until the wake word "
-            "('Hey Jarvis') or the HUD's wake button, and the HUD shows SLEEPING. Use "
+            "Puts the assistant to sleep: it stops listening until it is woken by the wake word "
+            "or the HUD's wake button, and the HUD shows SLEEPING. Use "
             "when the user says they are done and asks it to sleep: 'go to sleep', "
             "'sleep mode', 'goodnight Jarvis', 'you can rest now', in any language. "
             "Say one short goodnight line (never how to wake you); the sleep starts once it has been heard. "
