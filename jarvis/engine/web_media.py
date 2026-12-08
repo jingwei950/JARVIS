@@ -9,6 +9,7 @@ gives its caption and author, and the HUD plays it in TikTok's own embed player.
 from __future__ import annotations
 
 import json
+import re
 import logging
 import urllib.parse
 import urllib.request
@@ -37,7 +38,10 @@ def _oembed(url: str) -> dict[str, Any]:
 _UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
        "(KHTML, like Gecko) Version/18.0 Safari/605.1.15")
 # Result pages that still carry the real tiktok.com address (DDG's lite page wraps it in uddg=...).
-_PAGES = ("https://www.bing.com/search?q={q}&count=30",
+# TikTok's own server-rendered "discover" page for the topic comes first.
+_PAGES = ("https://www.tiktok.com/discover/{slug}",
+          "https://search.yahoo.com/search?p={q}",
+          "https://www.bing.com/search?q={q}&count=30",
           "https://html.duckduckgo.com/html/?q={q}")
 
 
@@ -49,9 +53,10 @@ def _first_video(text: str) -> tuple[str, str] | None:
 
 def _from_pages(query: str) -> tuple[str, str] | None:
     q = urllib.parse.quote_plus(f"site:tiktok.com {query}")
+    slug = urllib.parse.quote("-".join(re.findall(r"\w+", query.lower())))
     for page in _PAGES:
         try:
-            req = urllib.request.Request(page.format(q=q), headers={"User-Agent": _UA, "Accept-Language": "en"})
+            req = urllib.request.Request(page.format(q=q, slug=slug), headers={"User-Agent": _UA, "Accept-Language": "en"})
             with urllib.request.urlopen(req, timeout=4) as r:
                 hit = _first_video(r.read(800_000).decode("utf-8", "replace"))
             if hit:
