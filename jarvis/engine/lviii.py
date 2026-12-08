@@ -507,6 +507,9 @@ class HudUI:
         import re
 
         cards_ = self.screen_cards()
+        with self._wlock:
+            up = [f"{c.get('id')}:{c.get('kind')}" for c in self._shown]
+        log.info("news_widget which=%r up=%s stories=%s", which, up, [c.get("id") for c in cards_])
         w = re.sub(r"[^\w\s]", " ", str(which or "").lower()).strip()
         w = re.sub(r"\s+", " ", w)
         if not cards_:
