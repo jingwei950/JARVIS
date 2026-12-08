@@ -173,7 +173,45 @@ def gather(query: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict
         return f.result() or empty
 
     images = [i for i in got("images", []) if str(i.get("image", "")).startswith("https://")]
-    return got("pages", []), images, got("video", None)
+    return got("pages", []), local_images(images), got("video", None)
+
+
+def _fetch_image(im: dict[str, Any], folder: Path, timeout: float) -> dict[str, Any] | None:
+    import hashlib
+
+    url = str(im.get("image") or "")
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": _UA, "Accept": "image/*"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 — https only (checked above)
+            kind = str(r.headers.get("Content-Type") or "")
+            data = r.read(8_000_001)
+    except Exception as e:  # noqa: BLE001 — try the next picture
+        log.info("image %s: %s", url[:80], e)
+        return None
+    ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "image/avif": "avif"}.get(
+        kind.split(";")[0].strip().lower())
+    if not ext or not 2_000 < len(data) <= 8_000_000:
+        return None
+    path = folder / f"{hashlib.sha1(url.encode()).hexdigest()[:16]}.{ext}"
+    path.write_bytes(data)
+    return {**im, "file": str(path)}
+
+
+def local_images(images: list[dict[str, Any]], want: int = 2, timeout: float = 4.0) -> list[dict[str, Any]]:
+    """Download the pictures so the HUD shows them from disk: many sites refuse hot-linked images,
+    which left an empty frame. Pictures that fail are skipped and the next one is tried."""
+    if not images:
+        return []
+    folder = _cache_file().parent / "web_images"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        for p in sorted(folder.iterdir(), key=lambda p: p.stat().st_mtime)[:-40]:
+            p.unlink(missing_ok=True)
+    except OSError:
+        return []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        done = list(pool.map(lambda im: _fetch_image(im, folder, timeout), images[: want + 4]))
+    return [d for d in done if d][:want]
 
 
 def download_tiktok(video: dict[str, str], timeout: float = 45.0) -> Path | None:

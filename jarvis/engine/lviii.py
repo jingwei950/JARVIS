@@ -164,6 +164,10 @@ class HudUI:
             except Exception as e:  # noqa: BLE001 — the summary still shows
                 log.info("search widgets: %s", e)
                 pages, images, video = [], [], None
+            from jarvis.core import media
+            for im in images:
+                if im.get("file"):
+                    im["image"] = media.share(im["file"])
             self.bus.emit("hud.report", {"cards": cards.search_cards(query, text, pages, images, video),
                                          "append": False})
             if video:

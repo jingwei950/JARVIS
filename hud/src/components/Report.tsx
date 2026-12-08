@@ -172,7 +172,7 @@ function Body({ card }: { card: ReportCard }) {
       return (
         <>
           <div style={{ position: 'relative', flex: 1, minHeight: 0, background: 'rgba(143,208,255,0.05)', overflow: 'hidden' }}>
-            {card.src && card.file && <video src={card.src} controls loop playsInline preload="metadata" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', background: '#000' }} />}
+            {card.src && card.file && <AutoVideo src={card.src} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', background: '#000' }} />}
             {card.src && !card.file && <iframe src={card.src} title={card.title || card.label} allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowFullScreen style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', border: 0 }} />}
           </div>
           {card.title && <span style={{ ...body, flex: 'none', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{card.title}</span>}
@@ -213,6 +213,18 @@ function Body({ card }: { card: ReportCard }) {
     default:
       return null;
   }
+}
+
+// Plays as soon as it lands; where the window won't start sound on its own, it starts muted
+// (the controls unmute it).
+function AutoVideo({ src, style }: { src: string; style: CSSProperties }) {
+  const v = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const el = v.current;
+    if (!el) return;
+    el.play().catch(() => { el.muted = true; el.play().catch(() => undefined); });
+  }, [src]);
+  return <video ref={v} src={src} autoPlay controls loop playsInline preload="auto" style={style} />;
 }
 
 function Grip() {
