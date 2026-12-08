@@ -41,13 +41,13 @@ def news_widget(parameters: dict, player=None) -> str:
 
     if action in ("close", "collapse", "shrink"):
         player.collapse_card(card)
-        return outcome.done("news_widget", story=title, note="the widget is back to its short form")
+        return outcome.done("news_widget", story=title, note="the focus view is closed and the widget is back on the board")
 
     art = player.expand_card(card)
     paras = art.get("paragraphs") or []
     text = "\n\n".join(p.removeprefix("## ") for p in paras)[:ARTICLE_CHARS]
     head = f"{art.get('title') or title}\n{art.get('source') or ''} {art.get('published') or ''}".strip()
-    facts = {"story": title, "note": "the full article is now open on the widget on screen; tell the user "
+    facts = {"story": title, "note": "the full article is now open in a focus view in the middle of the screen; tell the user "
              "about it in a few spoken sentences, and they can say 'open it' to read it in the browser"}
     if art.get("error"):
         facts["problem"] = art["error"]
@@ -61,9 +61,9 @@ TOOL = {
         "WEB // 01 …, in the order the results were listed). Use it whenever the user refers to one of "
         "them — 'tell me more about the second one', 'what's the Nvidia story about', 'expand that', "
         "'open it', 'open the third one in the browser' — instead of searching again. "
-        "action 'expand' (default) opens that widget up to show the full article and returns its text "
+        "action 'expand' (default) opens that widget in a focus view over the HUD with the full article and returns its text "
         "so you can tell the user about it; 'open' opens the article in the user's default web browser; "
-        "'close' shrinks an expanded widget back. which: the number ('2'), an ordinal ('second', "
+        "'close' closes that focus view ('close it', 'go back') and shrinks the widget back. which: the number ('2'), an ordinal ('second', "
         "'last'), words from its headline, or empty for the one just discussed."
     ),
     "parameters": {

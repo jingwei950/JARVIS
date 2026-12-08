@@ -125,6 +125,7 @@ class Assistant:
         on("home.change", self._to_engine)
         on("hud.shown", self._to_engine)
         on("hud.open", self._to_engine)
+        on("hud.collapse", self._to_engine)
         on("window.maximise", self._on_maximise)
         # The ROUTINES and PLUGINS panels: the engine that owns them answers.
         for cmd in ("tasks.refresh", "task.open", "task.cancel", "memory.refresh", "memory.forget",

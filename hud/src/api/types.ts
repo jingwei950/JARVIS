@@ -124,6 +124,7 @@ export type Command =
   | { type: 'hud.hold' }
   | { type: 'hud.shown'; ids: string[] }
   | { type: 'hud.open'; id: string }
+  | { type: 'hud.collapse'; id: string }
   | { type: 'home.change'; room?: string; kind?: string; device?: string; power?: boolean; target?: number }
   | { type: 'media.state'; seq: number; position: number; duration: number; paused: boolean }
   | { type: 'media.closed' }

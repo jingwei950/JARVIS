@@ -28,9 +28,10 @@ function fitSize(card: ReportCard, count: number): [number, number] {
 }
 // With no input, widgets close after this long and the reticle goes back to rest.
 export const AUTO_CLOSE_MS = 120_000;
-// A story opened up by voice: room to read it, and time to.
-const EXPANDED: [number, number] = [640, 640];
+// A story opened up by voice: a focus view over the dimmed HUD, with time to read it.
+const FOCUS = { x: 260, y: 100, w: 920, h: 700 };
 const READ_CLOSE_MS = 300_000;
+const plainCard = (c: ReportCard): ReportCard => { const { expanded: _e, loading: _l, article: _a, ...rest } = c; void _e; void _l; void _a; return rest; };
 
 // Keep clear of the docked reticle (bottom right) and of each other.
 const RETICLE: [number, number, number, number] = [1120, 590, 320, 310];
@@ -101,6 +102,9 @@ const label: CSSProperties = { flex: 'none', paddingRight: 32, whiteSpace: 'nowr
 const body: CSSProperties = { fontSize: 12, lineHeight: '19px', color: 'var(--ink-body)' };
 const display = (size: number): CSSProperties => ({ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: size, lineHeight: `${size === 72 ? 72 : 32}px`, letterSpacing: size === 72 ? undefined : '0.02em', textTransform: 'uppercase' });
 
+const reading: CSSProperties = { fontSize: 13, lineHeight: '22px', color: 'var(--ink-body)', maxWidth: 820 };
+const icon: CSSProperties = { width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' };
+
 function ArticleBody({ card }: { card: ReportCard }) {
   const art = card.article;
   const paras = art?.paragraphs || [];
@@ -109,35 +113,25 @@ function ArticleBody({ card }: { card: ReportCard }) {
   const title = art?.title || card.title;
   return (
     <>
-      {title && <span style={{ ...display(30), flex: 'none', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{title}</span>}
+      {title && <span style={{ ...display(40), lineHeight: '42px', flex: 'none', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{title}</span>}
       <div className="jv-row" style={{ flex: 'none' }}>
         <span>{meta || 'ARTICLE'}</span>
         <span style={{ fontVariantNumeric: 'tabular-nums' }}>{card.loading ? <>READING<span className="bl">_</span></> : paras.length ? `≈${Math.max(1, Math.round(words / 200))} MIN READ` : ''}</span>
       </div>
       {art?.image && (
-        <div style={{ position: 'relative', flex: 'none', height: 150, background: 'rgba(143,208,255,0.05)', overflow: 'hidden' }}>
+        <div style={{ position: 'relative', flex: 'none', height: 200, background: 'rgba(143,208,255,0.05)', overflow: 'hidden' }}>
           <img src={art.image} alt="" referrerPolicy="no-referrer" onError={(e) => { e.currentTarget.parentElement!.style.display = 'none'; }} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
         </div>
       )}
       {/* The text scrolls; dragging the card is from its header. */}
-      <div className="jv-scroll" onPointerDown={(e) => e.stopPropagation()} style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10, paddingRight: 6, userSelect: 'text', cursor: 'auto' }}>
-        {card.loading && card.body && <span style={body}>{card.body}</span>}
+      <div className="jv-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 12, paddingRight: 12, userSelect: 'text' }}>
+        {card.loading && card.body && <span style={reading}>{card.body}</span>}
         {card.loading && <div className="jv-progress jv-progress--busy" role="progressbar" aria-label="Reading the article"><i /></div>}
         {!card.loading && paras.map((t, i) => t.startsWith('## ')
-          ? <span key={i} style={{ fontSize: 13, lineHeight: '20px', fontWeight: 600, color: 'var(--ink)', marginTop: 4 }}>{t.slice(3)}</span>
-          : <p key={i} style={{ ...body, margin: 0 }}>{t}</p>)}
-        {!card.loading && !paras.length && card.body && <span style={body}>{card.body}</span>}
+          ? <span key={i} style={{ fontSize: 14, lineHeight: '22px', fontWeight: 600, color: 'var(--ink)', marginTop: 6 }}>{t.slice(3)}</span>
+          : <p key={i} style={{ ...reading, margin: 0 }}>{t}</p>)}
+        {!card.loading && !paras.length && card.body && <span style={reading}>{card.body}</span>}
         {!card.loading && art?.error && <span style={{ ...body, color: 'var(--ink-label)' }}>Couldn’t read all of it here: {art.error}.</span>}
-      </div>
-      <div style={{ flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingTop: 10, borderTop: '1px solid var(--line-soft)' }}>
-        <span style={{ fontSize: 11, lineHeight: '16px', letterSpacing: '0.08em', color: 'var(--ink-label)' }}>SAY “OPEN IT” TO READ IN YOUR BROWSER</span>
-        {card.id && (
-          <button type="button" className="jv-chip" onPointerDown={(e) => e.stopPropagation()} onClick={() => { play('card'); send({ type: 'hud.open', id: card.id! }); }}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            OPEN
-            <svg aria-hidden="true" viewBox="0 0 24 24" style={{ width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' }}><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" /></svg>
-          </button>
-        )}
       </div>
     </>
   );
@@ -145,7 +139,6 @@ function ArticleBody({ card }: { card: ReportCard }) {
 
 function Body({ card }: { card: ReportCard }) {
   const items = card.items || [];
-  if (card.expanded) return <ArticleBody card={card} />;
   switch (card.kind) {
     case 'bars': {
       const max = card.max || Math.max(1, ...items.map((i) => i.value));
@@ -289,7 +282,7 @@ function Card({ p, motion, onMove, onFront, onSize }: CardProps) {
   const el = useRef<HTMLDivElement>(null);
   const drag = useRef<{ px: number; py: number; x: number; y: number; nx: number; ny: number; k: number; on: boolean } | null>(null);
 
-  const fit = FIT.has(p.card.kind) && !p.card.h && !p.card.expanded;
+  const fit = FIT.has(p.card.kind) && !p.card.h;
   const [mh, setMh] = useState<number | null>(fit ? null : p.h);
   const entered = useRef(false);
   // Fitted cards are measured first, so the border is drawn around the real size.
@@ -455,12 +448,10 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
   const layout = useCallback((list: ReportCard[], keep: Record<string, { x: number; y: number; moved: boolean }>) => {
     const sized = list.map((card, i) => {
       const key = card.id || `card-${i}`;
-      if (card.expanded) return { card, i, key, w: EXPANDED[0], h: EXPANDED[1] };
       const [dw, dh] = FIT.has(card.kind) ? fitSize(card, list.length) : SIZE[card.kind] || [300, 168];
       return { card, i, key, w: card.w || dw, h: card.h || heights[key] || dh };
     });
-    // A video goes first (top left), then a story opened up to read, then the rest in order.
-    const rank = (c: ReportCard) => (c.kind === 'video' ? 0 : c.expanded ? 1 : 2);
+    const rank = (c: ReportCard) => (c.kind === 'video' ? 0 : 1);
     const order = sized.slice().sort((a, b) => rank(a.card) - rank(b.card) || a.i - b.i);
     const LEFT = 48, TOP = 96, BOTTOM = 826, GAP = 16;
     const taken: number[][] = [];
@@ -477,7 +468,7 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
       pos[c.key] = p;
       taken.push([p.x, p.y, c.w, c.h]);
     }
-    return sized.map((c): Placed => ({ card: c.card, key: c.key, w: c.w, h: c.h, x: pos[c.key].x, y: pos[c.key].y, z: z[c.key] || (c.card.expanded ? 40 : 10 + c.i) }));
+    return sized.map((c): Placed => ({ card: c.card, key: c.key, w: c.w, h: c.h, x: pos[c.key].x, y: pos[c.key].y, z: z[c.key] || 10 + c.i }));
   }, [z, heights]);
 
   // A new report: preview blink, then each card lands one after another.
@@ -549,7 +540,30 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
   const onMove = (key: string, x: number, y: number) => setPlaced((s) => ({ ...s, [key]: { x, y, moved: true } }));
   const onFront = (key: string) => setZ((s) => (s[key] === zTop.current ? s : { ...s, [key]: ++zTop.current }));
 
-  const list = layout(cards, placed);
+  // A story in focus keeps its small card's place on the board (hidden while the focus view is up).
+  const list = layout(cards.map((c) => (c.expanded ? plainCard(c) : c)), placed);
+
+  // The focus view: opens from the card's own spot and goes back to it.
+  const opened = cards.find((c) => c.expanded);
+  const [focus, setFocus] = useState<{ card: ReportCard; key: string; from: number[] } | null>(null);
+  const [leaving, setLeaving] = useState(false);
+  useEffect(() => {
+    if (opened) {
+      const key = opened.id || '';
+      const p = list.find((q) => q.key === key);
+      const from = p ? [p.x, p.y, p.w, heights[key] || p.h] : [FOCUS.x + FOCUS.w / 2 - 150, FOCUS.y + FOCUS.h / 2 - 80, 300, 160];
+      setFocus((f) => (f && f.key === key ? { ...f, card: opened } : { card: opened, key, from }));
+      setLeaving(false);
+    } else if (focus) setLeaving(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opened]);
+  const closeFocus = () => {
+    if (!focus) return;
+    setLeaving(true);
+    play('clear');
+    useHud.getState().apply({ type: 'hud.report', cards: [plainCard(focus.card)], append: true, replace_only: true });
+    if (focus.card.id) send({ type: 'hud.collapse', id: focus.card.id });
+  };
   // Cards land column by column, left to right.
   const order = list.slice().sort((a, b) => a.x - b.x || a.y - b.y);
   const visible = new Set(order.slice(0, shown).map((p) => p.key));
@@ -561,13 +575,98 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
       </div>
       <div onPointerDownCapture={() => setTouched((n) => n + 1)} style={{ position: 'absolute', left: 0, top: 0, width: 1440, height: 900, zIndex: 2, opacity: closing ? 0 : 1, transition: 'opacity 0.22s ease-out', pointerEvents: 'none' }}>
         {list.filter((p) => visible.has(p.key)).map((p) => (
-          // Opening a story up redraws its card in place: content wipe, border drawn, one pulse.
-          <Card key={`${seq}-${p.key}${p.card.expanded ? '-open' : ''}`} p={p} motion={p.card.expanded ? { ...motion, travel: 0 } : motion} onMove={onMove} onFront={onFront} onSize={onSize} />
+          <div key={`${seq}-${p.key}`} style={{ visibility: focus?.key === p.key ? 'hidden' : undefined }}>
+            <Card p={p} motion={motion} onMove={onMove} onFront={onFront} onSize={onSize} />
+          </div>
         ))}
       </div>
+      {focus && <FocusView key={focus.key} card={focus.card} from={focus.from} leaving={leaving} onClose={closeFocus} onGone={() => { setFocus(null); setLeaving(false); }} />}
     </>
   );
 });
+
+// --- focus view ------------------------------------------------------------------------------
+// A news story opened up by voice, like a picture in a viewer: the HUD dims, the card grows from
+// where it sits to the middle of the screen, its text wipes in top-down, the border is drawn and it
+// pulses once. Closing (voice, CLOSE, Esc, or a click outside) shrinks it back into its card.
+
+function FocusView({ card, from, leaving, onClose, onGone }: { card: ReportCard; from: number[]; leaving: boolean; onClose: () => void; onGone: () => void }) {
+  const el = useRef<HTMLDivElement>(null);
+  const shade = useRef<HTMLDivElement>(null);
+  const { x, y, w, h } = FOCUS;
+  const toFrom = () => {
+    const [fx, fy, fw, fh] = from;
+    return `translate(${(fx + fw / 2 - (x + w / 2)).toFixed(1)}px, ${(fy + fh / 2 - (y + h / 2)).toFixed(1)}px) scale(${(fw / w).toFixed(3)}, ${(fh / h).toFixed(3)})`;
+  };
+  useLayoutEffect(() => {
+    const node = el.current;
+    if (!node?.animate || reduced()) return;
+    const speed = MOTION.speed;
+    shade.current?.animate({ opacity: [0, 1] }, { duration: speed * 0.6, easing: 'ease-out' });
+    node.animate({ transform: [toFrom(), 'none'] }, { duration: speed * 0.85, easing: 'cubic-bezier(0.22, 0.61, 0.36, 1)' });
+    const ink = node.querySelector<HTMLElement>('[data-ink]'), edge = node.querySelector<SVGPathElement>('[data-edge]');
+    const glow = node.querySelector<HTMLElement>('[data-glow]'), halo = node.querySelector<HTMLElement>('[data-halo]');
+    const wipe: KeyframeAnimationOptions = { duration: speed * 0.9, delay: speed * 0.6, easing: 'cubic-bezier(0.3, 0.4, 0.4, 1)', fill: 'backwards' };
+    if (ink) { ink.animate({ opacity: [0, 1, 1], offset: [0, 0.5, 1] }, wipe); ink.animate(maskFrames(), wipe); }
+    if (edge?.getTotalLength) {
+      const len = Math.ceil(edge.getTotalLength()) + 2;
+      edge.animate({ strokeDasharray: [`${len} ${len}`, `${len} ${len}`], strokeDashoffset: [len, 0] }, { duration: speed * 1.1, delay: speed * 0.5, easing: 'cubic-bezier(0.4, 0, 0.3, 1)', fill: 'backwards' });
+    }
+    halo?.animate({ opacity: [0, 1] }, { duration: speed * 0.5, delay: speed * 1.3, easing: 'ease-out', fill: 'backwards' });
+    glow?.animate({ opacity: [0, 1, 0], offset: [0, 0.3, 1] }, { duration: speed, delay: speed * 1.4, easing: 'ease-out' });
+    play('rise');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (!leaving) return;
+    const node = el.current;
+    if (!node?.animate || reduced()) { onGone(); return; }
+    const speed = MOTION.speed;
+    node.querySelector<HTMLElement>('[data-ink]')?.animate({ opacity: [1, 0] }, { duration: speed * 0.25, fill: 'forwards' });
+    shade.current?.animate({ opacity: [1, 0] }, { duration: speed * 0.6, easing: 'ease-in', fill: 'forwards' });
+    const a = node.animate({ transform: ['none', toFrom()], opacity: [1, 1, 0], offset: [0, 0.85, 1] } as PropertyIndexedKeyframes, { duration: speed * 0.7, delay: speed * 0.1, easing: 'cubic-bezier(0.4, 0, 0.6, 1)', fill: 'forwards' });
+    a.onfinish = onGone;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leaving]);
+  useEffect(() => {
+    const esc = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', esc);
+    return () => window.removeEventListener('keydown', esc);
+  }, [onClose]);
+
+  return (
+    <div style={{ position: 'absolute', left: 0, top: 0, width: 1440, height: 900, zIndex: 30, pointerEvents: leaving ? 'none' : 'auto' }}>
+      <div ref={shade} onPointerDown={onClose} aria-hidden="true" style={{ position: 'absolute', inset: 0, background: 'radial-gradient(ellipse 60% 60% at 50% 50%, rgba(3,6,11,0.78) 0%, rgba(2,4,8,0.9) 100%)' }} />
+      <div ref={el} role="dialog" aria-modal="true" aria-label={card.title || card.label}
+        style={{ position: 'absolute', left: x, top: y, width: w, height: h, boxSizing: 'border-box', padding: '18px 24px 16px', background: 'var(--plate)', display: 'flex', flexDirection: 'column', transformOrigin: '50% 50%' }}>
+        <div data-halo="1" aria-hidden="true" style={{ position: 'absolute', inset: -1, boxShadow: 'var(--halo)', pointerEvents: 'none' }} />
+        <svg aria-hidden="true" viewBox={`0 0 ${w} ${h}`} style={{ position: 'absolute', left: -1, top: -1, width: w, height: h, overflow: 'visible', pointerEvents: 'none' }}>
+          <path data-edge="1" d={`M0.5 0.5H${w - 0.5}V${h - 0.5}H0.5V0`} style={{ fill: 'none', stroke: 'var(--frame)', strokeWidth: 1 }} />
+        </svg>
+        <div data-glow="1" aria-hidden="true" style={{ position: 'absolute', inset: -1, border: '1px solid var(--glow-hot)', boxShadow: 'var(--pulse)', opacity: 0, pointerEvents: 'none' }} />
+        <div data-ink="1" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <span style={{ ...label, paddingRight: 0 }}>{card.label}</span>
+            <button type="button" data-close="1" className="jv-chip" onClick={onClose} style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              CLOSE
+              <svg aria-hidden="true" viewBox="0 0 24 24" style={icon}><path d="M6 6l12 12M18 6L6 18" /></svg>
+            </button>
+          </div>
+          <ArticleBody card={card} />
+          <div style={{ flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingTop: 12, borderTop: '1px solid var(--line-soft)' }}>
+            <span style={{ fontSize: 11, lineHeight: '16px', letterSpacing: '0.08em', color: 'var(--ink-label)' }}>SAY “OPEN IT” TO READ IN YOUR BROWSER · “CLOSE IT” TO GO BACK</span>
+            {card.id && (
+              <button type="button" className="jv-chip" onClick={() => { play('card'); send({ type: 'hud.open', id: card.id! }); }} style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                OPEN
+                <svg aria-hidden="true" viewBox="0 0 24 24" style={icon}><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" /></svg>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function TaskCard() {
   const live = useHud((s) => s.task);

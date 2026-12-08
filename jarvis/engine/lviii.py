@@ -1581,6 +1581,9 @@ class LegacyEngine(Engine):
         if kind == "hud.open":
             await asyncio.to_thread(ui.hud_open, m)
             return
+        if kind == "hud.collapse":
+            ui.collapse_card({"id": str(m.get("id") or "")})
+            return
         if kind == "input.text":
             text = str(m.get("text", "")).strip()
             if text:
