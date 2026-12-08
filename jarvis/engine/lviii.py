@@ -17,7 +17,7 @@ import time
 import types
 from typing import Any
 
-from . import cards
+from . import cards, home_cards
 from .base import Engine
 
 log = logging.getLogger("jarvis.engine.lviii")
@@ -158,6 +158,23 @@ class HudUI:
         card = cards.weather_card(str(text or ""))
         if card:
             self.bus.emit("hud.report", {"cards": [card], "append": True})
+
+    def show_home(self, data: Any, room: str = "", kind: str = "", device: str = "",
+                  same: Any = None, whole: bool = False) -> None:
+        """Smart home widgets from the Chu Lai plugin. A whole-home read is a new report with the
+        outside temperature beside the rooms; anything narrower updates or adds just those cards."""
+        data = dict(data or {})
+
+        def build() -> None:
+            outside = _outside_temp() if whole else None
+            built = home_cards.home_cards(data, room, kind, device, outside=outside, same=same)
+            if built:
+                self.bus.emit("hud.report", {"cards": built, "append": not whole})
+
+        if whole:
+            threading.Thread(target=build, name="home-widgets", daemon=True).start()
+        else:
+            build()
 
     # --- the board: the coding agent's job, a quiz, a document review ---------------
 
@@ -404,6 +421,18 @@ class HudUI:
             log.debug("ui.%s called (no HUD equivalent yet)", name)
 
         return noop
+
+
+def _outside_temp() -> float | None:
+    """The temperature outside now, for the home widgets: the user's city, else Singapore."""
+    try:
+        from actions.weather_report import _remembered_city
+        from core import cloud
+
+        return float(cloud.forecast_days(_remembered_city() or "Singapore")["now"]["temp_c"])
+    except Exception as exc:  # noqa: BLE001 — the rooms still show
+        log.info("outside temperature: %s", exc)
+        return None
 
 
 def _install_ui_module() -> None:
@@ -1030,6 +1059,26 @@ class LegacyEngine(Engine):
     def say(self, text: str) -> None:
         self.ui.request_say(text)
 
+    def _home_change(self, m: dict[str, Any]) -> None:
+        """A tap on a home widget's control: the same change the voice tool makes."""
+        reg = getattr(self.live, "_plugin_registry", None)
+        if reg is None or not reg.has("chu_lai"):
+            return
+        args: dict[str, Any] = {"action": "change"}
+        for k in ("room", "kind", "device"):
+            if m.get(k):
+                args[k] = str(m[k])
+        if isinstance(m.get("power"), bool):
+            args["power"] = m["power"]
+        if isinstance(m.get("target"), (int, float)) and not isinstance(m.get("target"), bool):
+            args["target"] = m["target"]
+        if len(args) == 1 + sum(1 for k in ("room", "kind", "device") if k in args):
+            return
+        try:
+            reg.run("chu_lai", args, player=self.ui, session_memory=None)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("home change failed: %s", exc)
+
     async def handle(self, m: dict[str, Any]) -> None:
         kind = str(m.get("type", ""))
         ui = self.ui
@@ -1088,6 +1137,9 @@ class LegacyEngine(Engine):
             return
         if kind in ("media.state", "media.closed"):
             ui.media_report(m)
+            return
+        if kind == "home.change":
+            await asyncio.to_thread(self._home_change, m)
             return
         if kind == "input.text":
             text = str(m.get("text", "")).strip()

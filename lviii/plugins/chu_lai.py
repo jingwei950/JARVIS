@@ -192,7 +192,19 @@ def _sentence(text: str) -> str:
     return text if text.endswith((".", "!", "?")) else text + "."
 
 
-def _read(base: str, key: str, p: dict) -> str:
+def _show(player, data: dict, room="", kind="", device="", whole=False) -> None:
+    """Hand the devices to the HUD as widget cards, when the display has them."""
+    show = getattr(player, "show_home", None) if player is not None else None
+    if not callable(show):
+        return
+    try:
+        show(data, room=str(room or ""), kind=str(kind or ""), device=str(device or ""),
+             same=_same_name, whole=whole)
+    except Exception as e:
+        print(f"[chu_lai] cards failed: {e!r}")
+
+
+def _read(base: str, key: str, p: dict, player=None) -> str:
     data = _request("GET", base, key, "/devices")
     room, kind, device = p.get("room"), p.get("kind"), p.get("device")
     lines = []
@@ -206,6 +218,7 @@ def _read(base: str, key: str, p: dict) -> str:
                 continue
             lines.append(_sentence(f"{d.get('name')} in {r.get('name')}: {d.get('line', '')}"))
     if lines:
+        _show(player, data, room, kind, device, whole=not (room or kind or device))
         return " ".join(lines)
     what = f"{device or kind or 'device'}"
     where = f" in {room}" if room else " at home"
@@ -303,11 +316,17 @@ _FALLBACK = {
 }
 
 
-def _change(base: str, key: str, p: dict) -> str:
+def _change(base: str, key: str, p: dict, player=None) -> str:
     body, say = _build_change(p)
     if say:
         return say
     data = _request("POST", base, key, "/changes", body)
+    if data.get("result") == "done" and player is not None:
+        try:  # the changed device's card shows its new state
+            _show(player, _request("GET", base, key, "/devices"),
+                  body.get("room", ""), body.get("kind", ""), body.get("device", ""))
+        except Exception as e:
+            print(f"[chu_lai] refresh after change failed: {e!r}")
     line = str(data.get("line") or "").strip()
     if line:
         return line
@@ -318,7 +337,7 @@ def _change(base: str, key: str, p: dict) -> str:
 
 def run(parameters: dict, player=None, session_memory=None) -> str:
     try:
-        text = _run(parameters or {})
+        text = _run(parameters or {}, player)
     except Exception as e:
         print(f"[chu_lai] failed: {e!r}")
         text = f"The Home service request failed: {e}"
@@ -330,7 +349,7 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
     return text
 
 
-def _run(p: dict) -> str:
+def _run(p: dict, player=None) -> str:
     action = str(p.get("action") or "").strip().lower()
     if action not in ("read", "change"):
         return "Should I read the home devices or change one?"
@@ -339,15 +358,15 @@ def _run(p: dict) -> str:
         return SAY_NO_ADDRESS
     if not key:
         return SAY_NO_KEY
-    return _call(action, _base_url(address), key, p)
+    return _call(action, _base_url(address), key, p, player)
 
 
-def _call(action: str, base: str, key: str, p: dict) -> str:
+def _call(action: str, base: str, key: str, p: dict, player=None) -> str:
     import requests
     try:
         if action == "read":
-            return _read(base, key, p)
-        return _change(base, key, p)
+            return _read(base, key, p, player)
+        return _change(base, key, p, player)
     except _Refused:
         return SAY_BAD_KEY
     except (requests.ConnectionError, requests.Timeout):
