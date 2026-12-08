@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
-import type { CSSProperties, KeyboardEvent, PointerEvent } from 'react';
+import type { CSSProperties, KeyboardEvent, PointerEvent, ReactNode } from 'react';
 import type { ReportCard } from '../api/types';
 import { send } from '../api/socket';
 import { useHud } from '../store';
@@ -307,65 +307,88 @@ function Card({ p, motion, onMove, onFront, onSize }: CardProps) {
 }
 
 // --- preview ghosts ------------------------------------------------------------------------
+// One ghost per card, drawn like that card's real content (a chart only when the card has one),
+// sized like the card and travelling from the reticle to the exact spot where the card will land.
 
-interface Ghost { x: number; y: number; w: number; h: number; kind: 'bars' | 'stat' | 'text' | 'img'; bars: number[]; stat: string }
+type GhostKind = 'vbars' | 'hbars' | 'line' | 'stat' | 'weather' | 'text' | 'img' | 'video' | 'home';
+interface Ghost { key: string; x: number; y: number; w: number; h: number; kind: GhostKind; card: ReportCard; wait: number; arrive: number }
 
-const GHOST_KIND: Record<ReportCard['kind'], Ghost['kind']> = {
-  bars: 'bars', hbars: 'bars', line: 'bars', stat: 'stat', weather: 'stat', image: 'img', video: 'img', headline: 'text', text: 'text', news: 'text', home: 'stat',
+const GHOST_KIND: Record<ReportCard['kind'], GhostKind> = {
+  bars: 'vbars', hbars: 'hbars', line: 'line', stat: 'stat', weather: 'weather', image: 'img', video: 'video', headline: 'text', text: 'text', news: 'text', home: 'home',
 };
 
-// One preview ghost for each card that is about to land, shaped like it.
-function makeGhosts(cards: ReportCard[]): Ghost[] {
-  const kinds = cards.map((c) => GHOST_KIND[c.kind] || 'text');
-  const stats = ['≈86', 'S$26', '41 H'];
-  const boxes: number[][] = [], out: Ghost[] = [];
-  let ns = 0;
-  kinds.forEach((kind, i) => {
-    const w = Math.round(kind === 'stat' ? 150 + Math.random() * 30 : 170 + Math.random() * 70);
-    const h = Math.round(kind === 'text' ? 104 + Math.random() * 20 : 112 + Math.random() * 44);
-    let best = [110, 104], least = Infinity;
-    for (let n = 0; n < 30 && least > 0; n++) {
-      const x = 110 + Math.random() * (1010 - w), y = 104 + Math.random() * (530 - h);
-      let hit = 0;
-      boxes.forEach((b) => {
-        const ox = Math.min(x + w, b[0] + b[2]) - Math.max(x, b[0]) + 16, oy = Math.min(y + h, b[1] + b[3]) - Math.max(y, b[1]) + 16;
-        if (ox > 0 && oy > 0) hit += ox * oy;
-      });
-      if (hit < least) { least = hit; best = [x, y]; }
-    }
-    boxes.push([best[0], best[1], w, h]);
-    const bars = kind === 'bars' ? Array.from({ length: 4 + (i % 2) }, () => Math.round(22 + Math.random() * 74)) : [];
-    out.push({ x: Math.round(best[0]), y: Math.round(best[1]), w, h, kind, bars, stat: kind === 'stat' ? stats[ns++ % stats.length] : '' });
-  });
-  return out;
-}
+const ORIGIN = { x: 720, y: 450 };
 
-function GhostBox({ g, i, motion }: { g: Ghost; i: number; motion: Motion }) {
+function GhostBox({ g }: { g: Ghost }) {
   const el = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const node = el.current;
     if (!node?.animate) return;
-    let ox = (g.x + g.w / 2 - 720) / 720, oy = (g.y + g.h / 2 - 450) / 450;
-    const ol = Math.hypot(ox, oy);
-    if (ol < 0.08) { ox = 0; oy = -1; } else { ox /= ol; oy /= ol; }
-    const far = motion.travel * 0.5, dur = motion.speed * 1.1, wait = i * motion.speed * 0.13;
-    node.animate({ opacity: [0, 0.8, 0.8, 0], offset: [0, 0.12, 0.6, 1] }, { duration: dur, delay: wait, easing: 'ease-in-out' });
-    node.animate({ transform: [`translate(${(-ox * far).toFixed(1)}px, ${(-oy * far).toFixed(1)}px) scale(0.97)`, `translate(${(ox * far * 0.5).toFixed(1)}px, ${(oy * far * 0.5).toFixed(1)}px) scale(1)`] }, { duration: dur, delay: wait, easing: 'cubic-bezier(0.22, 0.61, 0.36, 1)', fill: 'backwards' });
-    node.animate(maskFrames(), { duration: dur * 0.55, delay: wait, easing: 'cubic-bezier(0.3, 0.4, 0.4, 1)', fill: 'backwards' });
+    const dx = ORIGIN.x - (g.x + g.w / 2), dy = ORIGIN.y - (g.y + g.h / 2);
+    const travel = Math.max(240, g.arrive - g.wait), fade = 260, total = travel + fade;
+    node.animate({ transform: [`translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) scale(0.32)`, 'translate(0px, 0px) scale(1)'] },
+      { duration: travel, delay: g.wait, easing: 'cubic-bezier(0.22, 0.61, 0.36, 1)', fill: 'both' });
+    node.animate({ opacity: [0, 0.85, 0.85, 0], offset: [0, 0.15, travel / total, 1] }, { duration: total, delay: g.wait, easing: 'linear', fill: 'both' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const line = (w: string, h = 3, c = 'rgba(207,228,247,0.55)') => <div style={{ flex: 'none', width: w, height: h, background: c }} />;
-  return (
-    <div ref={el} style={{ position: 'absolute', left: g.x, top: g.y, width: g.w, height: g.h, boxSizing: 'border-box', padding: '10px 12px', background: 'var(--preview-plate)', opacity: 0, display: 'flex', flexDirection: 'column', gap: 8, overflow: 'hidden' }}>
-      {line('58%', 4, 'rgba(156,195,230,0.75)')}
-      {g.kind === 'bars' && (
-        <div style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'flex-end', gap: 8, padding: '0 6px' }}>
-          {g.bars.map((b, j) => <div key={j} style={{ flex: 1, height: `${b}%`, background: 'var(--ink)' }} />)}
+  const c = g.card;
+  const line = (w: string, h = 3, col = 'rgba(207,228,247,0.55)') => <div style={{ flex: 'none', width: w, height: h, background: col }} />;
+  const hatch = 'repeating-linear-gradient(135deg, rgba(143,208,255,0.34) 0px, rgba(143,208,255,0.34) 8px, rgba(143,208,255,0.1) 8px, rgba(143,208,255,0.1) 16px)';
+  const vals = (c.items?.length ? c.items.map((i) => i.value) : c.points?.length ? c.points : [3, 5, 4, 6]).slice(0, 12);
+  const top = Math.max(...vals.map((v) => Math.abs(v)), 1);
+  const textLines = Math.max(2, Math.min(14, Math.floor((g.h - 44) / 18)));
+  const widths = ['96%', '88%', '92%', '79%', '94%', '85%'];
+  let body: ReactNode = null;
+  if (g.kind === 'vbars') {
+    body = (
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'flex-end', gap: 8, padding: '0 6px' }}>
+        {vals.map((v, j) => <div key={j} style={{ flex: 1, height: `${Math.max(6, (Math.abs(v) / top) * 100)}%`, background: 'var(--ink)' }} />)}
+      </div>
+    );
+  } else if (g.kind === 'hbars') {
+    body = (
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-around' }}>
+        {vals.map((v, j) => <div key={j} style={{ height: 8, width: `${Math.max(6, (Math.abs(v) / top) * 100)}%`, background: 'var(--ink)' }} />)}
+      </div>
+    );
+  } else if (g.kind === 'line') {
+    const lo = Math.min(...vals), span = Math.max(top - lo, 1);
+    const pts = vals.map((v, j) => `${(j / Math.max(vals.length - 1, 1)) * 100},${100 - ((v - lo) / span) * 90 - 5}`).join(' ');
+    body = (
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" style={{ flex: 1, minHeight: 0, width: '100%' }}>
+        <polyline points={pts} fill="none" stroke="var(--ink)" strokeWidth={2.5} vectorEffect="non-scaling-stroke" />
+      </svg>
+    );
+  } else if (g.kind === 'stat') {
+    body = <><span style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 44, lineHeight: '46px' }}>{c.value || '—'}</span>{line('82%')}{line('54%')}</>;
+  } else if (g.kind === 'weather') {
+    const days = c.days?.length || 4;
+    body = (
+      <>
+        <span style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 44, lineHeight: '46px' }}>{c.value || '—'}</span>
+        {line('70%')}
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', gap: 8, alignItems: 'flex-end' }}>
+          {Array.from({ length: days }, (_, j) => <div key={j} style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4 }}>{line('60%', 3)}{line('100%', 18, 'rgba(143,208,255,0.3)')}</div>)}
         </div>
-      )}
-      {g.kind === 'stat' && (<><span style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 44, lineHeight: '46px' }}>{g.stat}</span>{line('82%')}{line('54%')}</>)}
-      {g.kind === 'text' && (<>{line('70%', 9, 'var(--ink)')}{line('96%')}{line('88%')}{line('92%')}{line('61%')}</>)}
-      {g.kind === 'img' && <div style={{ flex: 1, minHeight: 0, background: 'repeating-linear-gradient(135deg, rgba(143,208,255,0.34) 0px, rgba(143,208,255,0.34) 8px, rgba(143,208,255,0.1) 8px, rgba(143,208,255,0.1) 16px)' }} />}
+      </>
+    );
+  } else if (g.kind === 'text') {
+    body = <>{line('70%', 9, 'var(--ink)')}{Array.from({ length: textLines }, (_, j) => <div key={j}>{line(j === textLines - 1 ? '58%' : widths[j % widths.length])}</div>)}</>;
+  } else if (g.kind === 'img') {
+    body = <div style={{ flex: 1, minHeight: 0, background: hatch }} />;
+  } else if (g.kind === 'video') {
+    body = (
+      <div style={{ flex: 1, minHeight: 0, background: hatch, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <div style={{ width: 0, height: 0, borderTop: '16px solid transparent', borderBottom: '16px solid transparent', borderLeft: '26px solid var(--ink)', marginLeft: 6 }} />
+      </div>
+    );
+  } else if (g.kind === 'home') {
+    body = <><span style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 34, lineHeight: '36px' }}>{c.big || '—'}</span>{line('82%')}{line('64%')}{line('100%', 8, 'rgba(143,208,255,0.3)')}</>;
+  }
+  return (
+    <div ref={el} style={{ position: 'absolute', left: g.x, top: g.y, width: g.w, height: g.h, boxSizing: 'border-box', padding: '10px 12px', background: 'var(--preview-plate)', opacity: 0, display: 'flex', flexDirection: 'column', gap: 8, overflow: 'hidden', transformOrigin: 'center' }}>
+      {line('58%', 4, 'rgba(156,195,230,0.75)')}
+      {body}
     </div>
   );
 }
@@ -437,10 +460,16 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
     setPlaced(jitter);
     setShown(0);
     const preview = !quick && motion.preview;
-    setGhosts(preview ? makeGhosts(cards) : []);
+    // Ghosts fly to where their cards land, arriving just as each card appears (cards land left to right).
+    const first = preview ? motion.speed * 1.2 : 160;
+    if (preview) {
+      const targets = layout(cards, jitter).sort((a, b) => a.x - b.x || a.y - b.y);
+      setGhosts(targets.map((p, k) => ({ key: p.key, x: p.x, y: p.y, w: p.w, h: p.h, kind: GHOST_KIND[p.card.kind] || 'text', card: p.card,
+        wait: k * motion.speed * 0.06, arrive: first + k * motion.gap })));
+      later(() => setGhosts([]), first + targets.length * motion.gap + 500);
+    } else setGhosts([]);
     landing.current = true;
     play('rise');
-    if (preview) later(() => setGhosts([]), motion.speed * 2.14 + 300);
     later(() => {
       let k = 0;
       const land = () => {
@@ -452,7 +481,7 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
         else { landing.current = false; later(() => play('done'), motion.speed + 80); }
       };
       land();
-    }, quick ? 0 : preview ? motion.speed * 0.8 : 160);
+    }, quick ? 0 : first);
     return clearTimers;
     // A report re-enters only when a new one arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -490,7 +519,7 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
   return (
     <>
       <div aria-hidden="true" style={{ position: 'absolute', left: 0, top: 0, width: 1440, height: 900, zIndex: 1, pointerEvents: 'none' }}>
-        {ghosts.map((g, i) => <GhostBox key={`${seq}-${i}`} g={g} i={i} motion={motion} />)}
+        {ghosts.map((g) => <GhostBox key={`${seq}-${g.key}`} g={g} />)}
       </div>
       <div onPointerDownCapture={() => setTouched((n) => n + 1)} style={{ position: 'absolute', left: 0, top: 0, width: 1440, height: 900, zIndex: 2, opacity: closing ? 0 : 1, transition: 'opacity 0.22s ease-out', pointerEvents: 'none' }}>
         {list.filter((p) => visible.has(p.key)).map((p) => (
