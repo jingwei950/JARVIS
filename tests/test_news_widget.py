@@ -200,3 +200,16 @@ def test_google_news_link_is_decoded(monkeypatch) -> None:
     monkeypatch.setattr(articles, "_get", fake)
     assert articles.resolve("https://news.google.com/rss/articles/CBMiABC?oc=5") == "https://www.cna.com/real-story"
     assert articles.resolve("https://example.com/a") == "https://example.com/a"
+
+
+def test_tiktok_and_pictures_are_not_stories(a: Assistant) -> None:
+    """'Expand the first one' on a web search means WEB // 01, not the TikTok beside it."""
+    ui = L.HudUI(a)
+    pages = [{"title": "What is VR", "snippet": "Virtual reality is...", "url": "https://www.example.com/vr"},
+             {"title": "VR headsets", "snippet": "Best of 2026", "url": "https://www.example.com/headsets"}]
+    video = {"id": "1", "author": "a", "url": "https://www.tiktok.com/@a/video/1", "title": "VR clip"}
+    ims = [{"image": "https://example.com/p.jpg", "title": "pic", "url": "https://example.com/p"}]
+    a.bus.emit("hud.report", {"cards": cards.search_cards("vr", "VR is a thing.", pages, ims, video), "append": False})
+    assert [c["id"] for c in ui.screen_cards()] == ["web-1", "web-2"]
+    assert ui.find_card("first")[0]["id"] == "web-1"
+    assert ui.find_card("2")[0]["id"] == "web-2"

@@ -485,9 +485,14 @@ class HudUI:
         are up, the ones that closed in the last few minutes."""
         with self._wlock:
             pool = self._shown
-            if not any(c.get("url") for c in pool) and time.monotonic() - self._last_at < self.RECENT_S:
+            if not any(self._story(c) for c in pool) and time.monotonic() - self._last_at < self.RECENT_S:
                 pool = self._last
-            return [c for c in pool if c.get("url")]
+            return [c for c in pool if self._story(c)]
+
+    @staticmethod
+    def _story(c: dict[str, Any]) -> bool:
+        """A news or web-result widget with a page behind it (not the TikTok, a picture or the summary)."""
+        return c.get("kind") == "news" and str(c.get("url") or "").startswith("http")
 
     _ORD = {"first": 1, "top": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7,
             "eighth": 8, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8}
@@ -518,6 +523,10 @@ class HudUI:
         m = re.search(r"\b(\d+)(?:st|nd|rd|th)?\b", w)
         n = int(m.group(1)) if m else next((v for k, v in self._ORD.items() if re.search(rf"\b{k}\b", w)), 0)
         if n:
+            # The number on the widget ("WEB // 01") first, then its place among the stories.
+            same = [c for c in cards_ if c.get("n") == n]
+            if len(same) == 1:
+                return same[0], cards_
             return (cards_[n - 1] if 0 < n <= len(cards_) else None), cards_
         best, score = None, 0
         for c in cards_:
