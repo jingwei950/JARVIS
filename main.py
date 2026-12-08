@@ -8,17 +8,37 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
+import ssl
 import sys
 import threading
 import time
 import urllib.request
 import webbrowser
 
-import uvicorn
 
-from jarvis.core.assistant import Assistant
-from jarvis.core.config import Settings
-from jarvis.server.app import create_app
+def _use_certifi_if_needed() -> None:
+    """python.org's macOS Python has no CA certificates until "Install Certificates.command" is run,
+    so every HTTPS fetch (news feeds, articles, pictures) fails verification. Use certifi's bundle then."""
+    if os.environ.get("SSL_CERT_FILE"):
+        return
+    paths = ssl.get_default_verify_paths()
+    if paths.cafile and os.path.exists(paths.cafile):
+        return
+    try:
+        import certifi
+    except ImportError:
+        return
+    os.environ["SSL_CERT_FILE"] = certifi.where()
+
+
+_use_certifi_if_needed()
+
+import uvicorn  # noqa: E402
+
+from jarvis.core.assistant import Assistant  # noqa: E402
+from jarvis.core.config import Settings  # noqa: E402
+from jarvis.server.app import create_app  # noqa: E402
 
 
 def wait_until_up(url: str, timeout: float = 15.0) -> bool:
