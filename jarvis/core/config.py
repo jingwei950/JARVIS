@@ -23,7 +23,11 @@ HUD_DIST = ROOT / "hud" / "dist"
 DEFAULTS: dict[str, Any] = {
     "assistant_name": "JARVIS",
     "user_name": "",
-    "engine": "demo",
+    # auto: Gemini Live when a key is set (here or in GEMINI_API_KEY), otherwise the demo.
+    "engine": "auto",
+    "voice_name": "Charon",
+    "wake_word_enabled": True,
+    "push_to_talk_enabled": False,
     "host": "127.0.0.1",
     "port": 7400,
     "hud": {"look": "reticle", "accent": "#ff3d6e", "sound": False, "cards_from": "edges"},

@@ -121,13 +121,33 @@ class Assistant:
         if fut and not fut.done():
             fut.set_result(bool(m.get("yes")))
 
-    def _on_settings(self, m: dict[str, Any]) -> None:
+    # Settings the HUD may change. Secrets can be written (the HUD never reads them back).
+    HUD_SETTINGS = ("hud", "user_name", "assistant_name", "voice_name", "wake_word_enabled",
+                    "push_to_talk_enabled", "input_device", "output_device", "gemini_api_key",
+                    "proactive_audio", "turn_tuning", "media_resolution", "thinking_enabled",
+                    "conversation_language")
+
+    async def _on_settings(self, m: dict[str, Any]) -> None:
         patch = m.get("patch")
         if isinstance(patch, dict):
-            # The HUD may only change HUD-facing settings.
-            allowed = {k: v for k, v in patch.items() if k in ("hud", "user_name", "assistant_name")}
-            self.settings.update(allowed)
+            await self.apply_settings({k: v for k, v in patch.items() if k in self.HUD_SETTINGS})
+        else:
+            self.bus.emit("settings", {"settings": self.settings.public()})
+
+    async def apply_settings(self, patch: dict[str, Any]) -> list[str]:
+        """Save a settings patch and tell the engine which keys changed."""
+        before = self.settings.all()
+        self.settings.update(patch)
+        after = self.settings.all()
+        changed = [k for k in patch if before.get(k) != after.get(k)]
         self.bus.emit("settings", {"settings": self.settings.public()})
+        if changed and self.engine is not None:
+            await self.engine.handle({"type": "settings.changed", "keys": changed})
+        return changed
+
+    def memory_block(self) -> str:
+        """What JARVIS remembers about the user, for the system prompt. Filled in by step 3."""
+        return ""
 
     def _on_plugin_enable(self, m: dict[str, Any]) -> None:
         pid, on = str(m.get("id", "")), bool(m.get("enabled", True))

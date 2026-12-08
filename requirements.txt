@@ -3,3 +3,9 @@ fastapi>=0.115
 uvicorn[standard]>=0.30
 psutil>=5.9
 pywebview>=5.0        # the HUD window; without it the HUD opens in your browser
+google-genai>=1.50    # Gemini Live, the voice loop
+sounddevice>=0.5      # microphone and speaker
+numpy>=1.26
+# Optional:
+#   openwakeword      "Hey Jarvis" wake word (pip install openwakeword)
+#   pynput            global Ctrl+Space push-to-talk on Windows

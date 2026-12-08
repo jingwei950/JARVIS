@@ -38,7 +38,7 @@ def test_ws_snapshot_and_commands(assistant: Assistant, tmp_path: Path) -> None:
         ws.send_json({"type": "settings.update", "patch": {"hud": {"look": "galaxy"}, "engine": "evil"}})
         ev = ws.receive_json()
         assert ev["settings"]["hud"]["look"] == "galaxy"
-        assert ev["settings"]["engine"] == "demo"
+        assert ev["settings"]["engine"] == "auto"  # "evil" was refused
 
 
 def test_settings_file_is_atomic_and_recovers(tmp_path: Path) -> None:

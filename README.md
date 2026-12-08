@@ -20,11 +20,32 @@ HUD in its own window (pywebview). Without pywebview it opens in your browser.
 
 The built HUD is committed in `hud/dist`, so running JARVIS needs no Node or npm.
 
+### Voice (Gemini Live)
+
+Give JARVIS a Gemini API key, either in `config/settings.json`:
+
+```json
+{ "gemini_api_key": "your-key" }
+```
+
+or as the `GEMINI_API_KEY` environment variable. With a key, `engine: "auto"` (the default)
+starts the Gemini Live voice loop; without one it runs the demo loop. Set `"engine": "demo"`
+or `"gemini"` to force either.
+
+Optional extras: `pip install openwakeword` for the "Hey Jarvis" wake word (JARVIS sleeps after
+2 minutes of silence), and on Windows `pip install pynput` for global Ctrl+Space push-to-talk.
+Voice settings: `voice_name` (Charon, Puck, Kore, Fenrir, Aoede), `push_to_talk_enabled`,
+`wake_word_enabled`, `input_device`, `output_device`, `proactive_audio`, `turn_tuning`,
+`media_resolution`, `thinking_enabled`, `conversation_language`.
+
+Keys in the HUD: Ctrl+Space push-to-talk, F4 mute, Esc interrupt, F11 fullscreen.
+
 ## Status
 
-This is step 1 of the rebuild: the plugin SDK, the server, and the HUD, driven by a **demo
-engine** that plays the design board's loop (standby, listening, thinking, speaking, working,
-report). The real voice engine (Gemini Live, then the pipeline mode) comes in step 2. The full
+Done: step 1 (plugin SDK, server, HUD, demo engine) and step 2 (the Gemini Live voice loop:
+model failover, the six mic gates, echo guard, wake word and sleep, push-to-talk, tool calls,
+reconnects, session summary). Next: memory and settings import, the built-in tools, the four
+plugins, routines, report cards, the phone dashboard, and pipeline mode. The full
 plan and the feature parity checklist live in the project's plan doc.
 
 ## Layout
@@ -34,7 +55,8 @@ main.py            start everything
 jarvis/
   sdk/             Plugin, @tool, Setting, Ctx, Result: the plugin interface
   core/            assistant runtime, event bus, plugin loader, settings, system stats
-  engine/          voice engines (demo now; Gemini Live and pipeline next)
+  audio/           microphone, speaker, mic gates, echo guard, visemes, wake word, hotkeys
+  engine/          voice engines (Gemini Live, demo; pipeline next)
   server/          FastAPI app: /ws, /api/*, serves hud/dist
   builtin/         built-in tools, written as plugins
 plugins/           your plugins (files starting with _ are skipped; see _example.py)
