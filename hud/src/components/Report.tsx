@@ -4,6 +4,7 @@ import type { ReportCard } from '../api/types';
 import { send } from '../api/socket';
 import { useHud } from '../store';
 import { play } from '../lib/sound';
+import { HomeBody } from './HomeCard';
 
 // Card motion from the design system: preview blink, glide in from the card's own side,
 // top-down content fade, border drawn from the top left, halo and one pulse.
@@ -12,7 +13,7 @@ export const MOTION: Motion = { speed: 550, gap: 90, travel: 160, from: 'edges',
 
 const SIZE: Record<ReportCard['kind'], [number, number]> = {
   bars: [408, 220], stat: [220, 172], headline: [300, 168], image: [280, 188], hbars: [352, 196], line: [408, 192], text: [300, 168],
-  news: [300, 150], weather: [344, 222], video: [252, 452],
+  news: [300, 150], weather: [344, 222], video: [252, 452], home: [300, 180],
 };
 // Text widgets grow to fit what they say: wider when few are showing, taller when the text is long.
 const FIT = new Set<ReportCard['kind']>(['news', 'text', 'headline']);
@@ -165,6 +166,8 @@ function Body({ card }: { card: ReportCard }) {
           )}
         </>
       );
+    case 'home':
+      return <HomeBody card={card} />;
     case 'video':
       return (
         <>
@@ -302,7 +305,7 @@ function Card({ p, motion, onMove, onFront }: CardProps) {
 interface Ghost { x: number; y: number; w: number; h: number; kind: 'bars' | 'stat' | 'text' | 'img'; bars: number[]; stat: string }
 
 const GHOST_KIND: Record<ReportCard['kind'], Ghost['kind']> = {
-  bars: 'bars', hbars: 'bars', line: 'bars', stat: 'stat', weather: 'stat', image: 'img', video: 'img', headline: 'text', text: 'text', news: 'text',
+  bars: 'bars', hbars: 'bars', line: 'bars', stat: 'stat', weather: 'stat', image: 'img', video: 'img', headline: 'text', text: 'text', news: 'text', home: 'stat',
 };
 
 // One preview ghost for each card that is about to land, shaped like it.

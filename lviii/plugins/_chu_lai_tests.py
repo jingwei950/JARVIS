@@ -321,6 +321,41 @@ def main() -> int:
     r = chu_lai.run(None)
     check("no parameters -> sentence, no raise", isinstance(r, str) and r, r)
 
+    section("HUD widgets")
+    use(f"127.0.0.1:{port}")
+
+    class Player:
+        def __init__(self):
+            self.shown = []
+
+        def write_log(self, text):
+            pass
+
+        def show_home(self, data, **kw):
+            self.shown.append((data, kw))
+
+    pl = Player()
+    chu_lai.run({"action": "read"}, player=pl)
+    check("whole read -> show_home(whole=True)",
+          len(pl.shown) == 1 and pl.shown[0][1]["whole"] and pl.shown[0][0] == DEVICES, pl.shown)
+    pl.shown.clear()
+    chu_lai.run({"action": "read", "room": "Jw's room"}, player=pl)
+    check("room read -> show_home for that room",
+          len(pl.shown) == 1 and pl.shown[0][1]["room"] == "Jw's room" and not pl.shown[0][1]["whole"], pl.shown)
+    pl.shown.clear()
+    NEXT_CHANGE.clear()
+    NEXT_CHANGE.update({"result": "done", "line": "Done."})
+    chu_lai.run({"action": "change", "room": "Jw's room", "kind": "aircon", "target": 23}, player=pl)
+    check("done change -> the device's card refreshes",
+          len(pl.shown) == 1 and pl.shown[0][1]["kind"] == "aircon", pl.shown)
+    pl.shown.clear()
+    NEXT_CHANGE.clear()
+    NEXT_CHANGE.update({"result": "whichRoom", "line": "Which room?"})
+    chu_lai.run({"action": "change", "kind": "aircon", "power": True}, player=pl)
+    check("unfinished change -> no cards", pl.shown == [], pl.shown)
+    r = chu_lai.run({"action": "read"}, player=object())
+    check("a player without show_home still reads", "Aircon in Jw's room" in r, r)
+
     srv.shutdown()
     print(f"\n{_ok} passed, {_fail} failed")
     if _failures:

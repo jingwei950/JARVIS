@@ -9,7 +9,7 @@ export interface CardItem { label: string; value: number }
 export interface ReportCard {
   id?: string;
   slot?: number;
-  kind: 'bars' | 'hbars' | 'stat' | 'headline' | 'line' | 'image' | 'text' | 'news' | 'weather' | 'video';
+  kind: 'bars' | 'hbars' | 'stat' | 'headline' | 'line' | 'image' | 'text' | 'news' | 'weather' | 'video' | 'home';
   label: string;
   title?: string;
   value?: string;
@@ -25,7 +25,24 @@ export interface ReportCard {
   days?: { label: string; lo: number; hi: number; sky?: string }[];
   w?: number;
   h?: number;
+  // home widgets (Chu Lai devices): see components/HomeCard.tsx
+  device?: string;
+  room?: string;
+  name?: string;
+  power?: boolean | null;
+  state?: 'on' | 'off' | 'problem' | 'unknown';
+  big?: string;
+  caption?: string[];
+  rows?: string[][];
+  meter?: HomeMeter;
+  meter2?: HomeMeter;
+  steps?: { options: string[]; value: string };
+  note?: string;
+  tag?: string;
+  target?: number;
 }
+
+export interface HomeMeter { type: 'track' | 'dashes' | 'blocks'; min: number; max: number; value: number; mark?: number | null; ticks?: string[] }
 
 export interface TaskInfo {
   title: string;
@@ -80,6 +97,7 @@ export type Command =
   | { type: 'ptt.down' } | { type: 'ptt.up' }
   | { type: 'camera.toggle' }
   | { type: 'hud.hold' }
+  | { type: 'home.change'; room?: string; kind?: string; device?: string; power?: boolean; target?: number }
   | { type: 'media.state'; seq: number; position: number; duration: number; paused: boolean }
   | { type: 'media.closed' }
   | { type: 'quiz.answer'; given: string } | { type: 'quiz.next' } | { type: 'quiz.close' }
