@@ -124,15 +124,31 @@ class HudUI:
             self.bus.emit("log", {"text": text, "level": "error" if who == "err" else "info"})
         log.info("%s", text)
 
+    # The briefing's widgets close after a minute; other widgets keep the HUD's default (two).
+    BRIEF_CLOSE_MS = 60_000
+    BRIEF_WINDOW_S = 150.0
+
+    def mark_briefing(self) -> None:
+        """The opening briefing has started: its news and weather widgets close sooner."""
+        self._brief_until = time.monotonic() + self.BRIEF_WINDOW_S
+
+    def _briefing(self) -> bool:
+        return time.monotonic() < self.__dict__.get("_brief_until", 0.0)  # __getattr__ answers no-ops
+
+    def _report(self, cards_: list[dict], append: bool, brief: bool = False) -> None:
+        event: dict[str, Any] = {"cards": cards_, "append": append}
+        if brief:
+            event["close_after"] = self.BRIEF_CLOSE_MS
+        self.bus.emit("hud.report", event)
+
     def show_content(self, label: Any, text: Any, *args: Any, **kwargs: Any) -> None:
         label, body = str(label or ""), str(text or "")
         if label.upper().startswith("NEWS"):
             news = cards.news_cards(label, body)
             if news:
-                self.bus.emit("hud.report", {"cards": news, "append": False})
+                self._report(news, False, brief=self._briefing())
                 return
-        self.bus.emit("hud.report", {"cards": [{"kind": "text", "label": label[:48], "body": body[:900]}],
-                                     "append": False})
+        self._report([{"kind": "text", "label": label[:48], "body": body[:900]}], False)
 
     def show_search(self, mode: Any, query: Any, text: Any) -> None:
         """Search results as several widgets: news stories, or a summary with a TikTok, pictures and pages."""
@@ -157,7 +173,7 @@ class HudUI:
         """A weather card beside whatever is showing (the briefing reads news and weather together)."""
         card = cards.weather_card(str(text or ""))
         if card:
-            self.bus.emit("hud.report", {"cards": [card], "append": True})
+            self._report([card], True, brief=self._briefing())
 
     def show_home(self, data: Any, room: str = "", kind: str = "", device: str = "",
                   same: Any = None, whole: bool = False) -> None:

@@ -14,6 +14,7 @@ export interface HudStore {
   task: TaskInfo | null;
   cards: ReportCard[];
   reportSeq: number;       // bumps on every new report so cards re-enter
+  closeAfter: number | null; // this report's own auto-close time (the briefing: one minute)
   closing: boolean;
   camera: { open: boolean; source: string };
   file: { name: string; kind: string; detail: string; hint: string };  // the file or folder JARVIS is working on
@@ -60,6 +61,7 @@ export const useHud = create<HudStore>((set, get) => ({
   task: null,
   cards: [],
   reportSeq: 0,
+  closeAfter: null,
   closing: false,
   camera: { open: false, source: '' },
   player: null,
@@ -134,7 +136,7 @@ export const useHud = create<HudStore>((set, get) => ({
         const fresh = !e.append || !s.cards.length || s.closing;
         const ids = new Set(e.cards.map((c) => c.id).filter(Boolean));
         const cards = fresh ? e.cards : [...s.cards.filter((c) => !c.id || !ids.has(c.id)), ...e.cards];
-        set({ cards, reportSeq: fresh ? s.reportSeq + 1 : s.reportSeq, closing: false });
+        set({ cards, reportSeq: fresh ? s.reportSeq + 1 : s.reportSeq, closing: false, closeAfter: fresh ? e.close_after ?? null : s.closeAfter });
         return;
       }
       case 'hud.clear':

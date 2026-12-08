@@ -62,7 +62,7 @@ export type ServerEvent =
   | { type: 'transcript'; role: 'user' | 'jarvis'; text: string; final: boolean; at: number }
   | { type: 'tool.start'; name: string; args: string }
   | { type: 'tool.end'; name: string; status: string; line: string }
-  | { type: 'hud.report'; cards: ReportCard[]; append: boolean; say?: string | null }
+  | { type: 'hud.report'; cards: ReportCard[]; append: boolean; say?: string | null; close_after?: number }
   | { type: 'hud.task'; title: string; step?: string; progress: number; sources?: number; source?: string; elapsed?: number; done?: boolean }
   | { type: 'hud.media'; kind: string; open?: boolean; source?: string; [k: string]: unknown }
   | { type: 'hud.clear' }

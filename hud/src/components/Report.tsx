@@ -492,13 +492,14 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
 
   useEffect(() => { if (closing) play('clear'); }, [closing]);
 
-  // Close the widgets two minutes after they last changed or were touched.
+  // Close the widgets two minutes (the briefing's: one) after they last changed or were touched.
   const [touched, setTouched] = useState(0);
+  const closeAfter = useHud((s) => s.closeAfter);
   useEffect(() => {
     if (!cards.length) return;
-    const t = window.setTimeout(() => useHud.getState().apply({ type: 'hud.clear' }), AUTO_CLOSE_MS);
+    const t = window.setTimeout(() => useHud.getState().apply({ type: 'hud.clear' }), closeAfter || AUTO_CLOSE_MS);
     return () => clearTimeout(t);
-  }, [cards, touched]);
+  }, [cards, touched, closeAfter]);
 
   useImperativeHandle(ref, () => ({
     tidy: () => {

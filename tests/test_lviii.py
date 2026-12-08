@@ -107,6 +107,12 @@ def test_news_weather_and_search_widgets(a: Assistant, monkeypatch: pytest.Monke
     reports = [e for e in ev if e["type"] == "hud.report"]
     assert [c["kind"] for c in reports[0]["cards"]] == ["news", "news"] and reports[0]["append"] is False
     assert reports[1]["cards"][0]["kind"] == "weather" and reports[1]["append"] is True
+    assert "close_after" not in reports[0] and "close_after" not in reports[1]
+    # During the opening briefing the same widgets close after a minute.
+    ui.mark_briefing()
+    ui.show_content("NEWS — top world news today", NEWS)
+    ui.show_weather(WEATHER)
+    assert [e.get("close_after") for e in ev if e["type"] == "hud.report"][-2:] == [60_000, 60_000]
 
     import jarvis.engine.web_media as wm
     monkeypatch.setattr(wm, "gather", lambda q: ([{"title": "VR guide", "url": "https://x.com/a"}], [],

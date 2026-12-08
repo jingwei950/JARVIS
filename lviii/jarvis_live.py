@@ -2271,6 +2271,8 @@ class JarvisLive:
         """
         memory   = load_memory()
         identity = memory.get("identity", {})
+        # The HUD closes the briefing's widgets (news, weather) sooner than other widgets.
+        self.ui.mark_briefing()
 
         def _val(k: str) -> str:
             e = identity.get(k, {})
