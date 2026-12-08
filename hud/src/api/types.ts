@@ -55,6 +55,7 @@ export type ServerEvent =
   | { type: 'phone'; ready: boolean; url?: string; key?: string; qr?: string; expires?: number; note?: string }
   | { type: 'phone.connected' }
   | { type: 'engine' } & EngineInfo
+  | { type: 'clipboard'; preview: string; chars: number }
   | { type: 'window'; native: boolean; maximised: boolean }
   | { type: 'memory'; items: MemoryItem[]; shared: string; note: string }
   | { type: 'tasks'; ready: boolean; items: TaskItem[]; open: string }
@@ -95,6 +96,7 @@ export type Command =
   | { type: 'engine.refresh' } | { type: 'engine.install'; sid: string }
   | { type: 'engine.test'; sid: string; values: Record<string, string>; what?: 'probe' | 'list' }
   | { type: 'engine.save'; mode: string; gemini_key?: string; pipeline: Record<string, string>; sidecar: string; sidecar_first: boolean; coding: string; creds: Record<string, Record<string, string>> }
+  | { type: 'clipboard.action'; action: string }
   | { type: 'phone.pair' } | { type: 'window.maximise' }
   | { type: 'prefs.refresh' } | { type: 'pref.set'; key: string; value: boolean }
   | { type: 'memory.refresh' } | { type: 'memory.forget'; category: string; key: string }
