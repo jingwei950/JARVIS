@@ -446,6 +446,21 @@ TOOL_DECLARATIONS = [
         },
     },
     {
+        "name": "go_to_sleep",
+        "description": (
+            "Puts the assistant to sleep: it stops listening until the wake word "
+            "('Hey Jarvis') or the HUD's wake button, and the HUD shows SLEEPING. Use "
+            "when the user says they are done and asks it to sleep: 'go to sleep', "
+            "'sleep mode', 'goodnight Jarvis', 'you can rest now', in any language. "
+            "Say one short goodnight line; the sleep starts once it has been heard. "
+            "NOT for quitting the program (that is shutdown_jarvis)."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {},
+        }
+    },
+    {
         "name": "shutdown_jarvis",
         "description": (
             "Shuts the assistant's program down completely - it closes at once. "
@@ -803,6 +818,10 @@ class JarvisLive:
             return
         self._awake = True
         self._last_user_speech = time.monotonic()   # start the auto-sleep clock now
+        if getattr(self, "_wake_session_only", False):
+            # The wake word was on only for a "go to sleep": back to the user's setting.
+            self._wake_session_only = False
+            self._wake_enabled = get_wake_word_enabled()
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
         self.ui.write_log(f"SYS: Awake — {reason}.")
@@ -817,6 +836,32 @@ class JarvisLive:
         self.set_speaking(False)
         self.ui.set_state("SLEEPING")
         self.ui.write_log(f"SYS: Sleeping — {reason}. Say 'Hey Jarvis' to wake me.")
+
+    async def _sleep_after_reply(self) -> None:
+        """'Go to sleep': let the goodnight line be heard, then sleep until the wake word.
+
+        With the wake word switched off, sleeping turns it on for this sleep only (the setting
+        is left as it is): it is what gates the microphone, and what wakes JARVIS again."""
+        try:
+            if self._turn_done_event:
+                await asyncio.wait_for(self._turn_done_event.wait(), timeout=10.0)
+        except Exception:
+            pass
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            with self._speaking_lock:
+                if not self._is_speaking:
+                    break
+            await asyncio.sleep(0.2)
+        await asyncio.sleep(0.4)
+        if not self._wake_enabled:
+            self._wake_enabled = True
+            self._wake_session_only = True
+            if not (wake_is_ready() and self._ensure_wake_detector()):
+                self.ui.write_log("SYS: The wake word model isn't installed - tap WAKE (or turn the "
+                                  "wake word on in SETUP) to wake me.")
+        self._awake = True          # sleep() only acts on an awake assistant
+        self.sleep(reason="you asked me to")
 
     async def _run_sleep_watch(self) -> None:
         """Auto-sleep after the configured silence window (wake-word mode only)."""
@@ -1695,6 +1740,14 @@ class JarvisLive:
                     result = ("Monitoring: " + ", ".join(topics)) if topics else "No topics are being monitored."
                 else:
                     result = "Specify action (add/remove/list) and a topic."
+
+            elif name == "go_to_sleep":
+                self.ui.write_log("SYS: Sleep requested.")
+                if self._turn_done_event:
+                    self._turn_done_event.clear()   # wait for THIS reply (the goodnight) to finish
+                self._keep_task(asyncio.create_task(self._sleep_after_reply()))
+                result = ("Going to sleep once this reply has been spoken. Say one short goodnight line "
+                          "and mention they can say 'Hey Jarvis' to wake you. Ask nothing.")
 
             elif name == "shutdown_jarvis":
                 self.ui.write_log("SYS: Shutdown requested.")
