@@ -29,6 +29,12 @@ def activate() -> bool:
         sys.path.insert(0, path)
     # The old code was written for google-genai 2.x, whose default API was v1beta.
     os.environ.setdefault("GOOGLE_GENAI_API_VERSION", "beta")
+    # The old code reports with print(); flush each line so a log file shows it live.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(line_buffering=True)  # type: ignore[union-attr]
+        except (AttributeError, ValueError):
+            pass
     return True
 
 
