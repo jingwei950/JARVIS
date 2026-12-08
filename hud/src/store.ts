@@ -126,9 +126,14 @@ export const useHud = create<HudStore>((set, get) => ({
       case 'tool.start':
         set({ lastTool: e.name });
         return;
-      case 'hud.task':
+      case 'hud.task': {
+        // A new piece of work (a web search, …) clears the widgets still showing, so the progress
+        // card is the only thing on screen until its results land.
+        const starting = !e.done && !get().task;
         set({ task: e.done ? null : { ...e } });
+        if (starting && get().cards.length) get().apply({ type: 'hud.clear' });
         return;
+      }
       case 'hud.report': {
         const s = get();
         // An append to an empty HUD is a new report, so it gets its entrance; an appended card with
