@@ -894,6 +894,12 @@ class HudUI:
     def stop_camera_stream(self, *args: Any, **kwargs: Any) -> None:
         self.camera_open = False
         self.bus.emit("hud.media", {"kind": "camera", "open": False})
+        try:  # let the camera go now, even if the HUD's stream of it is still connected
+            from core import camera_feed
+
+            camera_feed.close()
+        except ImportError:
+            pass
 
     def notify_phone_connected(self) -> None:
         self.bus.emit("phone.connected", {})

@@ -417,8 +417,9 @@ TOOL_DECLARATIONS = [
         "name": "close_camera",
         "description": (
             "Closes the live camera view shown on screen. "
-            "Call when the user says (in ANY language): close camera, stop camera, "
-            "turn off camera, that's creepy, etc."
+            "Call ONLY when the user asks for it (in ANY language): close camera, stop camera, "
+            "turn off camera, that's creepy, etc. Never close it on your own, e.g. after answering "
+            "a question about what the camera shows: it stays on until the user turns it off."
         ),
         "parameters": {"type": "OBJECT", "properties": {}, "required": []}
     },
