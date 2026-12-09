@@ -176,18 +176,22 @@ def _capture_camera() -> tuple[bytes, str]:
     from core import camera_access
     camera_access.ensure()   # macOS: ask once and wait, or say which switch is off
 
-    index   = _get_camera_index()
-    backend = _cv2_backend()
-    cap     = cv2.VideoCapture(index, backend)
+    from core import camera_feed
+    frame = camera_feed.latest()   # the HUD's live view has the camera: use its picture
+    ret = frame is not None
+    if not ret:
+        index   = _get_camera_index()
+        backend = _cv2_backend()
+        cap     = cv2.VideoCapture(index, backend)
 
-    if not cap.isOpened():
-        raise RuntimeError(f"Camera index {index} could not be opened.")
+        if not cap.isOpened():
+            raise RuntimeError(f"Camera index {index} could not be opened.")
 
-    for _ in range(10):
-        cap.read()
+        for _ in range(10):
+            cap.read()
 
-    ret, frame = cap.read()
-    cap.release()
+        ret, frame = cap.read()
+        cap.release()
 
     if not ret or frame is None:
         raise RuntimeError("Camera returned no frame.")

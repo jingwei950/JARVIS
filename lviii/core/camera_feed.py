@@ -1,0 +1,115 @@
+"""
+core/camera_feed.py — the live camera picture for the HUD's camera card.
+
+    acquire() / release()   a viewer starts / stops watching (the card's stream)
+    frame()                 (jpeg bytes, stamp) of the newest picture, or (None, 0)
+    latest(max_age)         the newest raw frame (BGR) if it is that fresh, else None
+    error()                 why there is no picture ("" when there is)
+
+One thread holds the camera while anyone watches, and lets it go (the
+camera light goes off) a moment after the last viewer leaves. A "look at
+me" while the card is open takes its picture from here, so the camera is
+never opened twice.
+"""
+from __future__ import annotations
+
+import threading
+import time
+
+_LINGER = 2.0      # seconds the camera stays open after the last viewer leaves
+_WIDTH = 960       # the card is 624 px wide; a little more for sharp edges
+_QUALITY = 75
+
+_lock = threading.Lock()
+_viewers = 0
+_thread: threading.Thread | None = None
+_jpeg: bytes | None = None
+_raw = None
+_stamp = 0.0
+_error = ""
+
+
+def acquire() -> None:
+    global _viewers, _thread, _error
+    with _lock:
+        _viewers += 1
+        if _thread is None or not _thread.is_alive():
+            _error = ""
+            _thread = threading.Thread(target=_run, name="camera-feed", daemon=True)
+            _thread.start()
+
+
+def release() -> None:
+    global _viewers
+    with _lock:
+        _viewers = max(0, _viewers - 1)
+
+
+def frame() -> tuple[bytes | None, float]:
+    with _lock:
+        return _jpeg, _stamp
+
+
+def latest(max_age: float = 1.0):
+    with _lock:
+        if _raw is not None and time.monotonic() - _stamp <= max_age:
+            return _raw.copy()
+    return None
+
+
+def error() -> str:
+    return _error
+
+
+def _set(**kw) -> None:
+    global _jpeg, _raw, _stamp, _error
+    with _lock:
+        if "jpeg" in kw:
+            _jpeg, _raw, _stamp = kw["jpeg"], kw["raw"], time.monotonic()
+        if "error" in kw:
+            _error = kw["error"]
+
+
+def _run() -> None:
+    global _jpeg, _raw
+    import cv2
+    from actions.screen_processor import _cv2_backend, _get_camera_index
+
+    from core import camera_access
+
+    cap = None
+    try:
+        camera_access.ensure()
+        index = _get_camera_index()
+        cap = cv2.VideoCapture(index, _cv2_backend())
+        if not cap.isOpened():
+            raise RuntimeError(f"Camera {index} could not be opened.")
+        _set(error="")
+        idle_since = None
+        while True:
+            with _lock:
+                watched = _viewers > 0
+            if watched:
+                idle_since = None
+            else:
+                idle_since = idle_since or time.monotonic()
+                if time.monotonic() - idle_since > _LINGER:
+                    break
+            ok, img = cap.read()
+            if not ok or img is None:
+                time.sleep(0.05)
+                continue
+            h, w = img.shape[:2]
+            if w > _WIDTH:
+                img = cv2.resize(img, (_WIDTH, int(h * _WIDTH / w)), interpolation=cv2.INTER_AREA)
+            ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, _QUALITY])
+            if ok:
+                _set(jpeg=buf.tobytes(), raw=img)
+    except Exception as e:
+        print(f"[Camera] Live view stopped: {e}")
+        _set(error=str(e))
+    finally:
+        if cap is not None:
+            cap.release()
+        with _lock:
+            _jpeg, _raw = None, None

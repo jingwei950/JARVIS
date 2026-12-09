@@ -112,16 +112,32 @@ export function ConfirmBanner() {
 
 export function CameraCard() {
   const camera = useHud((s) => s.camera);
+  const [opened, setOpened] = useState(0);
+  const [problem, setProblem] = useState('');
+  useEffect(() => {
+    if (camera.open) { setOpened(Date.now()); setProblem(''); }
+  }, [camera.open]);
   if (!camera.open) return null;
+  const failed = () => {
+    fetch('/api/camera/status').then((r) => r.json())
+      .then((j) => setProblem(String(j.error || 'The camera stopped.')))
+      .catch(() => setProblem('The camera stopped.'));
+  };
   return (
     <div className="card" style={{ position: 'absolute', left: 408, top: 230, zIndex: 4, width: 624, height: 400, boxSizing: 'border-box', border: '1px solid rgba(143,208,255,0.75)', background: 'rgba(5,9,15,0.9)', boxShadow: '0 0 14px rgba(110,180,255,0.25)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       <div style={head}>
         <span>CAMERA // {camera.source || 'DESK'}</span>
         <button type="button" onClick={() => send({ type: 'camera.toggle' })} aria-label="Close the camera" style={iconBtn}><CloseIcon /></button>
       </div>
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, background: 'repeating-linear-gradient(135deg, rgba(143,208,255,0.06) 0px, rgba(143,208,255,0.06) 12px, transparent 12px, transparent 24px)' }}>
-        <span style={{ fontSize: 13, lineHeight: '20px' }}>Camera feed</span>
-        <span style={{ fontSize: 12, lineHeight: '18px', color: 'var(--ink-label)' }}>The live picture arrives with the camera tools</span>
+      <div style={{ flex: 1, position: 'relative', minHeight: 0, background: 'repeating-linear-gradient(135deg, rgba(143,208,255,0.06) 0px, rgba(143,208,255,0.06) 12px, transparent 12px, transparent 24px)' }}>
+        <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '0 32px', textAlign: 'center' }}>
+          <span style={{ fontSize: 13, lineHeight: '20px' }}>{problem ? 'No camera picture' : 'Starting the camera'}</span>
+          {problem && <span style={{ fontSize: 12, lineHeight: '18px', color: 'var(--ink-label)' }}>{problem}</span>}
+        </div>
+        {!problem && (
+          <img src={`/api/camera.mjpg?t=${opened}`} alt="" onError={failed}
+            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)' }} />
+        )}
       </div>
     </div>
   );

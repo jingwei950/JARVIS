@@ -54,6 +54,7 @@ class HudUI:
         self._media: dict[str, Any] = {}
         self._quiz: dict[str, Any] = {}
         self._media_seq = 0
+        self.camera_open = False
         self._state = "LISTENING"
         self._floor = 0.05
         self._last_voice = 0.0
@@ -836,9 +837,11 @@ class HudUI:
         self.bus.emit("confirm.closed", {"id": "lviii"})
 
     def start_camera_stream(self, *args: Any, **kwargs: Any) -> None:
+        self.camera_open = True
         self.bus.emit("hud.media", {"kind": "camera", "open": True})
 
     def stop_camera_stream(self, *args: Any, **kwargs: Any) -> None:
+        self.camera_open = False
         self.bus.emit("hud.media", {"kind": "camera", "open": False})
 
     def notify_phone_connected(self) -> None:
@@ -1583,6 +1586,12 @@ class LegacyEngine(Engine):
             return
         if kind in ("media.state", "media.closed"):
             ui.media_report(m)
+            return
+        if kind == "camera.toggle":  # the camera card's close button
+            if getattr(ui, "camera_open", False):
+                ui.stop_camera_stream()
+            else:
+                ui.start_camera_stream()
             return
         if kind == "home.change":
             await asyncio.to_thread(self._home_change, m)

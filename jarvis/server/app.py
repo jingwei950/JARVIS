@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from jarvis.core.assistant import Assistant
@@ -105,6 +105,41 @@ def create_app(assistant: Assistant, hud_dist: Path = HUD_DIST, start: bool = Tr
         finally:
             unsubscribe()
             send_task.cancel()
+
+    @app.get("/api/camera.mjpg", include_in_schema=False)
+    async def camera_stream() -> Any:
+        """The camera card's live picture (MJPEG), while the card shows it."""
+        try:
+            from core import camera_feed  # the LVIII engine's (lviii/ is on sys.path)
+        except ImportError:
+            return JSONResponse({"detail": "No camera here"}, status_code=404)
+
+        async def frames() -> AsyncIterator[bytes]:
+            camera_feed.acquire()
+            try:
+                last = 0.0
+                while True:
+                    jpeg, stamp = camera_feed.frame()
+                    if jpeg is None and camera_feed.error():
+                        break  # blocked or gone: the card says so
+                    if jpeg and stamp != last:
+                        last = stamp
+                        yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                               + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
+                    await asyncio.sleep(1 / 30)
+            finally:
+                camera_feed.release()
+
+        return StreamingResponse(frames(), media_type="multipart/x-mixed-replace; boundary=frame",
+                                 headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/camera/status", include_in_schema=False)
+    async def camera_status() -> dict[str, Any]:
+        try:
+            from core import camera_feed
+        except ImportError:
+            return {"error": "There is no camera here."}
+        return {"error": camera_feed.error()}
 
     @app.get("/media/{token}/{name}", include_in_schema=False)
     async def media_file(token: str, name: str) -> Any:
