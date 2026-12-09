@@ -400,7 +400,8 @@ TOOL_DECLARATIONS = [
             "look at camera, analyze my screen, etc. "
             "You have NO visual ability without this tool. "
             "After the image is captured it is sent directly to you — describe what you see and answer the user's question. "
-            "When using camera: the live view stays open until user says close it or calls close_camera."
+            "When using camera: the live view stays open until user says close it or calls close_camera. "
+            "To highlight, box, focus on, zoom into or read small text on objects in the camera view, use camera_focus instead."
         ),
         "parameters": {
             "type": "OBJECT",
