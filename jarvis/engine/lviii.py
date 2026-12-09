@@ -470,6 +470,14 @@ class HudUI:
                 self._last, self._last_at = self._shown, time.monotonic()
             self._shown, self._expanded, self._plain = [], "", {}
 
+    def clear_cards(self) -> int:
+        """Take every widget off the HUD now ("dismiss the widgets"), the same way going to sleep
+        does. Returns how many were up."""
+        with self._wlock:
+            n = len(self._shown)
+        self.bus.emit("hud.clear", {})
+        return n
+
     def hud_shown(self, m: dict[str, Any]) -> None:
         """The HUD's own list of the widgets still up (it closes them itself after two minutes)."""
         if time.monotonic() - self._report_at < 1.5:
