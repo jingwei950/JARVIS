@@ -565,7 +565,8 @@ class HudUI:
         with self._wlock:
             self._plain[cid] = plain
             self._expanded = self._focus = cid
-        art = articles.read(str(plain.get("url") or ""))
+        art = articles.read_story(str(plain.get("url") or ""), str(plain.get("title") or ""),
+                                  str(plain.get("source") or ""))
         art["source"] = art.get("source") or plain.get("source") or ""
         with self._wlock:
             still = self._expanded == cid

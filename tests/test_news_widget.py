@@ -86,7 +86,7 @@ def test_find_card_vague_and_out_of_range(ui: L.HudUI) -> None:
 
 def test_expand_then_open_then_close(ui: L.HudUI, a: Assistant, monkeypatch) -> None:
     ev = reports(a)
-    monkeypatch.setattr(articles, "read", lambda url: dict(ARTICLE, url="https://www.bbc.com/real"))
+    monkeypatch.setattr(articles, "read_story", lambda url, *a: dict(ARTICLE, url="https://www.bbc.com/real"))
     opened: list[str] = []
     monkeypatch.setattr(L, "open_in_browser", opened.append)
     card, _ = ui.find_card("second")
@@ -106,7 +106,7 @@ def test_expand_then_open_then_close(ui: L.HudUI, a: Assistant, monkeypatch) -> 
 
 
 def test_expanding_another_shrinks_the_first(ui: L.HudUI, a: Assistant, monkeypatch) -> None:
-    monkeypatch.setattr(articles, "read", lambda url: dict(ARTICLE))
+    monkeypatch.setattr(articles, "read_story", lambda url, *a: dict(ARTICLE))
     ui.expand_card(ui.find_card("1")[0])
     ev = reports(a)
     ui.expand_card(ui.find_card("3")[0])
@@ -118,7 +118,7 @@ def test_closed_widgets_can_still_be_named(ui: L.HudUI, a: Assistant, monkeypatc
     a.bus.emit("hud.clear", {})
     assert [c["id"] for c in ui.screen_cards()] == ["news-1", "news-2", "news-3"]
     ev = reports(a)
-    monkeypatch.setattr(articles, "read", lambda url: dict(ARTICLE))
+    monkeypatch.setattr(articles, "read_story", lambda url, *a: dict(ARTICLE))
     ui.expand_card(ui.find_card("2")[0])
     assert len(ev) == 2 and ev[1]["cards"][0].get("article")  # comes back on its own, opened up
 
@@ -134,7 +134,7 @@ def test_hud_says_what_is_still_up(ui: L.HudUI) -> None:
 def test_tool(ui: L.HudUI, monkeypatch) -> None:
     compat.activate()
     tool = importlib.import_module("actions.news_widget")
-    monkeypatch.setattr(articles, "read", lambda url: dict(ARTICLE))
+    monkeypatch.setattr(articles, "read_story", lambda url, *a: dict(ARTICLE))
     opened: list[str] = []
     monkeypatch.setattr(L, "open_in_browser", opened.append)
     out = tool.news_widget({"action": "expand", "which": "second"}, player=ui)
@@ -226,3 +226,37 @@ def test_tiktok_and_pictures_are_not_stories(a: Assistant) -> None:
     assert [c["id"] for c in ui.screen_cards()] == ["web-1", "web-2"]
     assert ui.find_card("first")[0]["id"] == "web-1"
     assert ui.find_card("2")[0]["id"] == "web-2"
+
+
+def _art(url: str, chars: int, **k: Any) -> dict[str, Any]:
+    return {"url": url, "title": "", "source": "", "published": "", "image": "", "error": "",
+            "paragraphs": ["x" * chars] if chars else [], **k}
+
+
+def test_unreadable_page_uses_another_outlet(monkeypatch) -> None:
+    pages = {"https://paywall.com/a": _art("https://paywall.com/a", 120, error=""),
+             "https://other.com/b": _art("https://other.com/b", 300),
+             "https://good.com/c": _art("https://good.com/c", 2000, source="Good News")}
+    monkeypatch.setattr(articles, "read", lambda url, timeout=8.0: dict(pages[url]))
+    monkeypatch.setattr(articles, "_search", lambda title: [
+        {"title": "Cricket scores today", "url": "https://bad.com/x"},
+        {"title": "Nvidia shares climb on new chip", "url": "https://paywall.com/a2"},   # same outlet: skipped
+        {"title": "Nvidia shares climb after new chip", "url": "https://other.com/b"},
+        {"title": "Nvidia shares climb on new AI chip", "url": "https://good.com/c"}])
+    art = articles.read_story("https://paywall.com/a", "Nvidia shares climb on new chip", "BBC")
+    assert art["url"] == "https://good.com/c" and art["via"] == "Good News"
+    assert art["original_url"] == "https://paywall.com/a" and art["title"] == "Nvidia shares climb on new chip"
+
+
+def test_nothing_readable_falls_back_to_a_summary(monkeypatch) -> None:
+    monkeypatch.setattr(articles, "read", lambda url, timeout=8.0: _art(url, 0, error="couldn't load the page"))
+    monkeypatch.setattr(articles, "_search", lambda title: [])
+    monkeypatch.setattr(articles, "_summary", lambda title, source: ["Nvidia showed a new chip on Monday. " * 4] * 4)
+    art = articles.read_story("https://paywall.com/a", "Nvidia shares climb", "BBC")
+    assert art["via"] == "Google Search summary" and len(art["paragraphs"]) == 4 and not art["error"]
+
+
+def test_readable_page_is_kept(monkeypatch) -> None:
+    monkeypatch.setattr(articles, "read", lambda url, timeout=8.0: _art(url, 1500))
+    monkeypatch.setattr(articles, "_search", lambda title: (_ for _ in ()).throw(AssertionError("searched")))
+    assert "via" not in articles.read_story("https://ok.com/a", "Title")
