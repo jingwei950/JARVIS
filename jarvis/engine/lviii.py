@@ -838,7 +838,29 @@ class HudUI:
 
     def start_camera_stream(self, *args: Any, **kwargs: Any) -> None:
         self.camera_open = True
-        self.bus.emit("hud.media", {"kind": "camera", "open": True})
+        self.bus.emit("hud.media", {"kind": "camera", "open": True, "source": self._camera_label()})
+
+    @staticmethod
+    def _camera_label() -> str:
+        try:
+            from core import cameras
+
+            return cameras.label(cameras.current())
+        except Exception:
+            return ""
+
+    def select_camera(self, said: str) -> dict[str, Any] | None:
+        """Switch to the camera the words name ("iphone", "macbook", a device's name);
+        the live view moves to it if it is open. None: no camera of that name."""
+        from core import cameras
+
+        cam = cameras.find(said)
+        if cam is None:
+            return None
+        cameras.use(cam)
+        if self.camera_open:
+            self.bus.emit("hud.media", {"kind": "camera", "open": True, "source": cameras.label(cam)})
+        return cam
 
     def stop_camera_stream(self, *args: Any, **kwargs: Any) -> None:
         self.camera_open = False
@@ -1586,6 +1608,11 @@ class LegacyEngine(Engine):
             return
         if kind in ("media.state", "media.closed"):
             ui.media_report(m)
+            return
+        if kind == "camera.select":  # the camera card's camera list
+            cam = await asyncio.to_thread(ui.select_camera, str(m.get("name", "")))
+            if cam is None:
+                ui.bus.emit("log", {"text": f"No camera called {m.get('name', '')!r} is connected."})
             return
         if kind == "camera.toggle":  # the camera card's close button
             if getattr(ui, "camera_open", False):

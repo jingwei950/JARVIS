@@ -122,7 +122,7 @@ export type Command =
   | { type: 'mic.mute' } | { type: 'mic.unmute' } | { type: 'mic.toggle' }
   | { type: 'interrupt' } | { type: 'wake' } | { type: 'sleep' }
   | { type: 'ptt.down' } | { type: 'ptt.up' }
-  | { type: 'camera.toggle' }
+  | { type: 'camera.toggle' } | { type: 'camera.select'; name: string }
   | { type: 'hud.hold' }
   | { type: 'hud.shown'; ids: string[] }
   | { type: 'hud.open'; id: string }

@@ -119,6 +119,7 @@ class Assistant:
         on("ptt.down", self._to_engine)
         on("ptt.up", self._to_engine)
         on("camera.toggle", self._to_engine)
+        on("camera.select", self._to_engine)
         on("hud.hold", self._to_engine)
         on("media.state", self._to_engine)
         on("media.closed", self._to_engine)
