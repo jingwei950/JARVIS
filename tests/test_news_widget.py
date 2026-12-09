@@ -146,6 +146,19 @@ def test_tool(ui: L.HudUI, monkeypatch) -> None:
     assert "status=fail" in tool.news_widget({"action": "open"}, player=None)
 
 
+
+def test_dismiss_clears_every_widget(a: Assistant, ui: L.HudUI) -> None:
+    compat.activate()
+    tool = importlib.import_module("actions.news_widget")
+    sent: list[str] = []
+    a.bus.subscribe(lambda e: sent.append(e["type"]))
+    out = tool.news_widget({"action": "dismiss"}, player=ui)
+    assert "status=done" in out and "dismissed=" in out and "hud.clear" in sent
+    with ui._wlock:
+        assert ui._shown == []
+    assert "nothing was on screen" in tool.news_widget({"action": "dismiss"}, player=ui)
+
+
 # --- the article reader ----------------------------------------------------------------------
 
 PAGE = """<html><head><title>Ignored</title>
