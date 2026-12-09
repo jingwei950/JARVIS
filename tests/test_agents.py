@@ -115,8 +115,8 @@ def test_whole_run_with_a_fake_claude(repo: Path, tmp_path: Path, monkeypatch: p
     assert not list((tmp_path).glob("wt/*/*"))       # nothing runs before the OK
 
     assert m.approve("A-01") == [a]
-    for _ in range(100):
-        if a.status in ("done", "failed"):
+    for _ in range(200):      # wait for the run to wind up, not just for the result line
+        if a.status in ("done", "failed") and said:
             break
         time.sleep(0.05)
     assert a.status == "done", a.result
