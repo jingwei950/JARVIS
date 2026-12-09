@@ -996,6 +996,8 @@ class Panels:
         self.bus.emit("voice", {
             "assistant_name": cm.get_assistant_name(), "user_name": cm.get_user_name(),
             "voice": cm.get_voice(), "voices": list(cm.AVAILABLE_VOICES),
+            "language": cm.get_language(),
+            "languages": [{"id": k, "label": v} for k, v in cm.LANGUAGES.items()],
             "input": cm.get_input_device(), "output": cm.get_output_device(),
             "inputs": [str(d) for d in inputs], "outputs": [str(d) for d in outputs],
             "note": note, "test": test or None})
@@ -1014,6 +1016,9 @@ class Panels:
             if m.get("voice") and m["voice"] != cm.get_voice():
                 cm.save_voice(str(m["voice"]))
                 changed_voice = True
+            if m.get("language") and m["language"] != cm.get_language():
+                cm.save_language(str(m["language"]))
+                changed_voice = True  # the language rule is baked into the session too
             if "input" in m and str(m["input"]) != cm.get_input_device():
                 cm.save_input_device(str(m["input"]))
                 changed_dev = True
@@ -1022,7 +1027,7 @@ class Panels:
                 changed_dev = True
             if ui is not None and changed_voice:
                 ui.on_voice_change()
-                note = "Saved. Reconnecting with the new voice…"
+                note = "Saved. Reconnecting with the new voice and language…"
             elif ui is not None and changed_dev:
                 ui.on_audio_device_change()
                 note = "Saved. Reopening the microphone and speaker…"
@@ -1621,7 +1626,7 @@ class LegacyEngine(Engine):
                 ui.on_wake_manual()
         elif kind == "settings.changed":
             keys = set(m.get("keys", []))
-            if "voice_name" in keys:
+            if keys & {"voice_name", "language"}:
                 ui.on_voice_change()
             if keys & {"input_device", "output_device"}:
                 ui.on_audio_device_change()

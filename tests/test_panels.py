@@ -79,3 +79,19 @@ def test_enable_switch_is_saved(setup) -> None:
     panels, seen, tmp, _ = setup
     panels.plugin({"type": "plugin.enable", "id": "stock_quote", "enabled": False})
     assert {p["id"]: p["enabled"] for p in seen[-1]["plugins"]}["stock_quote"] is False
+
+
+def test_language_setting_is_saved_and_becomes_a_prompt_rule(setup) -> None:
+    import memory.config_manager as cm
+
+    panels, seen, tmp, _ = setup
+    panels.voice({"type": "voice.refresh"})
+    assert seen[-1]["language"] == "en_zh"
+    assert [x["id"] for x in seen[-1]["languages"]] == ["en_zh", "en", "zh"]
+    panels.voice({"type": "voice.set", "language": "zh"})
+    assert json.loads((tmp / "api_keys.json").read_text())["language"] == "zh"
+    assert seen[-1]["language"] == "zh"
+    assert "ONLY Mandarin Chinese" in cm.language_rule()
+    assert "ONLY English or Mandarin" in cm.language_rule("en_zh")
+    cm.save_language("fr")  # not offered: falls back to the default
+    assert cm.get_language() == "en_zh"

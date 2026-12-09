@@ -99,9 +99,9 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 
 function VoiceTab() {
   const v = useHud((s) => s.voice);
-  const [form, setForm] = useState({ assistant_name: '', user_name: '', voice: '', input: '', output: '' });
+  const [form, setForm] = useState({ assistant_name: '', user_name: '', voice: '', language: '', input: '', output: '' });
   useEffect(() => { send({ type: 'voice.refresh', refresh: true }); }, []);
-  useEffect(() => { if (v) setForm({ assistant_name: v.assistant_name, user_name: v.user_name, voice: v.voice, input: v.input, output: v.output }); }, [v?.assistant_name, v?.user_name, v?.voice, v?.input, v?.output]);
+  useEffect(() => { if (v) setForm({ assistant_name: v.assistant_name, user_name: v.user_name, voice: v.voice, language: v.language ?? '', input: v.input, output: v.output }); }, [v?.assistant_name, v?.user_name, v?.voice, v?.language, v?.input, v?.output]);
   if (!v) return <div style={rowBox}><span style={small}>Loading…</span></div>;
   const set = (k: keyof typeof form, val: string) => setForm((f) => ({ ...f, [k]: val }));
   const select = (k: 'input' | 'output', list: string[]) => (
@@ -125,6 +125,18 @@ function VoiceTab() {
           ))}
         </div>
       </div>
+      {v.languages && v.languages.length > 0 && (
+        <div style={{ ...rowBox, gap: 8 }}>
+          <span style={small}>LANGUAGE</span>
+          <div role="radiogroup" aria-label="Language" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            {v.languages.map((l) => (
+              <button key={l.id} type="button" role="radio" aria-checked={form.language === l.id} className="jv-chip" onClick={() => set('language', l.id)}
+                style={{ ...mini, borderColor: form.language === l.id ? 'var(--accent)' : undefined }}>{l.label.toUpperCase()}</button>
+            ))}
+          </div>
+          <span style={small}>JARVIS only ever replies in these. Saving reconnects the voice.</span>
+        </div>
+      )}
       <div style={{ ...rowBox, gap: 10 }}>
         <Field label="MICROPHONE">{select('input', v.inputs)}</Field>
         <div><button type="button" className="jv-chip" style={mini} onClick={() => send({ type: 'voice.test', what: 'input', device: form.input })}>TEST MICROPHONE</button></div>
