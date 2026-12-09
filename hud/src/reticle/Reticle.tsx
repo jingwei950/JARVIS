@@ -29,6 +29,7 @@ export function Reticle({ scale }: { scale: number }) {
   const camera = useHud((s) => s.camera.open || !!s.player);
   const cameraLive = useHud((s) => s.camera.open);
   const settings = useHud((s) => s.settings);
+  const agentsDock = useHud((s) => s.agents.open && (s.agentsLayout || s.settings.hud?.agents_layout) === 'lanes');
 
   useEffect(() => {
     if (!canvas.current) return;
@@ -53,13 +54,13 @@ export function Reticle({ scale }: { scale: number }) {
     const look = (LOOKS as string[]).includes(hud.look || '') ? (hud.look as Look) : 'reticle';
     engine.current?.set({
       vis: visFor(state, state === 'speaking'),
-      dock: hasCards || !!task || camera || state === 'working' || state === 'report' || state === 'camera',
+      dock: agentsDock || hasCards || !!task || camera || state === 'working' || state === 'report' || state === 'camera',
       accent: hud.accent || '#FF3D6E',
       word: (settings.assistant_name || 'JARVIS').toUpperCase(),
       look,
       plain: cameraLive,
     });
-  }, [state, hasCards, task, camera, cameraLive, settings]);
+  }, [state, hasCards, task, camera, cameraLive, settings, agentsDock]);
 
   return (
     <>

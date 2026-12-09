@@ -59,7 +59,7 @@ def test_plugins_never_send_secrets(setup) -> None:
     panels, seen, _, _ = setup
     panels.publish_plugins()
     plugins = {p["id"]: p for p in seen[-1]["plugins"]}
-    assert set(plugins) == {"chu_lai", "obsidian_vault", "stock_quote", "telegram_account"}
+    assert set(plugins) == {"chu_lai", "claude_code", "obsidian_vault", "stock_quote", "telegram_account"}
     fields = {f["key"]: f for f in plugins["chu_lai"]["settings"]["fields"]}
     assert fields["address"]["value"] == "100.1.2.3"
     assert fields["home_key"] == {**fields["home_key"], "set": True} and "value" not in fields["home_key"]

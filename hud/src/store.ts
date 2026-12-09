@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Board, EngineInfo, MemoryItem, Prefs, VoiceInfo, TaskItem, JarvisState, PlayerCmd, PlayerInfo, PluginInfo, ReportCard, RoutineInfo, ServerEvent, Settings, TaskInfo } from './api/types';
+import type { AgentInfo, AgentsLayout, Board, EngineInfo, MemoryItem, Prefs, VoiceInfo, TaskItem, JarvisState, PlayerCmd, PlayerInfo, PluginInfo, ReportCard, RoutineInfo, ServerEvent, Settings, TaskInfo } from './api/types';
 
 export interface Message { who: 'You' | 'JARVIS'; text: string; at: string }
 
@@ -35,6 +35,8 @@ export interface HudStore {
   lastTool: string;
   routines: { ready: boolean; items: RoutineInfo[]; quiet: string; note: string };
   plugins: { ready: boolean; items: PluginInfo[] };
+  agents: { open: boolean; items: AgentInfo[]; doneToday: number };
+  agentsLayout: '' | AgentsLayout;   // a layout picked in the preview; '' = the saved setting
   // UI-only
   panel: 'history' | 'look' | 'routines' | 'plugins' | 'file' | 'setup' | null;
   apply: (e: ServerEvent) => void;
@@ -82,6 +84,8 @@ export const useHud = create<HudStore>((set, get) => ({
   lastTool: '',
   routines: { ready: false, items: [], quiet: '', note: '' },
   plugins: { ready: false, items: [] },
+  agents: { open: false, items: [], doneToday: 0 },
+  agentsLayout: '',
   panel: null,
   setPanel: (panel) => set({ panel, unread: panel === 'history' ? 0 : get().unread }),
   apply: (e) => {
@@ -250,6 +254,9 @@ export const useHud = create<HudStore>((set, get) => ({
         return;
       case 'plugins':
         set({ plugins: { ready: e.ready !== false, items: e.plugins || [] } });
+        return;
+      case 'agents':
+        set({ agents: { open: e.open, items: e.agents || [], doneToday: e.done_today || 0 } });
         return;
       default:
         return;
