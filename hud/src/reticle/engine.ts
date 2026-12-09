@@ -18,6 +18,7 @@ export interface ReticleInputs {
   word: string;
   look: Look;
   level: number; // 0..1, the live voice level (mic while listening, voice while speaking)
+  plain?: boolean; // black background, for blending over the live camera as light only
 }
 
 const W = 1440;
@@ -64,6 +65,11 @@ export class ReticleEngine {
 
   set(inputs: Partial<ReticleInputs>) {
     Object.assign(this.inputs, inputs);
+    const G = this.G;
+    if (G && 'plain' in inputs) {
+      const bg = inputs.plain ? new G.T.Color(0, 0, 0) : G.bg;
+      for (const k in G.looks) G.looks[k].scene.background = bg;
+    }
   }
 
   setPixelRatio(pr: number) {

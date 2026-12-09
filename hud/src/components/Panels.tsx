@@ -126,17 +126,17 @@ export function CameraBackdrop() {
       .then((j) => setProblem(String(j.error || 'The camera stopped.')))
       .catch(() => setProblem('The camera stopped.'));
   };
-  const fade = 'radial-gradient(ellipse 50% 58% at 50% 48%, #000 25%, rgba(0,0,0,0.6) 58%, rgba(0,0,0,0.15) 84%, transparent 100%)';
+  const fade = 'radial-gradient(ellipse 58% 64% at 50% 50%, #000 60%, rgba(0,0,0,0.5) 82%, transparent 100%)';
   return (
     <div aria-hidden="true" style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
       {!problem && (
         <img src={`/api/camera.mjpg?t=${opened}`} alt="" onLoad={() => setLive(true)} onError={failed}
           style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)',
-            filter: 'saturate(0.55) brightness(0.8) contrast(1.05)', WebkitMaskImage: fade, maskImage: fade,
+            WebkitMaskImage: fade, maskImage: fade,
             opacity: live ? 1 : 0, transition: 'opacity 0.6s ease-out' }} />
       )}
-      {/* a cool wash, so the picture sits in the HUD's colours */}
-      <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(ellipse at 50% 50%, rgba(40,70,110,0.14) 0%, rgba(20,34,56,0.25) 55%, rgba(5,7,11,0.7) 100%)' }} />
+      {/* a cool wash at the edges only; the middle stays clear */}
+      <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(ellipse 58% 64% at 50% 50%, transparent 60%, rgba(20,34,56,0.3) 85%, rgba(5,7,11,0.7) 100%)' }} />
     </div>
   );
 }

@@ -57,8 +57,9 @@ export function Reticle({ scale }: { scale: number }) {
       accent: hud.accent || '#FF3D6E',
       word: (settings.assistant_name || 'JARVIS').toUpperCase(),
       look,
+      plain: cameraLive,
     });
-  }, [state, hasCards, task, camera, settings]);
+  }, [state, hasCards, task, camera, cameraLive, settings]);
 
   return (
     <>
