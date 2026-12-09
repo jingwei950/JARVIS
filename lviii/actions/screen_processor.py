@@ -177,7 +177,7 @@ def _capture_camera() -> tuple[bytes, str]:
     camera_access.ensure()   # macOS: ask once and wait, or say which switch is off
 
     from core import camera_feed
-    frame = camera_feed.latest()   # the HUD's live view has the camera: use its picture
+    frame = camera_feed.grab()   # from the live view's stream: the camera is opened once
     ret = frame is not None
     if not ret:
         index   = _get_camera_index()

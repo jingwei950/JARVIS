@@ -26,15 +26,18 @@ _thread: threading.Thread | None = None
 _jpeg: bytes | None = None
 _raw = None
 _stamp = 0.0
+_count = 0          # frames since the camera opened; the first ones are dark
+_WARMUP = 10
 _error = ""
 
 
 def acquire() -> None:
-    global _viewers, _thread, _error
+    global _viewers, _thread, _error, _count
     with _lock:
         _viewers += 1
         if _thread is None or not _thread.is_alive():
             _error = ""
+            _count = 0
             _thread = threading.Thread(target=_run, name="camera-feed", daemon=True)
             _thread.start()
 
@@ -52,9 +55,27 @@ def frame() -> tuple[bytes | None, float]:
 
 def latest(max_age: float = 1.0):
     with _lock:
-        if _raw is not None and time.monotonic() - _stamp <= max_age:
+        if _raw is not None and _count >= _WARMUP and time.monotonic() - _stamp <= max_age:
             return _raw.copy()
     return None
+
+
+def grab(timeout: float = 8.0):
+    """A fresh frame from the live view, opening the camera for it if no one
+    watches yet (the HUD's card usually is), or None."""
+    acquire()
+    try:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            img = latest(0.5)
+            if img is not None:
+                return img
+            if _error:
+                return None
+            time.sleep(0.05)
+        return None
+    finally:
+        release()
 
 
 def error() -> str:
@@ -62,10 +83,11 @@ def error() -> str:
 
 
 def _set(**kw) -> None:
-    global _jpeg, _raw, _stamp, _error
+    global _jpeg, _raw, _stamp, _error, _count
     with _lock:
         if "jpeg" in kw:
             _jpeg, _raw, _stamp = kw["jpeg"], kw["raw"], time.monotonic()
+            _count += 1
         if "error" in kw:
             _error = kw["error"]
 
