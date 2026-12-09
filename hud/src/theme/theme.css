@@ -44,6 +44,7 @@ input::placeholder { color: var(--ink-muted); }
 body { margin: 0; background: var(--ground); color: var(--ink); font-family: var(--font-mono); font-size: 12px; line-height: 19px; }
 .jv-stage { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-16); padding: var(--space-16); }
 .jv-chip { font: inherit; font-size: 11px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; height: 34px; padding: 0 var(--space-12); border: 1px solid var(--line-control); border-radius: var(--radius-none); background: var(--plate-chip); color: var(--ink); cursor: pointer; }
+.jv-menu-item:hover, .jv-menu-item:focus-visible { border-color: var(--line-control) !important; }
 .jv-chip[aria-pressed="true"], .jv-chip[aria-expanded="true"] { border-color: var(--accent); }
 .jv-chip:focus-visible, .jv-input:focus-visible, .jv-grip:focus-visible { outline: 2px solid var(--ink-white); outline-offset: 3px; }
 .jv-tag { display: inline-block; padding: var(--space-4) var(--space-8); border: 1px solid var(--line-control); font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; }
