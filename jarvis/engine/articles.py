@@ -187,9 +187,45 @@ def _cap(paras: list[str]) -> list[str]:
     return out
 
 
+# MSN's article pages are built by JavaScript and give no text, but MSN serves each article's
+# content as JSON from its own content service, keyed by the id at the end of the address (ar-AA…).
+_MSN = re.compile(r"^https?://(?:www\.)?msn\.com/([a-z]{2}-[a-z]{2})/.*?/(?:ar|vi|gm)-([A-Za-z0-9]+)")
+
+
+def _msn(url: str, timeout: float) -> dict[str, Any] | None:
+    m = _MSN.match(url or "")
+    if not m:
+        return None
+    locale, aid = m.group(1), m.group(2)
+    try:
+        _, text = _get(f"https://assets.msn.com/content/view/v2/Detail/{locale}/{aid}", timeout,
+                       headers={"Accept": "application/json"})
+        data = json.loads(text)
+    except Exception as e:  # noqa: BLE001
+        log.info("msn content %s: %s", aid, e)
+        return None
+    body = str(data.get("body") or "")
+    paras, _, _ = _paragraphs(f"<article>{body}</article>") if body else ([], {}, "")
+    if not paras:
+        return None
+    provider = data.get("provider") or {}
+    img = ""
+    for res in data.get("imageResources") or []:
+        img = str((res or {}).get("url") or "")
+        if img:
+            break
+    return {"url": url, "title": html.unescape(str(data.get("title") or "")),
+            "source": str(provider.get("name") or "") if isinstance(provider, dict) else "",
+            "published": str(data.get("publishedDateTime") or "")[:10], "image": img,
+            "paragraphs": _cap(paras), "error": ""}
+
+
 def read(url: str, timeout: float = 8.0) -> dict[str, Any]:
     """{url, title, source, published, image, paragraphs, error} for one article."""
     real = resolve(url) if is_google_news(url) else url
+    msn = _msn(real, timeout)
+    if msn:
+        return msn
     out: dict[str, Any] = {"url": real, "title": "", "source": "", "published": "", "image": "",
                            "paragraphs": [], "error": ""}
     try:
@@ -260,7 +296,7 @@ def read_story(url: str, title: str = "", source: str = "",
 
     `search(headline)` gives [{title, url, source}] of coverage. An article from another outlet
     carries `via` (the outlet it was meant to come from) and `via_url` (that page's address)."""
-    art = read(url)
+    art = _titled(read(url), title)
     if readable(art) or not search or not title:
         return art
     try:
@@ -286,7 +322,7 @@ def read_story(url: str, title: str = "", source: str = "",
     picks = picks[:ALT_TRIES]
     if not picks:
         log.info("no other outlet for %r", title)
-        return art
+        return _summarised(art, title, source)
 
     from concurrent.futures import ThreadPoolExecutor, wait
 
@@ -294,7 +330,7 @@ def read_story(url: str, title: str = "", source: str = "",
     try:
         jobs = [pool.submit(read, str(r["url"])) for _, _, r in picks]
         wait(jobs, timeout=ALT_DEADLINE)
-        for (_, _, r), job in zip(picks, jobs):  # best match first, among those that finished
+        for (_, _, r), job in zip(picks, jobs, strict=True):  # best match first, among those that finished
             if not job.done() or job.exception():
                 continue
             alt = job.result()
@@ -303,8 +339,37 @@ def read_story(url: str, title: str = "", source: str = "",
                 alt["via"] = source or _host(art.get("url") or url) or "the original page"
                 alt["via_url"] = art.get("url") or url
                 log.info("%r: %s couldn't be read, showing %s", title, alt["via"], alt["url"])
-                return alt
+                return _titled(alt, title)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
     log.info("no readable other outlet for %r", title)
+    return _summarised(art, title, source)
+
+
+def _titled(art: dict[str, Any], headline: str) -> dict[str, Any]:
+    """The widget's headline where the page's own title is just the site's name ("MSN")."""
+    t = str(art.get("title") or "").strip()
+    generic = {str(art.get("source") or "").lower(), _host(art.get("url", ""))}
+    if headline and (len(_words(t)) < 3 or t.lower() in generic):
+        art["title"] = headline
     return art
+
+
+def _summarised(art: dict[str, Any], title: str, source: str) -> dict[str, Any]:
+    """Nothing readable anywhere: a few paragraphs on the story from a grounded Google search."""
+    try:
+        from actions import web_search as ws  # the vendored LVIII module (lviii/ is on sys.path)
+        text = ws._gemini_search(
+            "Explain this news story in 4 to 6 plain paragraphs of facts (who, what, when, why it matters), "
+            f"no headings, bullet points or links: \"{title}\"" + (f" (reported by {source})" if source else ""))
+    except Exception as e:  # noqa: BLE001 — out of quota and the like: keep the teaser
+        log.info("summary of %r: %s", title, e)
+        return art
+    text = re.sub(r"\[[^\]]*\]\([^)]*\)", "", text)
+    text = re.sub(r"[*_`#>]+", "", text)
+    paras = [re.sub(r"^\s*[-•]\s+", "", p).strip() for p in re.split(r"\n+", text)]
+    paras = _cap([p for p in paras if len(p) >= 30])
+    if not paras:
+        return art
+    return dict(art, paragraphs=paras, error="", via=source or _host(art.get("url") or "") or "the original page",
+                via_url=art.get("url") or "", summary=True)

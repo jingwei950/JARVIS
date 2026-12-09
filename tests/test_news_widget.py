@@ -310,3 +310,42 @@ def test_expand_says_where_it_came_from(ui: L.HudUI, a: Assistant, monkeypatch, 
     assert "read_from=Reuters" in out and "couldn't be read" in out and "First paragraph" in out
     shown = ev[-1]["cards"][0]["article"]
     assert shown["via"] == "BBC" and shown["source"] == "Reuters"
+
+
+def test_msn_articles_come_from_msn_content_service(monkeypatch) -> None:
+    asked: list[str] = []
+
+    def fake(url, timeout=8.0, data=None, headers=None):
+        asked.append(url)
+        body = "<p>" + "Jim Cramer said Jensen Huang's testimony was devastating for the critics. " * 3 + "</p>" \
+               "<p>David Faber added that the hearing changed how Washington sees Nvidia's China sales.</p>"
+        return url, json.dumps({"title": "Cramer on Huang", "body": body, "provider": {"name": "CNBC"},
+                                "publishedDateTime": "2026-12-09T10:00:00Z", "imageResources": [{"url": "https://img/x.jpg"}]})
+
+    monkeypatch.setattr(articles, "_get", fake)
+    art = articles.read("https://www.msn.com/en-us/money/news/cramer-on-huang/ar-AA2abc12?ocid=x")
+    assert asked == ["https://assets.msn.com/content/view/v2/Detail/en-us/AA2abc12"]
+    assert art["source"] == "CNBC" and art["published"] == "2026-12-09" and len(art["paragraphs"]) == 2
+    assert articles.readable(art)
+
+
+def test_site_name_title_gives_way_to_the_headline(monkeypatch) -> None:
+    monkeypatch.setattr(articles, "read", lambda url, timeout=8.0: {
+        "url": url, "title": "MSN", "source": "", "paragraphs": ["x" * 400] * 3, "error": ""})
+    art = articles.read_story("https://example.com/a", "Cramer and Faber on Jensen Huang's testimony")
+    assert art["title"] == "Cramer and Faber on Jensen Huang's testimony"
+
+
+def test_no_readable_outlet_gives_a_summary(monkeypatch) -> None:
+    compat.activate()
+    ws = importlib.import_module("actions.web_search")
+    monkeypatch.setattr(articles, "read", lambda url, timeout=8.0: {
+        "url": url, "title": "MSN", "source": "", "paragraphs": ["Teaser ..."], "error": "no text"})
+    answer = ("**Nvidia** chief Jensen Huang told senators on Tuesday that export rules hurt US firms.\n\n"
+              "- Lawmakers pressed him on sales of chips to China through other countries.")
+    monkeypatch.setattr(ws, "_gemini_search", lambda q: answer)
+    art = articles.read_story("https://msn.com/x", "Huang testifies to Senate", "CNBC on MSN", search=lambda h: [])
+    assert art["summary"] and art["via"] == "CNBC on MSN" and not art["error"]
+    assert art["paragraphs"][0].startswith("Nvidia chief") and art["paragraphs"][1].startswith("Lawmakers")
+    monkeypatch.setattr(ws, "_gemini_search", lambda q: (_ for _ in ()).throw(RuntimeError("429")))
+    assert articles.read_story("https://msn.com/x", "Huang testifies", search=lambda h: [])["error"]
