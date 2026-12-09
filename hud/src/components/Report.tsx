@@ -125,6 +125,7 @@ function ArticleBody({ card }: { card: ReportCard }) {
       )}
       {/* The text scrolls; dragging the card is from its header. */}
       <div className="jv-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 12, paddingRight: 12, userSelect: 'text' }}>
+        {!card.loading && art?.via && <span style={{ ...body, color: 'var(--ink-label)' }}>{art.via}’s page couldn’t be read here, so this is the same story from {art.source || 'another outlet'}.</span>}
         {card.loading && card.body && <span style={reading}>{card.body}</span>}
         {card.loading && <div className="jv-progress jv-progress--busy" role="progressbar" aria-label="Reading the article"><i /></div>}
         {!card.loading && paras.map((t, i) => t.startsWith('## ')

@@ -565,13 +565,34 @@ class HudUI:
         with self._wlock:
             self._plain[cid] = plain
             self._expanded = self._focus = cid
-        art = articles.read(str(plain.get("url") or ""))
-        art["source"] = art.get("source") or plain.get("source") or ""
+        art = articles.read_story(str(plain.get("url") or ""), str(plain.get("title") or ""),
+                                  str(plain.get("source") or ""), search=self.other_coverage)
+        if not art.get("via"):
+            art["source"] = art.get("source") or plain.get("source") or ""
         with self._wlock:
             still = self._expanded == cid
         if still:
             self.bus.emit("hud.report", {"cards": [dict(plain, expanded=True, article=art)], "append": True})
         return art
+
+    @staticmethod
+    def other_coverage(headline: str) -> list[dict[str, Any]]:
+        """Other outlets' pages on a story, for one whose own page can't be read: Google News
+        first (its links are decoded to the publisher's own), then DuckDuckGo news."""
+        from .web_media import _ws
+
+        ws = _ws()
+        rows: list[dict[str, Any]] = []
+        try:
+            rows = ws._google_news(headline, max_results=10)
+        except Exception as e:  # noqa: BLE001
+            log.info("other coverage (google news): %s", e)
+        if len(rows) < 3:
+            try:
+                rows += ws._ddg_news(headline, max_results=8)
+            except Exception as e:  # noqa: BLE001
+                log.info("other coverage (ddg news): %s", e)
+        return rows
 
     def collapse_card(self, card: dict[str, Any] | None = None) -> bool:
         with self._wlock:

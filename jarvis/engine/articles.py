@@ -15,7 +15,7 @@ import re
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
-from typing import Any
+from typing import Any, Callable
 
 log = logging.getLogger("jarvis.articles")
 
@@ -213,3 +213,97 @@ def read(url: str, timeout: float = 8.0) -> dict[str, Any]:
             out["paragraphs"] = [html.unescape(desc)]
         out["error"] = "the page didn't give its text (it may be behind a paywall or need JavaScript)"
     return out
+
+
+# --- the same story from another outlet ------------------------------------------------------
+#
+# Some publishers can't be read here (MSN and Yahoo pages built by JavaScript, paywalls, a refused
+# connection). Then the story is looked up by its headline and the first other outlet whose page
+# does give its text is shown instead, saying where it came from.
+
+MIN_TEXT = 200        # characters: less than this in fewer than three paragraphs is a teaser, not the story
+ALT_TRIES = 5         # other outlets read at once
+ALT_DEADLINE = 14.0   # seconds for all of them
+_NOT_ARTICLES = re.compile(r"tiktok\.com|youtube\.com|youtu\.be|instagram\.com|facebook\.com|//x\.com/|twitter\.com")
+_FILLER = {"the", "a", "an", "and", "or", "of", "on", "in", "to", "for", "with", "by", "at", "as", "is", "are",
+           "was", "were", "be", "it", "its", "from", "after", "over", "into", "about", "says", "said", "new",
+           "this", "that", "has", "have", "will", "how", "what", "why", "who", "more", "than", "but", "not"}
+
+
+def readable(art: dict[str, Any]) -> bool:
+    paras = [p for p in art.get("paragraphs") or [] if not p.startswith("## ")]
+    if art.get("error") or not paras:
+        return False
+    return len(paras) >= 3 or sum(map(len, paras)) >= MIN_TEXT
+
+
+def _host(url: str) -> str:
+    h = urllib.parse.urlsplit(url or "").hostname or ""
+    return h[4:] if h.startswith("www.") else h
+
+
+def _words(title: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", (title or "").lower()) if len(w) > 2 and w not in _FILLER}
+
+
+def same_story(a: str, b: str) -> float:
+    """How much of headline a's wording headline b shares (0 … 1); 0 under two words in common."""
+    wa, wb = _words(a), _words(b)
+    shared = len(wa & wb)
+    return shared / len(wa) if wa and shared >= 2 else 0.0
+
+
+def read_story(url: str, title: str = "", source: str = "",
+               search: Callable[[str], list[dict[str, Any]]] | None = None) -> dict[str, Any]:
+    """read(url); when that page can't be read, the same story from another outlet that can.
+
+    `search(headline)` gives [{title, url, source}] of coverage. An article from another outlet
+    carries `via` (the outlet it was meant to come from) and `via_url` (that page's address)."""
+    art = read(url)
+    if readable(art) or not search or not title:
+        return art
+    try:
+        rows = search(title) or []
+    except Exception as e:  # noqa: BLE001
+        log.info("other coverage of %r: %s", title, e)
+        return art
+    bad_hosts = {_host(url), _host(art.get("url") or "")} - {"", "news.google.com"}
+    bad_src = (source or "").strip().lower()
+    seen: set[str] = {url, art.get("url") or ""}
+    picks: list[tuple[float, int, dict[str, Any]]] = []
+    for i, r in enumerate(rows):
+        u = str(r.get("url") or "")
+        if not u.startswith("http") or u in seen or _NOT_ARTICLES.search(u) or _host(u) in bad_hosts:
+            continue
+        if bad_src and str(r.get("source") or "").strip().lower() == bad_src:
+            continue
+        score = same_story(title, str(r.get("title") or ""))
+        if score >= 0.4:
+            seen.add(u)
+            picks.append((score, i, r))
+    picks.sort(key=lambda p: (-p[0], p[1]))
+    picks = picks[:ALT_TRIES]
+    if not picks:
+        log.info("no other outlet for %r", title)
+        return art
+
+    from concurrent.futures import ThreadPoolExecutor, wait
+
+    pool = ThreadPoolExecutor(max_workers=len(picks))
+    try:
+        jobs = [pool.submit(read, str(r["url"])) for _, _, r in picks]
+        wait(jobs, timeout=ALT_DEADLINE)
+        for (_, _, r), job in zip(picks, jobs):  # best match first, among those that finished
+            if not job.done() or job.exception():
+                continue
+            alt = job.result()
+            if readable(alt) and _host(alt.get("url") or "") not in bad_hosts:
+                alt["source"] = alt.get("source") or str(r.get("source") or "") or _host(alt.get("url") or "")
+                alt["via"] = source or _host(art.get("url") or url) or "the original page"
+                alt["via_url"] = art.get("url") or url
+                log.info("%r: %s couldn't be read, showing %s", title, alt["via"], alt["url"])
+                return alt
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    log.info("no readable other outlet for %r", title)
+    return art
