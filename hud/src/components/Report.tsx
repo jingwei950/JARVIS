@@ -118,13 +118,6 @@ function ArticleBody({ card }: { card: ReportCard }) {
         <span>{meta || 'ARTICLE'}</span>
         <span style={{ fontVariantNumeric: 'tabular-nums' }}>{card.loading ? <>READING<span className="bl">_</span></> : paras.length ? `≈${Math.max(1, Math.round(words / 200))} MIN READ` : ''}</span>
       </div>
-      {art?.via && (
-        <span style={{ flex: 'none', fontSize: 11, lineHeight: '16px', letterSpacing: '0.08em', color: 'var(--ink-label)' }}>
-          {art.via === 'Google Search summary'
-            ? `≈ SUMMARY FROM GOOGLE SEARCH · ${(card.source || 'THE ORIGINAL PAGE').toUpperCase()} COULDN’T BE READ`
-            : `FULL STORY FROM ${art.via.toUpperCase()} · ${(card.source || 'THE ORIGINAL PAGE').toUpperCase()} COULDN’T BE READ`}
-        </span>
-      )}
       {art?.image && (
         <div style={{ position: 'relative', flex: 'none', height: 200, background: 'rgba(143,208,255,0.05)', overflow: 'hidden' }}>
           <img src={art.image} alt="" referrerPolicy="no-referrer" onError={(e) => { e.currentTarget.parentElement!.style.display = 'none'; }} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />

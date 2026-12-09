@@ -14,8 +14,6 @@ export interface Article {
   image?: string;
   paragraphs: string[];    // "## " starts a subheading
   error?: string;
-  via?: string;            // the original page couldn't be read: where this text came from
-  original_url?: string;
 }
 
 export interface ReportCard {
