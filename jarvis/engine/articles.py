@@ -14,8 +14,9 @@ import logging
 import re
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from html.parser import HTMLParser
-from typing import Any, Callable
+from typing import Any
 
 log = logging.getLogger("jarvis.articles")
 

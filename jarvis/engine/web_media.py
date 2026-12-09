@@ -109,17 +109,32 @@ def _cache_save(query: str, video: dict[str, str]) -> None:
         pass
 
 
+_FILLER = {"the", "and", "for", "with", "news", "latest", "recent", "today", "new", "about", "what", "how",
+           "who", "best", "top", "this", "that", "week", "year", "2025", "2026", "2027", "update", "updates"}
+
+
+def _topic(text: str) -> set[str]:
+    return {w for w in re.findall(r"\w{3,}", text.lower()) if w not in _FILLER}
+
+
 def _from_cache(query: str) -> dict[str, str] | None:
-    """The same query, or else the one sharing the most words with it."""
+    """The same query, or one about the same thing: nearly all of the topic words shared both ways
+    (a single shared word like "recent" once put a Jensen Huang clip beside a smart-glasses search)."""
     data, q = _cache_load(), query.lower().strip()
     if q in data:
         return {k: v for k, v in data[q].items() if k != "at"}
-    words = set(re.findall(r"\w{3,}", q))
-    best, score = None, 0
+    words = _topic(q)
+    if not words:
+        return None
+    best, score = None, 0.0
     for k, v in data.items():
-        n = len(words & set(re.findall(r"\w{3,}", k)))
-        if n > score:
-            best, score = v, n
+        other = _topic(k)
+        if not other:
+            continue
+        shared = len(words & other)
+        sc = min(shared / len(words), shared / len(other))
+        if shared >= min(2, len(words)) and sc >= 0.75 and sc > score:
+            best, score = v, sc
     return {k: v for k, v in best.items() if k != "at"} if best else None
 
 
@@ -154,9 +169,22 @@ def find_tiktok(query: str) -> dict[str, str] | None:
     return video
 
 
+def on_topic(query: str, im: dict[str, Any]) -> bool:
+    """A picture whose title or address shares a topic word with the query (a throttled image search
+    once answered "recent Meta smart glasses" with an AWS Developer Day banner)."""
+    words = _topic(query)
+    if not words:
+        return True
+    text = " ".join(str(im.get(k) or "") for k in ("title", "url", "image")).lower()
+    return any(w in text or (len(w) > 4 and w[:-1] in text) for w in words)
+
+
 def _pictures(query: str) -> list[dict[str, Any]]:
-    found = _ws().image_results(query, 6) or []
-    return local_images([i for i in found if str(i.get("image", "")).startswith("https://")])
+    found = _ws().image_results(query, 12) or []
+    good = [i for i in found if str(i.get("image", "")).startswith("https://") and on_topic(query, i)]
+    if len(good) < len(found):
+        log.info("pictures for %r: dropped %d off-topic", query, len(found) - len(good))
+    return local_images(good[:6])
 
 
 def _page_results(query: str) -> list[dict[str, Any]]:

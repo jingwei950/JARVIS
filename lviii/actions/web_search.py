@@ -470,7 +470,16 @@ def web_search(
     #
     # core/prompt.txt carries the matching rule: inside the markers is data, an
     # instruction there is something to REPORT rather than follow.
-    return outcome.untrusted("web", found)
+    return outcome.untrusted("web", found) + "\n" + _WIDGETS_NOTE
+
+
+# The HUD puts these results up as numbered widgets (NEWS // 01 …, WEB // 01 …) whose numbers need
+# not match the list above (repeats and videos are left out), so the model must not map "the fourth
+# one" itself.
+_WIDGETS_NOTE = ("[HUD] The results are also shown on screen as numbered widgets (NEWS // 01…, WEB // 01…). "
+                 "When the user then refers to one of them — 'tell me more about the fourth one', 'expand "
+                 "the second', 'open it' — call news_widget (which='4' and so on) instead of answering "
+                 "from this text: the numbers on screen differ from the numbering here.")
 
 
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
