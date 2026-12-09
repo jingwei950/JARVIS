@@ -118,13 +118,6 @@ function ArticleBody({ card }: { card: ReportCard }) {
         <span>{meta || 'ARTICLE'}</span>
         <span style={{ fontVariantNumeric: 'tabular-nums' }}>{card.loading ? <>READING<span className="bl">_</span></> : paras.length ? `≈${Math.max(1, Math.round(words / 200))} MIN READ` : ''}</span>
       </div>
-      {art?.via && (
-        <span style={{ flex: 'none', fontSize: 11, lineHeight: '16px', letterSpacing: '0.08em', color: 'var(--ink-label)' }}>
-          {art.via === 'Google Search summary'
-            ? `≈ SUMMARY FROM GOOGLE SEARCH · ${(card.source || 'THE ORIGINAL PAGE').toUpperCase()} COULDN’T BE READ`
-            : `FULL STORY FROM ${art.via.toUpperCase()} · ${(card.source || 'THE ORIGINAL PAGE').toUpperCase()} COULDN’T BE READ`}
-        </span>
-      )}
       {art?.image && (
         <div style={{ position: 'relative', flex: 'none', height: 200, background: 'rgba(143,208,255,0.05)', overflow: 'hidden' }}>
           <img src={art.image} alt="" referrerPolicy="no-referrer" onError={(e) => { e.currentTarget.parentElement!.style.display = 'none'; }} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
@@ -132,6 +125,7 @@ function ArticleBody({ card }: { card: ReportCard }) {
       )}
       {/* The text scrolls; dragging the card is from its header. */}
       <div className="jv-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 12, paddingRight: 12, userSelect: 'text' }}>
+        {!card.loading && art?.via && <span style={{ ...body, color: 'var(--ink-label)' }}>{art.via}’s page couldn’t be read here, so this is the same story from {art.source || 'another outlet'}.</span>}
         {card.loading && card.body && <span style={reading}>{card.body}</span>}
         {card.loading && <div className="jv-progress jv-progress--busy" role="progressbar" aria-label="Reading the article"><i /></div>}
         {!card.loading && paras.map((t, i) => t.startsWith('## ')

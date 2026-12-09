@@ -15,7 +15,7 @@ import re
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
-from typing import Any
+from typing import Any, Callable
 
 log = logging.getLogger("jarvis.articles")
 
@@ -215,109 +215,95 @@ def read(url: str, timeout: float = 8.0) -> dict[str, Any]:
     return out
 
 
-# --- when the page can't be read: the same story from somewhere that can ---------------------
+# --- the same story from another outlet ------------------------------------------------------
+#
+# Some publishers can't be read here (MSN and Yahoo pages built by JavaScript, paywalls, a refused
+# connection). Then the story is looked up by its headline and the first other outlet whose page
+# does give its text is shown instead, saying where it came from.
 
-GOOD_CHARS = 800      # less than this (a paywall's first lines, a cookie wall) counts as unread
-ALT_TRIES = 4
-_WORD = re.compile(r"[a-z0-9]{3,}")
+MIN_TEXT = 200        # characters: less than this in fewer than three paragraphs is a teaser, not the story
+ALT_TRIES = 5         # other outlets read at once
+ALT_DEADLINE = 14.0   # seconds for all of them
+_NOT_ARTICLES = re.compile(r"tiktok\.com|youtube\.com|youtu\.be|instagram\.com|facebook\.com|//x\.com/|twitter\.com")
+_FILLER = {"the", "a", "an", "and", "or", "of", "on", "in", "to", "for", "with", "by", "at", "as", "is", "are",
+           "was", "were", "be", "it", "its", "from", "after", "over", "into", "about", "says", "said", "new",
+           "this", "that", "has", "have", "will", "how", "what", "why", "who", "more", "than", "but", "not"}
 
 
-def _chars(art: dict[str, Any]) -> int:
-    return sum(len(p) for p in art.get("paragraphs") or [] if not p.startswith("## "))
-
-
-def good(art: dict[str, Any]) -> bool:
-    return _chars(art) >= GOOD_CHARS
+def readable(art: dict[str, Any]) -> bool:
+    paras = [p for p in art.get("paragraphs") or [] if not p.startswith("## ")]
+    if art.get("error") or not paras:
+        return False
+    return len(paras) >= 3 or sum(map(len, paras)) >= MIN_TEXT
 
 
 def _host(url: str) -> str:
-    m = re.match(r"https?://(?:www\.)?([^/]+)", url or "")
-    return m.group(1).lower() if m else ""
+    h = urllib.parse.urlsplit(url or "").hostname or ""
+    return h[4:] if h.startswith("www.") else h
 
 
-def _overlap(a: str, b: str) -> float:
-    wa, wb = set(_WORD.findall(a.lower())), set(_WORD.findall(b.lower()))
-    return len(wa & wb) / max(1, min(len(wa), len(wb))) if wa and wb else 0.0
+def _words(title: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", (title or "").lower()) if len(w) > 2 and w not in _FILLER}
 
 
-def _search(title: str) -> list[dict[str, Any]]:
-    """Other reports of a headline (DuckDuckGo / Google News, then a web search)."""
+def same_story(a: str, b: str) -> float:
+    """How much of headline a's wording headline b shares (0 … 1); 0 under two words in common."""
+    wa, wb = _words(a), _words(b)
+    shared = len(wa & wb)
+    return shared / len(wa) if wa and shared >= 2 else 0.0
+
+
+def read_story(url: str, title: str = "", source: str = "",
+               search: Callable[[str], list[dict[str, Any]]] | None = None) -> dict[str, Any]:
+    """read(url); when that page can't be read, the same story from another outlet that can.
+
+    `search(headline)` gives [{title, url, source}] of coverage. An article from another outlet
+    carries `via` (the outlet it was meant to come from) and `via_url` (that page's address)."""
+    art = read(url)
+    if readable(art) or not search or not title:
+        return art
     try:
-        from actions import web_search as ws  # the vendored LVIII module (lviii/ is on sys.path)
+        rows = search(title) or []
     except Exception as e:  # noqa: BLE001
-        log.info("alternates: %s", e)
-        return []
-    out: list[dict[str, Any]] = []
-    for fetch in (ws.news_results, ws.search_results):
-        try:
-            out += fetch(title, 8) or []
-        except Exception as e:  # noqa: BLE001
-            log.info("alternates %s: %s", getattr(fetch, "__name__", "?"), e)
-    return out
-
-
-def _summary(title: str, source: str) -> list[str]:
-    """Last resort: a few paragraphs on the story from Gemini with Google Search."""
-    try:
-        from actions import web_search as ws
-        text = ws._gemini_search(
-            f"Explain this news story in 4 to 6 plain paragraphs of facts (who, what, when, why it matters), "
-            f"no headings, no bullet points, no links: \"{title}\"" + (f" (reported by {source})" if source else ""))
-    except Exception as e:  # noqa: BLE001
-        log.info("summary: %s", e)
-        return []
-    text = re.sub(r"\[[^\]]*\]\([^)]*\)", "", text)
-    text = re.sub(r"[*_`#>]+", "", text)
-    return _cap([re.sub(r"^\s*[-•]\s+", "", p).strip() for p in re.split(r"\n\s*\n|\n", text) if len(p.strip()) >= 30])
-
-
-def read_story(url: str, title: str = "", source: str = "", timeout: float = 8.0) -> dict[str, Any]:
-    """read(url); when that page gives too little to show, the same story from another outlet that
-    can be read, and failing that a summary from a grounded search. ``via`` names where the text
-    shown came from when it isn't the original page; ``original_url`` keeps the original."""
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-
-    first = read(url, timeout)
-    if good(first) or not title:
-        return first
-    gone = {_host(url), _host(first.get("url", ""))}
-    seen: set[str] = set()
-    picks = []
-    for r in sorted(_search(title), key=lambda r: -_overlap(title, r.get("title", ""))):
+        log.info("other coverage of %r: %s", title, e)
+        return art
+    bad_hosts = {_host(url), _host(art.get("url") or "")} - {"", "news.google.com"}
+    bad_src = (source or "").strip().lower()
+    seen: set[str] = {url, art.get("url") or ""}
+    picks: list[tuple[float, int, dict[str, Any]]] = []
+    for i, r in enumerate(rows):
         u = str(r.get("url") or "")
-        if not u.startswith("http") or u in seen or (not is_google_news(u) and _host(u) in gone):
+        if not u.startswith("http") or u in seen or _NOT_ARTICLES.search(u) or _host(u) in bad_hosts:
             continue
-        if _overlap(title, r.get("title", "")) < 0.5:
-            break
-        seen.add(u)
-        picks.append(r)
-        if len(picks) >= ALT_TRIES:
-            break
-    best = first
-    if picks:
-        pool = ThreadPoolExecutor(max_workers=len(picks), thread_name_prefix="article-alt")
-        futs = {pool.submit(read, str(r["url"]), timeout): r for r in picks}
-        try:
-            for f in as_completed(futs, timeout=timeout + 8):
-                try:
-                    art = f.result()
-                except Exception:  # noqa: BLE001
-                    continue
-                if not art.get("error") and _chars(art) > _chars(best):
-                    art["via"] = art.get("source") or futs[f].get("source") or _host(art.get("url", "")).title()
-                    best = art
-                    if good(art):
-                        break
-        except Exception as e:  # noqa: BLE001 — the slow ones are left behind
-            log.info("alternates: %s", e)
+        if bad_src and str(r.get("source") or "").strip().lower() == bad_src:
+            continue
+        score = same_story(title, str(r.get("title") or ""))
+        if score >= 0.4:
+            seen.add(u)
+            picks.append((score, i, r))
+    picks.sort(key=lambda p: (-p[0], p[1]))
+    picks = picks[:ALT_TRIES]
+    if not picks:
+        log.info("no other outlet for %r", title)
+        return art
+
+    from concurrent.futures import ThreadPoolExecutor, wait
+
+    pool = ThreadPoolExecutor(max_workers=len(picks))
+    try:
+        jobs = [pool.submit(read, str(r["url"])) for _, _, r in picks]
+        wait(jobs, timeout=ALT_DEADLINE)
+        for (_, _, r), job in zip(picks, jobs):  # best match first, among those that finished
+            if not job.done() or job.exception():
+                continue
+            alt = job.result()
+            if readable(alt) and _host(alt.get("url") or "") not in bad_hosts:
+                alt["source"] = alt.get("source") or str(r.get("source") or "") or _host(alt.get("url") or "")
+                alt["via"] = source or _host(art.get("url") or url) or "the original page"
+                alt["via_url"] = art.get("url") or url
+                log.info("%r: %s couldn't be read, showing %s", title, alt["via"], alt["url"])
+                return alt
+    finally:
         pool.shutdown(wait=False, cancel_futures=True)
-    if not good(best):
-        paras = _summary(title, source)
-        if sum(map(len, paras)) > _chars(best):
-            best = dict(first, paragraphs=paras, via="Google Search summary", error="")
-    if best is not first:
-        best["original_url"] = first.get("url") or url
-        best.setdefault("title", "")
-        best["title"] = best["title"] or first.get("title") or title
-        best["error"] = ""
-    return best
+    log.info("no readable other outlet for %r", title)
+    return art
