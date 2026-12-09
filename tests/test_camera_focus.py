@@ -85,3 +85,30 @@ def test_tool_is_discovered():
 def test_no_frame_never_raises():
     assert cf._detect(None, []) is None
     assert cf._read(None, None, "") == ""
+
+
+def _fast_follow(monkeypatch):
+    from core import camera_feed, gemini
+
+    monkeypatch.setattr(cf, "_REFRESH_S", 0.0)
+    monkeypatch.setattr(cf.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(camera_feed, "latest", lambda max_age=1.0: object())
+    return gemini
+
+
+def test_follow_stops_when_the_vision_model_is_out_of_quota(monkeypatch):
+    gemini = _fast_follow(monkeypatch)
+    calls = []
+    monkeypatch.setattr(gemini, "_cooling", lambda model: True)
+    monkeypatch.setattr(cf, "_detect", lambda img, objects: calls.append(1) or [])
+    cf._follow(Player(), cf._gen, ["mug"], False)
+    assert calls == []   # never falls through to the Live rung the conversation needs
+
+
+def test_follow_stops_at_the_first_look_nobody_answered(monkeypatch):
+    gemini = _fast_follow(monkeypatch)
+    calls = []
+    monkeypatch.setattr(gemini, "_cooling", lambda model: False)
+    monkeypatch.setattr(cf, "_detect", lambda img, objects: calls.append(1) and None)
+    cf._follow(Player(), cf._gen, ["mug"], False)
+    assert len(calls) == 1

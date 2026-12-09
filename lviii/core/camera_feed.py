@@ -2,6 +2,8 @@
 core/camera_feed.py — the live camera picture for the HUD's camera card.
 
     acquire() / release()   a viewer starts / stops watching (the card's stream)
+    close()                 the camera was turned off: every viewer is dropped and the camera lets go now
+    watching(token)         False once close() has dropped that viewer: its stream should end
     frame()                 (jpeg bytes, stamp) of the newest picture, or (None, 0)
     latest(max_age)         the newest raw frame (BGR) if it is that fresh, else None
     latest_full(max_age)    the same frame at the camera's own resolution (for reading small text)
@@ -12,6 +14,10 @@ One thread holds the camera while anyone watches, and lets it go (the
 camera light goes off) a moment after the last viewer leaves. A "look at
 me" while the card is open takes its picture from here, so the camera is
 never opened twice.
+
+Turning the camera off calls close() rather than waiting for the viewers to leave: the HUD's web view
+does not always end the card's stream when the picture goes away, and a stream left open kept the
+camera (and macOS's video effects on its frames) running at half a core.
 """
 from __future__ import annotations
 
@@ -34,6 +40,7 @@ _count = 0          # frames since the camera opened; the first ones are dark
 _WARMUP = 10
 _error = ""
 _switch = False     # set by switch(): reopen with the camera chosen now
+_epoch = 0          # bumped by close(); viewers from before it no longer count
 
 
 def switch() -> None:
@@ -42,21 +49,39 @@ def switch() -> None:
         _switch = True
 
 
-def acquire() -> None:
+def acquire() -> int:
+    """Start watching. Returns the token to hand back to release() (and to watching())."""
     global _viewers, _thread, _error, _count
     with _lock:
         _viewers += 1
         if _thread is None or not _thread.is_alive():
             _error = ""
             _count = 0
-            _thread = threading.Thread(target=_run, name="camera-feed", daemon=True)
+            _thread = threading.Thread(target=_run, args=(_epoch,), name="camera-feed", daemon=True)
             _thread.start()
+        return _epoch
 
 
-def release() -> None:
+def release(token: int | None = None) -> None:
+    """Stop watching. A viewer from before the last close() was already dropped by it."""
     global _viewers
     with _lock:
-        _viewers = max(0, _viewers - 1)
+        if token is None or token == _epoch:
+            _viewers = max(0, _viewers - 1)
+
+
+def watching(token: int) -> bool:
+    """False once the camera has been turned off since that viewer started: its stream should end."""
+    with _lock:
+        return token == _epoch
+
+
+def close() -> None:
+    """The camera was turned off: drop every viewer, and the camera lets go at once (no linger)."""
+    global _viewers, _epoch
+    with _lock:
+        _epoch += 1
+        _viewers = 0
 
 
 def frame() -> tuple[bytes | None, float]:
@@ -82,7 +107,7 @@ def grab(timeout: float = 8.0, full: bool = False):
     """A fresh frame from the live view, opening the camera for it if no one
     watches yet (the HUD's card usually is), or None. `full`: at the camera's
     own resolution rather than the card's."""
-    acquire()
+    token = acquire()
     try:
         end = time.monotonic() + timeout
         while time.monotonic() < end:
@@ -94,7 +119,7 @@ def grab(timeout: float = 8.0, full: bool = False):
             time.sleep(0.05)
         return None
     finally:
-        release()
+        release(token)
 
 
 def error() -> str:
@@ -111,7 +136,7 @@ def _set(**kw) -> None:
             _error = kw["error"]
 
 
-def _run() -> None:
+def _run(seen: int) -> None:
     global _jpeg, _raw, _full
     import cv2
     from actions.screen_processor import _cv2_backend, _get_camera_index
@@ -144,6 +169,7 @@ def _run() -> None:
             with _lock:
                 watched = _viewers > 0
                 again, _switch = _switch, False
+                closed, seen = _epoch != seen, _epoch
             if again:
                 cap.release()
                 cap = None
@@ -152,6 +178,8 @@ def _run() -> None:
                 cap = open_now()
             if watched:
                 idle_since = None
+            elif closed:
+                break               # turned off: let go now, not after the linger
             else:
                 idle_since = idle_since or time.monotonic()
                 if time.monotonic() - idle_since > _LINGER:

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { send } from '../api/socket';
 import { useHud } from '../store';
 import { LOOKS } from '../reticle/engine';
@@ -123,6 +123,13 @@ export function CameraBackdrop() {
   const [live, setLive] = useState(false);
   const [problem, setProblem] = useState('');
   const [frame, setFrame] = useState<Frame>({ w: 16, h: 9 });
+  // WebKit keeps loading an MJPEG stream after its <img> leaves the page, which kept the camera on:
+  // drop the source as the picture goes so the connection closes.
+  const img = useRef<HTMLImageElement | null>(null);
+  const imgRef = useCallback((el: HTMLImageElement | null) => {
+    if (!el && img.current) img.current.removeAttribute('src');
+    img.current = el;
+  }, []);
   useEffect(() => {
     if (open) { setOpened(Date.now()); setLive(false); setProblem(''); }
   }, [open]);
@@ -144,7 +151,7 @@ export function CameraBackdrop() {
         <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', WebkitMaskImage: fade, maskImage: fade, WebkitMaskComposite: 'source-in', maskComposite: 'intersect',
           opacity: live ? 1 : 0, transition: 'opacity 0.6s ease-out' }}>
           <div style={{ position: 'absolute', inset: 0, transformOrigin: '0 0', transform: viewTransform(view), transition: `transform ${FOCUS_MOVE}` }}>
-            <img src={`/api/camera.mjpg?t=${opened}`} alt="" onError={failed}
+            <img ref={imgRef} src={`/api/camera.mjpg?t=${opened}`} alt="" onError={(e) => { if (e.currentTarget.getAttribute('src')) failed(); }}
               onLoad={(e) => {
                 setLive(true);
                 const { naturalWidth: w, naturalHeight: h } = e.currentTarget;

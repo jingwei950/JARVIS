@@ -4,8 +4,11 @@
 # Gemini finds the objects in a frame (open vocabulary: any name, colour or "the thing left of the
 # keyboard"), and the HUD draws a labelled red box on each, over the live picture
 # (hud/src/components/CameraFocus.tsx). With zoom the view moves in until the chosen objects fill it.
-# While boxes are up the objects are looked for again every few seconds, so a box follows a mug that
-# is moved. Reading uses the camera's full-resolution frame, cut down to the object, so small print
+# For a minute after, the objects are looked for again every few seconds, so a box follows a mug that
+# is moved. That following is cheap on purpose: it stops at the first look that fails or when the
+# vision model is out of quota, because once the text model's quota ran out every look fell through
+# to a throwaway Live session, which competed with the conversation itself and left "Hey Jarvis"
+# unanswered for minutes. Reading uses the camera's full-resolution frame, cut down to the object, so small print
 # that the live view can't show is still legible to the model.
 
 from __future__ import annotations
@@ -19,8 +22,8 @@ from core import outcome
 # Gemini's detection format: box_2d = [ymin, xmin, ymax, xmax], each 0-1000 of the image.
 _SCALE = 1000.0
 _MAX_OBJECTS = 12
-_REFRESH_S = 4.0         # how often the boxes are looked for again while they are up
-_FOLLOW_FOR_S = 300.0    # and for how long, before they stay where they were last seen
+_REFRESH_S = 8.0         # how often the boxes are looked for again while they are up
+_FOLLOW_FOR_S = 60.0     # and for how long, before they stay where they were last seen
 _MODEL = "gemini-3.5-flash"  # tried first; the SMART ladder is behind it (core/gemini.py)
 
 _lock = threading.Lock()
@@ -154,6 +157,10 @@ def _follow(player, gen: int, objects: list[str], zoom: bool) -> None:
             return
         from core import camera_feed
 
+        from core import gemini
+
+        if gemini._cooling(_MODEL):
+            return         # out of quota: the rest of the ladder (Live first) is for the user's own asks
         img = camera_feed.latest(1.0)
         if img is None:
             continue
@@ -161,6 +168,8 @@ def _follow(player, gen: int, objects: list[str], zoom: bool) -> None:
         with _lock:
             if gen != _gen:
                 return
+        if boxes is None:
+            return         # no model answered: stop rather than keep asking every few seconds
         if boxes:          # a missed look keeps the last boxes rather than blinking them off
             _emit(player, {"boxes": boxes, "zoom": union(boxes) if zoom else None, "follow": True})
 
