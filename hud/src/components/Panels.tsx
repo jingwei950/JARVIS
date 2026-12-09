@@ -110,36 +110,62 @@ export function ConfirmBanner() {
   );
 }
 
-export function CameraCard() {
-  const camera = useHud((s) => s.camera);
+/** The live camera, full screen behind the HUD, its edges fading into the dark. */
+export function CameraBackdrop() {
+  const open = useHud((s) => s.camera.open);
   const [opened, setOpened] = useState(0);
+  const [live, setLive] = useState(false);
   const [problem, setProblem] = useState('');
   useEffect(() => {
-    if (camera.open) { setOpened(Date.now()); setProblem(''); }
-  }, [camera.open]);
-  if (!camera.open) return null;
+    if (open) { setOpened(Date.now()); setLive(false); setProblem(''); }
+  }, [open]);
+  if (!open) return null;
   const failed = () => {
+    setLive(false);
     fetch('/api/camera/status').then((r) => r.json())
       .then((j) => setProblem(String(j.error || 'The camera stopped.')))
       .catch(() => setProblem('The camera stopped.'));
   };
+  const fade = 'radial-gradient(ellipse 50% 58% at 50% 48%, #000 25%, rgba(0,0,0,0.6) 58%, rgba(0,0,0,0.15) 84%, transparent 100%)';
   return (
-    <div className="card" style={{ position: 'absolute', left: 408, top: 230, zIndex: 4, width: 624, height: 400, boxSizing: 'border-box', border: '1px solid rgba(143,208,255,0.75)', background: 'rgba(5,9,15,0.9)', boxShadow: '0 0 14px rgba(110,180,255,0.25)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      <div style={head}>
-        <span>CAMERA // {camera.source || 'DESK'}</span>
+    <div aria-hidden="true" style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+      {!problem && (
+        <img src={`/api/camera.mjpg?t=${opened}`} alt="" onLoad={() => setLive(true)} onError={failed}
+          style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)',
+            filter: 'saturate(0.55) brightness(0.8) contrast(1.05)', WebkitMaskImage: fade, maskImage: fade,
+            opacity: live ? 1 : 0, transition: 'opacity 0.6s ease-out' }} />
+      )}
+      {/* a cool wash, so the picture sits in the HUD's colours */}
+      <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(ellipse at 50% 50%, rgba(40,70,110,0.14) 0%, rgba(20,34,56,0.25) 55%, rgba(5,7,11,0.7) 100%)' }} />
+    </div>
+  );
+}
+
+/** The camera's label and close button, and why there is no picture when there isn't one. */
+export function CameraCard() {
+  const camera = useHud((s) => s.camera);
+  const [problem, setProblem] = useState('');
+  useEffect(() => {
+    if (!camera.open) { setProblem(''); return; }
+    const t = setInterval(() => {
+      fetch('/api/camera/status').then((r) => r.json()).then((j) => setProblem(String(j.error || ''))).catch(() => {});
+    }, 2000);
+    return () => clearInterval(t);
+  }, [camera.open]);
+  if (!camera.open) return null;
+  return (
+    <>
+      <div className="in" style={{ position: 'absolute', left: 40, top: 32, zIndex: 4, display: 'flex', alignItems: 'center', gap: 4, border: '1px solid rgba(143,208,255,0.45)', background: 'rgba(5,9,15,0.6)', paddingLeft: 14 }}>
+        <span style={{ fontSize: 11, lineHeight: '16px', fontWeight: 600, letterSpacing: '0.1em', color: 'var(--ink-label)' }}>CAMERA // {camera.source || 'LIVE'}</span>
         <button type="button" onClick={() => send({ type: 'camera.toggle' })} aria-label="Close the camera" style={iconBtn}><CloseIcon /></button>
       </div>
-      <div style={{ flex: 1, position: 'relative', minHeight: 0, background: 'repeating-linear-gradient(135deg, rgba(143,208,255,0.06) 0px, rgba(143,208,255,0.06) 12px, transparent 12px, transparent 24px)' }}>
-        <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '0 32px', textAlign: 'center' }}>
-          <span style={{ fontSize: 13, lineHeight: '20px' }}>{problem ? 'No camera picture' : 'Starting the camera'}</span>
-          {problem && <span style={{ fontSize: 12, lineHeight: '18px', color: 'var(--ink-label)' }}>{problem}</span>}
+      {problem && (
+        <div style={{ position: 'absolute', left: 420, top: 400, width: 600, zIndex: 4, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, textAlign: 'center' }}>
+          <span style={{ fontSize: 13, lineHeight: '20px' }}>No camera picture</span>
+          <span style={{ fontSize: 12, lineHeight: '18px', color: 'var(--ink-label)' }}>{problem}</span>
         </div>
-        {!problem && (
-          <img src={`/api/camera.mjpg?t=${opened}`} alt="" onError={failed}
-            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)' }} />
-        )}
-      </div>
-    </div>
+      )}
+    </>
   );
 }
 

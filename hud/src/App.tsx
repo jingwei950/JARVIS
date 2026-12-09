@@ -4,7 +4,7 @@ import { useHud } from './store';
 import { Reticle } from './reticle/Reticle';
 import { ChipRow } from './components/ChipRow';
 import { BottomLine } from './components/BottomLine';
-import { CameraCard, ConfirmBanner, HistoryPanel, LookMenu } from './components/Panels';
+import { CameraBackdrop, CameraCard, ConfirmBanner, HistoryPanel, LookMenu } from './components/Panels';
 import { PluginsPanel, RoutinesPanel } from './components/ManagePanels';
 import { MOTION, ReportLayer, type ReportHandle, TaskCard } from './components/Report';
 import { Player } from './components/Player';
@@ -51,6 +51,7 @@ export default function App() {
   const panel = useHud((s) => s.panel);
   const hud = useHud((s) => s.settings.hud) || {};
   const state = useHud((s) => s.state);
+  const cameraOpen = useHud((s) => s.camera.open);
   const report = useRef<ReportHandle>(null);
   const [audioReady, setAudioReady] = useState(false);
   const soundOn = audioReady ? !!hud.sound : null;
@@ -78,8 +79,11 @@ export default function App() {
         style={{
           position: 'absolute', left: '50%', top: '50%', width: 1440, height: 900, marginLeft: -720, marginTop: -450,
           transform: `scale(${scale})`, transformOrigin: '50% 50%', color: 'var(--ink)', fontFamily: 'var(--font-mono)',
+          ...(cameraOpen ? { background: 'var(--ground)' } : {}),
         }}
       >
+        {/* The live camera sits under the reticle, whose dark canvas then blends in as light only */}
+        <CameraBackdrop />
         <Reticle scale={scale} />
         <h1 style={{ position: 'absolute', width: 1, height: 1, margin: 0, overflow: 'hidden', clipPath: 'inset(50%)', whiteSpace: 'nowrap' }}>JARVIS HUD</h1>
         <ChipRow soundOn={soundOn} onSound={toggleSound} onTidy={() => report.current?.tidy()} onClear={() => { send({ type: 'interrupt' }); useHud.getState().apply({ type: 'hud.clear' }); useHud.getState().setPanel(null); }} />

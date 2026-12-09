@@ -167,7 +167,14 @@ export const useHud = create<HudStore>((set, get) => ({
         }
         return;
       case 'hud.media':
-        if (e.kind === 'camera') set({ camera: { open: !!e.open, source: String(e.source || '') } });
+        if (e.kind === 'camera') {
+          // The camera fills the screen: the widgets and any open panel make way for it first.
+          if (e.open && !get().camera.open) {
+            if (get().cards.length) get().apply({ type: 'hud.clear' });
+            set({ panel: null });
+          }
+          set({ camera: { open: !!e.open, source: String(e.source || '') } });
+        }
         if (e.kind === 'player') {
           if (e.cmd) set({ playerCmd: { ...(e as unknown as PlayerCmd), n: (get().playerCmd?.n || 0) + 1 } });
           else if (e.open) set({ player: e as unknown as PlayerInfo, playerCmd: null });

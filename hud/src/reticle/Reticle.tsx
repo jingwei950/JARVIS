@@ -27,6 +27,7 @@ export function Reticle({ scale }: { scale: number }) {
   const hasCards = useHud((s) => s.cards.length > 0);
   const task = useHud((s) => s.task);
   const camera = useHud((s) => s.camera.open || !!s.player);
+  const cameraLive = useHud((s) => s.camera.open);
   const settings = useHud((s) => s.settings);
 
   useEffect(() => {
@@ -65,7 +66,7 @@ export function Reticle({ scale }: { scale: number }) {
         ref={canvas}
         role="img"
         aria-label="The JARVIS centre visual: it rests as a flat reticle, comes alive when you talk, and docks at the bottom right while a report or the camera is showing"
-        style={{ position: 'absolute', left: 0, top: 0, width: 1440, height: 900, display: 'block', pointerEvents: 'none' }}
+        style={{ position: 'absolute', left: 0, top: 0, width: 1440, height: 900, display: 'block', pointerEvents: 'none', mixBlendMode: cameraLive ? 'screen' : 'normal' }}
       />
       {noGL && (
         <div style={{ position: 'absolute', left: 500, top: 400, width: 440, textAlign: 'center', fontSize: 13, lineHeight: '20px', color: 'var(--ink-label)' }}>
