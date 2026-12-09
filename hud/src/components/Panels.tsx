@@ -126,17 +126,18 @@ export function CameraBackdrop() {
       .then((j) => setProblem(String(j.error || 'The camera stopped.')))
       .catch(() => setProblem('The camera stopped.'));
   };
-  const fade = 'radial-gradient(ellipse 58% 64% at 50% 50%, #000 60%, rgba(0,0,0,0.5) 82%, transparent 100%)';
+  // Edges fade on an eased curve, sides and top/bottom separately (intersected), so there is no line
+  // where the fade starts: the middle stays fully clear.
+  const ease = (dir: string) => `linear-gradient(${dir}, transparent 0%, rgba(0,0,0,0.08) 3%, rgba(0,0,0,0.25) 7%, rgba(0,0,0,0.5) 12%, rgba(0,0,0,0.75) 17%, rgba(0,0,0,0.92) 22%, #000 27%, #000 73%, rgba(0,0,0,0.92) 78%, rgba(0,0,0,0.75) 83%, rgba(0,0,0,0.5) 88%, rgba(0,0,0,0.25) 93%, rgba(0,0,0,0.08) 97%, transparent 100%)`;
+  const fade = `${ease('to right')}, ${ease('to bottom')}`;
   return (
     <div aria-hidden="true" style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
       {!problem && (
         <img src={`/api/camera.mjpg?t=${opened}`} alt="" onLoad={() => setLive(true)} onError={failed}
           style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)',
-            WebkitMaskImage: fade, maskImage: fade,
+            WebkitMaskImage: fade, maskImage: fade, WebkitMaskComposite: 'source-in', maskComposite: 'intersect',
             opacity: live ? 1 : 0, transition: 'opacity 0.6s ease-out' }} />
       )}
-      {/* a cool wash at the edges only; the middle stays clear */}
-      <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(ellipse 58% 64% at 50% 50%, transparent 60%, rgba(20,34,56,0.3) 85%, rgba(5,7,11,0.7) 100%)' }} />
     </div>
   );
 }
