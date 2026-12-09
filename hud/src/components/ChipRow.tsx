@@ -47,6 +47,8 @@ export function ChipRow({ soundOn, onSound, onTidy, onClear }: {
   const connected = useHud((s) => s.connected);
   const file = useHud((s) => s.file.name);
   const maximised = useHud((s) => s.maximised);
+  const agents = useHud((s) => s.agents);
+  const crew = useHud((s) => s.crew);
   useEffect(() => {
     const sync = () => { if (!(window as unknown as { pywebview?: unknown }).pywebview) useHud.setState({ maximised: !!document.fullscreenElement }); };
     document.addEventListener('fullscreenchange', sync);
@@ -57,6 +59,16 @@ export function ChipRow({ soundOn, onSound, onTidy, onClear }: {
     <div style={{ position: 'absolute', right: 48, top: 28, zIndex: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
       {!connected && (
         <span style={{ paddingRight: 8, fontSize: 11, letterSpacing: '0.08em', color: 'var(--ink-muted)' }}>RECONNECTING</span>
+      )}
+      {crew.items.length > 0 && (
+        <Chip active={!!crew.view} onClick={() => useHud.setState({ crew: { ...crew, view: crew.view ? '' : 'crew' } })} label="Your agents">
+          CREW {crew.items.length}
+        </Chip>
+      )}
+      {crew.items.length === 0 && agents.items.length > 0 && (
+        <Chip active={agents.open} onClick={() => send({ type: agents.open ? 'agents.close' : 'agents.open' })} label="Multi-agent mode">
+          AGENTS {agents.items.filter((a) => a.status === 'running').length || ''}
+        </Chip>
       )}
       <Chip active={panel === 'history'} onClick={() => setPanel(panel === 'history' ? null : 'history')}>
         HISTORY

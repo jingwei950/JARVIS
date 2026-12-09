@@ -10,6 +10,8 @@ import { MOTION, ReportLayer, type ReportHandle, TaskCard } from './components/R
 import { Player } from './components/Player';
 import { FilePanel } from './components/FilePanel';
 import { BoardPanel } from './components/Board';
+import { AgentsLayer } from './components/Agents';
+import { CrewLayer } from './components/Crew';
 import { SetupPanel } from './components/SetupPanel';
 import { ClipboardBar } from './components/ClipboardBar';
 import { play, setSoundEnabled, unlockSound } from './lib/sound';
@@ -90,6 +92,8 @@ export default function App() {
         <TaskCard />
         <Player />
         <BoardPanel />
+        <AgentsLayer />
+        <CrewLayer />
         <ClipboardBar />
         <ReportLayer ref={report} motion={motion} />
         <CameraCard />

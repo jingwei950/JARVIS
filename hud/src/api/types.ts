@@ -71,6 +71,8 @@ export interface TaskInfo {
 }
 
 export type ServerEvent =
+  | { type: 'crew'; agents: CrewAgent[] }
+  | { type: 'agents'; open: boolean; agents: AgentInfo[]; done_today?: number }
   | { type: 'snapshot'; sticky: Record<string, ServerEvent>; history: Record<string, ServerEvent[]> }
   | { type: 'state'; state: JarvisState; reason?: string; muted: boolean; asleep: boolean }
   | { type: 'mic'; muted: boolean }
@@ -112,7 +114,7 @@ export interface PluginInfo {
   settings: { namespace: string; title: string; fields: PluginField[]; action: string | null } | null;
 }
 
-export interface HudSettings { look?: string; accent?: string; sound?: boolean; cards_from?: 'edges' | 'centre' }
+export interface HudSettings { agents_layout?: AgentsLayout; look?: string; accent?: string; sound?: boolean; cards_from?: 'edges' | 'centre' }
 export interface Settings { assistant_name?: string; user_name?: string; hud?: HudSettings; [k: string]: unknown }
 
 export type Command =
@@ -147,7 +149,8 @@ export type Command =
   | { type: 'plugin.config' | 'plugin.test'; namespace: string; values: Record<string, unknown> }
   | { type: 'routine.toggle'; id: string; enabled: boolean }
   | { type: 'routine.run' | 'routine.remove'; id: string }
-  | { type: 'routines.quiet'; between: string };
+  | { type: 'routines.quiet'; between: string }
+  | { type: 'agent.approve' | 'agent.cancel'; id: string } | { type: 'agents.close' } | { type: 'agents.open' };
 
 export interface PlayerInfo { open: boolean; media: 'video' | 'image'; src: string; audio?: string; title?: string; muted?: boolean; seq: number }
 export interface PlayerCmd { n: number; cmd: 'mute' | 'seek' | 'pause'; muted?: boolean; seconds?: number; relative?: boolean; paused?: boolean }
@@ -184,3 +187,45 @@ export interface EngineInfo {
   mode: string; gemini_key: boolean; pipeline: Record<string, string>; sidecar: string; sidecar_first: boolean; coding: string;
   services: Record<'stt' | 'llm' | 'tts', Service[]>; note: string; test: { sid: string; ok: boolean; msg: string; items?: string[] } | null;
 }
+
+/** One Claude Code session that JARVIS started on this computer (multi-agent mode). */
+export type AgentStatus = 'awaiting' | 'queued' | 'running' | 'done' | 'failed' | 'stopped';
+export const AGENT_PHASES = ['read', 'plan', 'edit', 'test', 'ship'] as const;
+export type AgentPhase = (typeof AGENT_PHASES)[number];
+export interface AgentInfo {
+  id: string;              // "A-01"
+  title: string;           // a short name for the job: "WEATHER CARD"
+  brief: string;           // the coding brief JARVIS wrote from what you said
+  repo: string;            // folder name of the project
+  branch: string;
+  status: AgentStatus;
+  phase: AgentPhase;
+  action: string;          // what Claude is doing right now: "EDIT hud/src/App.tsx"
+  started: number;         // unix seconds; 0 until it runs
+  seconds: number;         // run time so far (or in total once finished)
+  files: number; added: number; removed: number;
+  tests: { passed: number; total: number } | null;
+  tokens: number;
+  cost: number;            // estimated USD, as Claude Code reports it
+  steps: { t: number; tool: string; detail: string }[];  // the last few tool calls, newest last
+  result: string;          // Claude's own summary once finished, or the error
+  pr: string;              // pull request number, when one was opened
+}
+
+export type AgentsLayout = 'orbit' | 'lanes' | 'satellites' | 'deck';
+
+/** A personal agent JARVIS made for the user: its own name, job and colour. */
+export type CrewRole = 'calendar' | 'email' | 'coding' | 'home' | 'research' | 'custom';
+export interface CrewAgent {
+  id: string;
+  name: string;            // the user's name for it: "CHRONO"
+  role: CrewRole;
+  color: string;           // the user's colour for it
+  status: 'idle' | 'working' | 'needs';
+  now: string;             // what it is doing, or its last result
+  facts: [string, string][];
+  uses: string[];          // the tools and plugins it may use
+  instructions: string;
+  log: { t: number; text: string }[];
+}
+export const CREW_COLORS = ['#ff3d6e', '#4c9bff', '#ffb000', '#3de0a8', '#a57bff', '#3dd9f5'];

@@ -37,6 +37,11 @@ class Assistant:
         self.engine: Any = None
         self._confirms: dict[str, asyncio.Future[bool]] = {}
         self._tasks: list[asyncio.Task[Any]] = []
+        # Coding agents: Claude Code sessions shown in multi-agent mode.
+        from jarvis.agents import AgentManager, set_manager
+
+        self.agents = AgentManager(self.bus.emit, self.say, lambda: self.settings.get("agents", {}) or {})
+        set_manager(self.agents)
         self._wire_commands()
 
     # --- state -----------------------------------------------------------------------
@@ -128,6 +133,10 @@ class Assistant:
         on("hud.open", self._to_engine)
         on("hud.collapse", self._to_engine)
         on("window.maximise", self._on_maximise)
+        on("agent.approve", lambda m: self.agents.approve(str(m.get("id", ""))))
+        on("agent.cancel", lambda m: self.agents.cancel(str(m.get("id", ""))))
+        on("agents.close", lambda m: self.agents.show(False))
+        on("agents.open", lambda m: self.agents.show(True))
         # The ROUTINES and PLUGINS panels: the engine that owns them answers.
         for cmd in ("tasks.refresh", "task.open", "task.cancel", "memory.refresh", "memory.forget",
                     "prefs.refresh", "pref.set", "voice.refresh", "voice.set", "voice.test",

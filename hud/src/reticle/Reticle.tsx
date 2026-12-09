@@ -29,6 +29,14 @@ export function Reticle({ scale }: { scale: number }) {
   const camera = useHud((s) => s.camera.open || !!s.player);
   const cameraLive = useHud((s) => s.camera.open);
   const settings = useHud((s) => s.settings);
+  const focus = useHud((s) => s.crew.items.find((c) => c.id === s.crew.view));
+  const agentsDock = useHud((s) => {
+    const v = s.crew.view;
+    const f = s.crew.items.find((c) => c.id === v);
+    if (v === 'new' || (f && f.role !== 'coding')) return true;     // an agent's own view fills the screen
+    const board = (s.agents.open && !v) || f?.role === 'coding';
+    return board && (s.agentsLayout || s.settings.hud?.agents_layout) === 'lanes';
+  });
 
   useEffect(() => {
     if (!canvas.current) return;
@@ -53,13 +61,13 @@ export function Reticle({ scale }: { scale: number }) {
     const look = (LOOKS as string[]).includes(hud.look || '') ? (hud.look as Look) : 'reticle';
     engine.current?.set({
       vis: visFor(state, state === 'speaking'),
-      dock: hasCards || !!task || camera || state === 'working' || state === 'report' || state === 'camera',
-      accent: hud.accent || '#FF3D6E',
-      word: (settings.assistant_name || 'JARVIS').toUpperCase(),
+      dock: agentsDock || hasCards || !!task || camera || state === 'working' || state === 'report' || state === 'camera',
+      accent: focus?.color || hud.accent || '#FF3D6E',
+      word: (focus?.name || settings.assistant_name || 'JARVIS').toUpperCase(),
       look,
       plain: cameraLive,
     });
-  }, [state, hasCards, task, camera, cameraLive, settings]);
+  }, [state, hasCards, task, camera, cameraLive, settings, agentsDock, focus]);
 
   return (
     <>

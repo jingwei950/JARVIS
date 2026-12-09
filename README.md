@@ -57,6 +57,25 @@ Voice settings: `voice_name` (Charon, Puck, Kore, Fenrir, Aoede), `push_to_talk_
 
 Keys in the HUD: Ctrl+Space push-to-talk, F4 mute, Esc interrupt, F11 fullscreen.
 
+### Coding agents (multi-agent mode)
+
+Ask JARVIS for coding work ("add a forecast row to the weather card") and it writes a brief for
+Claude Code and shows it as an agent card waiting for your OK. Say "go ahead" or tap GO AHEAD and
+it starts a Claude Code session (`claude -p`, streaming its progress) in its own git worktree
+under `~/.jarvis/worktrees/`, on a `jarvis/...` branch, so several agents can work in parallel
+without touching your checkout. The HUD's multi-agent mode follows each one through READ, PLAN,
+EDIT, TEST and SHIP; the AGENTS chip opens it. Layouts: ORBIT, LANES, SATELLITES, DECK.
+
+Needs Claude Code installed and signed in. Optional settings in `config/settings.json`:
+
+```json
+{ "agents": { "max_parallel": 3, "permission_mode": "auto", "model": "",
+              "projects_dir": "~/side-project", "ship": "pr" } }
+```
+
+`ship: "pr"` commits, pushes and opens a pull request; `"commit"` only commits. Open
+`http://127.0.0.1:7400/?agents=demo` (or `npm run dev` then `?agents=demo`) to see sample agents.
+
 ## Status
 
 Done: step 1 (plugin SDK, server, HUD, demo engine) and step 2 (the Gemini Live voice loop:
