@@ -470,6 +470,14 @@ class HudUI:
                 self._last, self._last_at = self._shown, time.monotonic()
             self._shown, self._expanded, self._plain = [], "", {}
 
+    def clear_cards(self) -> int:
+        """Take every widget off the HUD now ("dismiss the widgets"), the same way going to sleep
+        does. Returns how many were up."""
+        with self._wlock:
+            n = len(self._shown)
+        self.bus.emit("hud.clear", {})
+        return n
+
     def hud_shown(self, m: dict[str, Any]) -> None:
         """The HUD's own list of the widgets still up (it closes them itself after two minutes)."""
         if time.monotonic() - self._report_at < 1.5:
@@ -557,7 +565,8 @@ class HudUI:
         with self._wlock:
             self._plain[cid] = plain
             self._expanded = self._focus = cid
-        art = articles.read(str(plain.get("url") or ""))
+        art = articles.read_story(str(plain.get("url") or ""), str(plain.get("title") or ""),
+                                  str(plain.get("source") or ""))
         art["source"] = art.get("source") or plain.get("source") or ""
         with self._wlock:
             still = self._expanded == cid
@@ -838,7 +847,29 @@ class HudUI:
 
     def start_camera_stream(self, *args: Any, **kwargs: Any) -> None:
         self.camera_open = True
-        self.bus.emit("hud.media", {"kind": "camera", "open": True})
+        self.bus.emit("hud.media", {"kind": "camera", "open": True, "source": self._camera_label()})
+
+    @staticmethod
+    def _camera_label() -> str:
+        try:
+            from core import cameras
+
+            return cameras.label(cameras.current())
+        except Exception:
+            return ""
+
+    def select_camera(self, said: str) -> dict[str, Any] | None:
+        """Switch to the camera the words name ("iphone", "macbook", a device's name);
+        the live view moves to it if it is open. None: no camera of that name."""
+        from core import cameras
+
+        cam = cameras.find(said)
+        if cam is None:
+            return None
+        cameras.use(cam)
+        if self.camera_open:
+            self.bus.emit("hud.media", {"kind": "camera", "open": True, "source": cameras.label(cam)})
+        return cam
 
     def stop_camera_stream(self, *args: Any, **kwargs: Any) -> None:
         self.camera_open = False
@@ -996,6 +1027,8 @@ class Panels:
         self.bus.emit("voice", {
             "assistant_name": cm.get_assistant_name(), "user_name": cm.get_user_name(),
             "voice": cm.get_voice(), "voices": list(cm.AVAILABLE_VOICES),
+            "language": cm.get_language(),
+            "languages": [{"id": k, "label": v} for k, v in cm.LANGUAGES.items()],
             "input": cm.get_input_device(), "output": cm.get_output_device(),
             "inputs": [str(d) for d in inputs], "outputs": [str(d) for d in outputs],
             "note": note, "test": test or None})
@@ -1014,6 +1047,9 @@ class Panels:
             if m.get("voice") and m["voice"] != cm.get_voice():
                 cm.save_voice(str(m["voice"]))
                 changed_voice = True
+            if m.get("language") and m["language"] != cm.get_language():
+                cm.save_language(str(m["language"]))
+                changed_voice = True  # the language rule is baked into the session too
             if "input" in m and str(m["input"]) != cm.get_input_device():
                 cm.save_input_device(str(m["input"]))
                 changed_dev = True
@@ -1022,7 +1058,7 @@ class Panels:
                 changed_dev = True
             if ui is not None and changed_voice:
                 ui.on_voice_change()
-                note = "Saved. Reconnecting with the new voice…"
+                note = "Saved. Reconnecting with the new voice and language…"
             elif ui is not None and changed_dev:
                 ui.on_audio_device_change()
                 note = "Saved. Reopening the microphone and speaker…"
@@ -1587,6 +1623,11 @@ class LegacyEngine(Engine):
         if kind in ("media.state", "media.closed"):
             ui.media_report(m)
             return
+        if kind == "camera.select":  # the camera card's camera list
+            cam = await asyncio.to_thread(ui.select_camera, str(m.get("name", "")))
+            if cam is None:
+                ui.bus.emit("log", {"text": f"No camera called {m.get('name', '')!r} is connected."})
+            return
         if kind == "camera.toggle":  # the camera card's close button
             if getattr(ui, "camera_open", False):
                 ui.stop_camera_stream()
@@ -1621,7 +1662,7 @@ class LegacyEngine(Engine):
                 ui.on_wake_manual()
         elif kind == "settings.changed":
             keys = set(m.get("keys", []))
-            if "voice_name" in keys:
+            if keys & {"voice_name", "language"}:
                 ui.on_voice_change()
             if keys & {"input_device", "output_device"}:
                 ui.on_audio_device_change()

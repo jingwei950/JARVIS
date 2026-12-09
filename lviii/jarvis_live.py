@@ -75,6 +75,7 @@ from memory.config_manager     import (
     get_brief_enabled, get_media_resolution, get_proactive_audio_enabled,
     get_push_to_talk_enabled, get_thinking_enabled, get_turn_tuning, get_voice,
     get_wake_word_enabled, save_wake_word_enabled,    get_input_device, get_output_device,
+    LANGUAGES, get_language, language_rule, save_language,
 )
 from core                     import gemini as _gemini
 from core.plugin_loader        import discover_plugins
@@ -400,7 +401,8 @@ TOOL_DECLARATIONS = [
             "look at camera, analyze my screen, etc. "
             "You have NO visual ability without this tool. "
             "After the image is captured it is sent directly to you — describe what you see and answer the user's question. "
-            "When using camera: the live view stays open until user says close it or calls close_camera."
+            "When using camera: the live view stays open until user says close it or calls close_camera. "
+            "To highlight, box, focus on, zoom into or read small text on objects in the camera view, use camera_focus instead."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -460,6 +462,28 @@ TOOL_DECLARATIONS = [
             "type": "OBJECT",
             "properties": {},
         }
+    },
+    {
+        "name": "set_language",
+        "description": (
+            "Changes which language(s) the assistant speaks, saved for good. Call only when "
+            "the user explicitly asks to always/only speak a language or to change the "
+            "language setting ('only speak English', '以后只说中文', 'speak English and "
+            "Chinese'). Only English and Chinese are available: for any other language, do "
+            "not call this; say it is not supported. NOT needed to just answer one question "
+            "in the other language while both are allowed."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "language": {
+                    "type": "STRING",
+                    "enum": ["en", "zh", "en_zh"],
+                    "description": "en = English only, zh = Mandarin Chinese only, en_zh = both",
+                },
+            },
+            "required": ["language"],
+        },
     },
     {
         "name": "shutdown_jarvis",
@@ -1159,6 +1183,7 @@ class JarvisLive:
             memory = load_memory()
             lang_e = memory.get("identity", {}).get("language", {})
             lang   = (lang_e.get("value", "") if isinstance(lang_e, dict) else str(lang_e)).strip() or "English"
+            lang   = {"en": "English", "zh": "Mandarin Chinese"}.get(get_language(), lang)  # a locked language wins
             for alert in alerts:
                 if not self.session:
                     return
@@ -1253,6 +1278,17 @@ class JarvisLive:
         self._reconnect_reason = reason
         if loop and ev is not None:
             loop.call_soon_threadsafe(ev.set)
+
+    async def _reconnect_after_reply(self, reason: str) -> None:
+        """Rebuild the session once the current spoken reply has finished, so a
+        setting baked into the session (like the language rule) takes effect
+        without cutting off the confirmation."""
+        try:
+            if self._turn_done_event:
+                await asyncio.wait_for(self._turn_done_event.wait(), timeout=10.0)
+        except Exception:
+            pass
+        self.request_reconnect(keep_context=False, reason=reason)
 
     def _on_voice_change(self):
         """Voice picker applied.
@@ -1587,6 +1623,10 @@ class JarvisLive:
         if mem_str:
             parts.append(mem_str)
         parts.append(sys_prompt)
+        # Last, so it is the final word on language — prompt.txt and memory
+        # both say "reply in the user's language", which is what let a
+        # mis-heard accent pull JARVIS into a third language.
+        parts.append(language_rule())
 
         cfg = dict(
             response_modalities=["AUDIO"],
@@ -1809,6 +1849,21 @@ class JarvisLive:
                 else:
                     result = ("Going to sleep once this reply has been spoken. Say one short goodnight "
                               "line only. Do not explain how to wake you and ask nothing.")
+
+            elif name == "set_language":
+                lang = str(args.get("language", "")).strip()
+                if lang not in LANGUAGES:
+                    result = "Only English (en), Chinese (zh) or both (en_zh) are available."
+                elif lang == get_language():
+                    result = f"Already set to {LANGUAGES[lang]}. Nothing changed."
+                else:
+                    await asyncio.to_thread(save_language, lang)
+                    self.ui.write_log(f"SYS: Language set to {LANGUAGES[lang]}.")
+                    if self._turn_done_event:
+                        self._turn_done_event.clear()
+                    self._keep_task(asyncio.create_task(self._reconnect_after_reply("language")))
+                    result = (f"Saved: {LANGUAGES[lang]}. Confirm in one short sentence, in the "
+                              f"new language. The session restarts right after, so ask nothing.")
 
             elif name == "shutdown_jarvis":
                 self.ui.write_log("SYS: Shutdown requested.")
@@ -2615,6 +2670,7 @@ class JarvisLive:
                         memory = load_memory()
                         lang_e = memory.get("identity", {}).get("language", {})
                         lang   = (lang_e.get("value", "") if isinstance(lang_e, dict) else str(lang_e)).strip() or "English"
+                        lang   = {"en": "English", "zh": "Mandarin Chinese"}.get(get_language(), lang)  # a locked language wins
                         for alert in alerts:
                             msg = (
                                 f"{alert}\n\n"

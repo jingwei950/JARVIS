@@ -3,6 +3,8 @@ import { send } from '../api/socket';
 import { useHud } from '../store';
 import { LOOKS } from '../reticle/engine';
 import { ACCENTS } from '../theme/tokens';
+import { CameraMenu, ChevronIcon } from './CameraControls';
+import { FocusBoxes, FOCUS_MOVE, toStage, viewTransform, zoomTo, type Frame } from './CameraFocus';
 
 export const panelBox = {
   position: 'absolute' as const, right: 48, top: 74, zIndex: 7, boxSizing: 'border-box' as const,
@@ -110,12 +112,17 @@ export function ConfirmBanner() {
   );
 }
 
-/** The live camera, full screen behind the HUD, its edges fading into the dark. */
+/** The live camera, full screen behind the HUD, its edges fading into the dark. Objects JARVIS picks out
+ * get boxes over it, and it can zoom in on them (CameraFocus.tsx). */
 export function CameraBackdrop() {
   const open = useHud((s) => s.camera.open);
+  // The MacBook camera faces you, so it is shown as a mirror; the iPhone's back camera is not.
+  const mirror = useHud((s) => s.camera.source) !== 'IPHONE';
+  const focus = useHud((s) => s.focus);
   const [opened, setOpened] = useState(0);
   const [live, setLive] = useState(false);
   const [problem, setProblem] = useState('');
+  const [frame, setFrame] = useState<Frame>({ w: 16, h: 9 });
   useEffect(() => {
     if (open) { setOpened(Date.now()); setLive(false); setProblem(''); }
   }, [open]);
@@ -126,26 +133,44 @@ export function CameraBackdrop() {
       .then((j) => setProblem(String(j.error || 'The camera stopped.')))
       .catch(() => setProblem('The camera stopped.'));
   };
+  const view = zoomTo(focus.zoom ? toStage(focus.zoom, frame, mirror) : null);
   // Edges fade on an eased curve, sides and top/bottom separately (intersected), so there is no line
-  // where the fade starts: the middle stays fully clear.
+  // where the fade starts: the middle stays fully clear. The fade stays put while the picture zooms.
   const ease = (dir: string) => `linear-gradient(${dir}, transparent 0%, rgba(0,0,0,0.08) 3%, rgba(0,0,0,0.25) 7%, rgba(0,0,0,0.5) 12%, rgba(0,0,0,0.75) 17%, rgba(0,0,0,0.92) 22%, #000 27%, #000 73%, rgba(0,0,0,0.92) 78%, rgba(0,0,0,0.75) 83%, rgba(0,0,0,0.5) 88%, rgba(0,0,0,0.25) 93%, rgba(0,0,0,0.08) 97%, transparent 100%)`;
   const fade = `${ease('to right')}, ${ease('to bottom')}`;
   return (
     <div aria-hidden="true" style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
       {!problem && (
-        <img src={`/api/camera.mjpg?t=${opened}`} alt="" onLoad={() => setLive(true)} onError={failed}
-          style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)',
-            WebkitMaskImage: fade, maskImage: fade, WebkitMaskComposite: 'source-in', maskComposite: 'intersect',
-            opacity: live ? 1 : 0, transition: 'opacity 0.6s ease-out' }} />
+        <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', WebkitMaskImage: fade, maskImage: fade, WebkitMaskComposite: 'source-in', maskComposite: 'intersect',
+          opacity: live ? 1 : 0, transition: 'opacity 0.6s ease-out' }}>
+          <div style={{ position: 'absolute', inset: 0, transformOrigin: '0 0', transform: viewTransform(view), transition: `transform ${FOCUS_MOVE}` }}>
+            <img src={`/api/camera.mjpg?t=${opened}`} alt="" onError={failed}
+              onLoad={(e) => {
+                setLive(true);
+                const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
+                if (w && h && (w !== frame.w || h !== frame.h)) setFrame({ w, h });
+              }}
+              style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', transform: mirror ? 'scaleX(-1)' : 'none' }} />
+          </div>
+        </div>
       )}
+      {!problem && live && <FocusBoxes boxes={focus.boxes} frame={frame} mirror={mirror} view={view} />}
     </div>
   );
 }
 
-/** The camera's label and close button, and why there is no picture when there isn't one. */
+/** The camera's label (which opens the list of cameras) and close button, and why there is no picture when there isn't one. */
 export function CameraCard() {
   const camera = useHud((s) => s.camera);
   const [problem, setProblem] = useState('');
+  const [menu, setMenu] = useState(false);
+  useEffect(() => { if (!camera.open) setMenu(false); }, [camera.open]);
+  useEffect(() => {
+    if (!menu) return;
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenu(false); };
+    window.addEventListener('keydown', esc);
+    return () => window.removeEventListener('keydown', esc);
+  }, [menu]);
   useEffect(() => {
     if (!camera.open) { setProblem(''); return; }
     const t = setInterval(() => {
@@ -156,9 +181,14 @@ export function CameraCard() {
   if (!camera.open) return null;
   return (
     <>
-      <div className="in" style={{ position: 'absolute', left: 40, top: 32, zIndex: 4, display: 'flex', alignItems: 'center', gap: 4, border: '1px solid rgba(143,208,255,0.45)', background: 'rgba(5,9,15,0.6)', paddingLeft: 14 }}>
-        <span style={{ fontSize: 11, lineHeight: '16px', fontWeight: 600, letterSpacing: '0.1em', color: 'var(--ink-label)' }}>CAMERA // {camera.source || 'LIVE'}</span>
+      <div className="in" style={{ position: 'absolute', left: 40, top: 32, zIndex: 6, display: 'flex', alignItems: 'center', gap: 4, border: '1px solid rgba(143,208,255,0.45)', background: 'rgba(5,9,15,0.6)' }}>
+        <button type="button" onClick={() => setMenu(!menu)} aria-haspopup="menu" aria-expanded={menu} aria-label={`Camera: ${camera.source || 'live'}. Choose the camera`}
+          style={{ display: 'flex', alignItems: 'center', gap: 8, height: 44, padding: '0 6px 0 14px', border: 0, background: 'transparent', color: 'var(--ink-label)', fontSize: 11, lineHeight: '16px', fontWeight: 600, letterSpacing: '0.1em' }}>
+          <span>CAMERA // {camera.source || 'LIVE'}</span>
+          <ChevronIcon up={menu} />
+        </button>
         <button type="button" onClick={() => send({ type: 'camera.toggle' })} aria-label="Close the camera" style={iconBtn}><CloseIcon /></button>
+        {menu && <CameraMenu onClose={() => setMenu(false)} />}
       </div>
       {problem && (
         <div style={{ position: 'absolute', left: 420, top: 400, width: 600, zIndex: 4, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, textAlign: 'center' }}>

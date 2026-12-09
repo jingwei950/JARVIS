@@ -23,6 +23,13 @@ def news_widget(parameters: dict, player=None) -> str:
     if player is None or not hasattr(player, "find_card") or type(player).__name__ != "HudUI":
         return outcome.failed("news_widget", "there is no HUD with widgets to point at")
 
+    if action in ("dismiss", "dismiss_all", "clear", "clear_all", "close_all", "hide"):
+        n = player.clear_cards()
+        if not n:
+            return outcome.done("news_widget", note="nothing was on screen; say so in a few words")
+        return outcome.done("news_widget", dismissed=n,
+                            note="every widget is off the screen; acknowledge in a few words only")
+
     card, cards = player.find_card(which)
     if not cards:
         return outcome.failed("news_widget", "no news or web-result widgets are on screen right now",
@@ -49,6 +56,9 @@ def news_widget(parameters: dict, player=None) -> str:
     head = f"{art.get('title') or title}\n{art.get('source') or ''} {art.get('published') or ''}".strip()
     facts = {"story": title, "note": "the full article is now open in a focus view in the middle of the screen; tell the user "
              "about it in a few spoken sentences, and they can say 'open it' to read it in the browser"}
+    if art.get("via"):
+        facts["shown_from"] = (f"{art['via']} (the original page couldn't be read, so this is the same story "
+                               "from another source; mention that briefly)")
     if art.get("error"):
         facts["problem"] = art["error"]
     return outcome.done("news_widget", **facts) + "\n" + outcome.untrusted("web", f"{head}\n\n{text}")
@@ -63,13 +73,16 @@ TOOL = {
         "'open it', 'open the third one in the browser' — instead of searching again. "
         "action 'expand' (default) opens that widget in a focus view over the HUD with the full article and returns its text "
         "so you can tell the user about it; 'open' opens the article in the user's default web browser; "
-        "'close' closes that focus view ('close it', 'go back') and shrinks the widget back. which: the number ('2'), an ordinal ('second', "
+        "'close' closes that focus view ('close it', 'go back') and shrinks the widget back; "
+        "'dismiss' takes EVERY widget off the screen at once (news, web results, weather and the rest), "
+        "for 'dismiss the widgets', 'dismiss what's on the screen', 'clear the screen', 'get rid of these', "
+        "in any language: call it at once and reply in a few words. which:  the number ('2'), an ordinal ('second', "
         "'last'), words from its headline, or empty for the one just discussed."
     ),
     "parameters": {
         "type": "OBJECT",
         "properties": {
-            "action": {"type": "STRING", "description": "expand | open | close"},
+            "action": {"type": "STRING", "description": "expand | open | close | dismiss"},
             "which": {"type": "STRING",
                       "description": "Which widget: '2', 'second', 'last', words from the headline, or empty for the one just discussed"},
         },

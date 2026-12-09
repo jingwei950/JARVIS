@@ -213,3 +213,111 @@ def read(url: str, timeout: float = 8.0) -> dict[str, Any]:
             out["paragraphs"] = [html.unescape(desc)]
         out["error"] = "the page didn't give its text (it may be behind a paywall or need JavaScript)"
     return out
+
+
+# --- when the page can't be read: the same story from somewhere that can ---------------------
+
+GOOD_CHARS = 800      # less than this (a paywall's first lines, a cookie wall) counts as unread
+ALT_TRIES = 4
+_WORD = re.compile(r"[a-z0-9]{3,}")
+
+
+def _chars(art: dict[str, Any]) -> int:
+    return sum(len(p) for p in art.get("paragraphs") or [] if not p.startswith("## "))
+
+
+def good(art: dict[str, Any]) -> bool:
+    return _chars(art) >= GOOD_CHARS
+
+
+def _host(url: str) -> str:
+    m = re.match(r"https?://(?:www\.)?([^/]+)", url or "")
+    return m.group(1).lower() if m else ""
+
+
+def _overlap(a: str, b: str) -> float:
+    wa, wb = set(_WORD.findall(a.lower())), set(_WORD.findall(b.lower()))
+    return len(wa & wb) / max(1, min(len(wa), len(wb))) if wa and wb else 0.0
+
+
+def _search(title: str) -> list[dict[str, Any]]:
+    """Other reports of a headline (DuckDuckGo / Google News, then a web search)."""
+    try:
+        from actions import web_search as ws  # the vendored LVIII module (lviii/ is on sys.path)
+    except Exception as e:  # noqa: BLE001
+        log.info("alternates: %s", e)
+        return []
+    out: list[dict[str, Any]] = []
+    for fetch in (ws.news_results, ws.search_results):
+        try:
+            out += fetch(title, 8) or []
+        except Exception as e:  # noqa: BLE001
+            log.info("alternates %s: %s", getattr(fetch, "__name__", "?"), e)
+    return out
+
+
+def _summary(title: str, source: str) -> list[str]:
+    """Last resort: a few paragraphs on the story from Gemini with Google Search."""
+    try:
+        from actions import web_search as ws
+        text = ws._gemini_search(
+            f"Explain this news story in 4 to 6 plain paragraphs of facts (who, what, when, why it matters), "
+            f"no headings, no bullet points, no links: \"{title}\"" + (f" (reported by {source})" if source else ""))
+    except Exception as e:  # noqa: BLE001
+        log.info("summary: %s", e)
+        return []
+    text = re.sub(r"\[[^\]]*\]\([^)]*\)", "", text)
+    text = re.sub(r"[*_`#>]+", "", text)
+    return _cap([re.sub(r"^\s*[-•]\s+", "", p).strip() for p in re.split(r"\n\s*\n|\n", text) if len(p.strip()) >= 30])
+
+
+def read_story(url: str, title: str = "", source: str = "", timeout: float = 8.0) -> dict[str, Any]:
+    """read(url); when that page gives too little to show, the same story from another outlet that
+    can be read, and failing that a summary from a grounded search. ``via`` names where the text
+    shown came from when it isn't the original page; ``original_url`` keeps the original."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    first = read(url, timeout)
+    if good(first) or not title:
+        return first
+    gone = {_host(url), _host(first.get("url", ""))}
+    seen: set[str] = set()
+    picks = []
+    for r in sorted(_search(title), key=lambda r: -_overlap(title, r.get("title", ""))):
+        u = str(r.get("url") or "")
+        if not u.startswith("http") or u in seen or (not is_google_news(u) and _host(u) in gone):
+            continue
+        if _overlap(title, r.get("title", "")) < 0.5:
+            break
+        seen.add(u)
+        picks.append(r)
+        if len(picks) >= ALT_TRIES:
+            break
+    best = first
+    if picks:
+        pool = ThreadPoolExecutor(max_workers=len(picks), thread_name_prefix="article-alt")
+        futs = {pool.submit(read, str(r["url"]), timeout): r for r in picks}
+        try:
+            for f in as_completed(futs, timeout=timeout + 8):
+                try:
+                    art = f.result()
+                except Exception:  # noqa: BLE001
+                    continue
+                if not art.get("error") and _chars(art) > _chars(best):
+                    art["via"] = art.get("source") or futs[f].get("source") or _host(art.get("url", "")).title()
+                    best = art
+                    if good(art):
+                        break
+        except Exception as e:  # noqa: BLE001 — the slow ones are left behind
+            log.info("alternates: %s", e)
+        pool.shutdown(wait=False, cancel_futures=True)
+    if not good(best):
+        paras = _summary(title, source)
+        if sum(map(len, paras)) > _chars(best):
+            best = dict(first, paragraphs=paras, via="Google Search summary", error="")
+    if best is not first:
+        best["original_url"] = first.get("url") or url
+        best.setdefault("title", "")
+        best["title"] = best["title"] or first.get("title") or title
+        best["error"] = ""
+    return best

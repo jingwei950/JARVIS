@@ -14,6 +14,8 @@ export interface Article {
   image?: string;
   paragraphs: string[];    // "## " starts a subheading
   error?: string;
+  via?: string;            // the original page couldn't be read: where this text came from
+  original_url?: string;
 }
 
 export interface ReportCard {
@@ -120,7 +122,7 @@ export type Command =
   | { type: 'mic.mute' } | { type: 'mic.unmute' } | { type: 'mic.toggle' }
   | { type: 'interrupt' } | { type: 'wake' } | { type: 'sleep' }
   | { type: 'ptt.down' } | { type: 'ptt.up' }
-  | { type: 'camera.toggle' }
+  | { type: 'camera.toggle' } | { type: 'camera.select'; name: string }
   | { type: 'hud.hold' }
   | { type: 'hud.shown'; ids: string[] }
   | { type: 'hud.open'; id: string }
@@ -129,7 +131,7 @@ export type Command =
   | { type: 'media.state'; seq: number; position: number; duration: number; paused: boolean }
   | { type: 'media.closed' }
   | { type: 'voice.refresh'; refresh?: boolean } | { type: 'voice.test'; what: 'input' | 'output'; device: string }
-  | { type: 'voice.set'; assistant_name?: string; user_name?: string; voice?: string; input?: string; output?: string }
+  | { type: 'voice.set'; assistant_name?: string; user_name?: string; voice?: string; language?: string; input?: string; output?: string }
   | { type: 'engine.refresh' } | { type: 'engine.install'; sid: string }
   | { type: 'engine.test'; sid: string; values: Record<string, string>; what?: 'probe' | 'list' }
   | { type: 'engine.save'; mode: string; gemini_key?: string; pipeline: Record<string, string>; sidecar: string; sidecar_first: boolean; coding: string; creds: Record<string, Record<string, string>> }
@@ -176,6 +178,7 @@ export interface Prefs {
 }
 export interface VoiceInfo {
   assistant_name: string; user_name: string; voice: string; voices: string[]; input: string; output: string;
+  language?: string; languages?: { id: string; label: string }[];
   inputs: string[]; outputs: string[]; note: string; test: { what: string; ok: boolean; verdict: string; level?: number } | null;
 }
 export interface ProviderField { key: string; label: string; kind: string; choices: string[]; required: boolean; hint: string; advanced: boolean; value?: string; set?: boolean }
