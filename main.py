@@ -2,6 +2,8 @@
 
     python main.py              # everything, HUD in its own window
     python main.py --no-window  # no window; open http://127.0.0.1:7400 yourself
+    python main.py --no-app     # macOS: run in this process, not as JARVIS.app (the camera
+                                #        then needs this terminal to have camera access)
 """
 
 from __future__ import annotations
@@ -33,6 +35,16 @@ def _use_certifi_if_needed() -> None:
 
 
 _use_certifi_if_needed()
+
+# macOS: run as JARVIS.app, so the camera and microphone can be allowed for JARVIS itself
+# (see jarvis/core/macapp.py). Before the imports below, which this process won't need.
+if (__name__ == "__main__" and sys.platform == "darwin" and not os.environ.get("JARVIS_IN_APP")
+        and not {"--no-app", "-h", "--help"} & set(sys.argv[1:])):
+    from jarvis.core import macapp
+
+    _code = macapp.run_as_app(sys.argv[1:])
+    if _code is not None:
+        sys.exit(_code)
 
 import uvicorn  # noqa: E402
 
@@ -82,7 +94,12 @@ def main() -> int:
     parser.add_argument("--browser", action="store_true", help="open the HUD in the default browser")
     parser.add_argument("--port", type=int, help="server port (default from settings, 7400)")
     parser.add_argument("--debug", action="store_true", help="verbose logs")
+    parser.add_argument("--no-app", action="store_true", help="macOS: don't run as JARVIS.app")
     args = parser.parse_args()
+    if os.environ.get("JARVIS_IN_APP"):
+        from jarvis.core import macapp
+
+        macapp.note_pid()
 
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")

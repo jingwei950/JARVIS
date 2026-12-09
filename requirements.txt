@@ -5,6 +5,7 @@ psutil>=5.9
 pywebview>=5.0        # the HUD window; without it the HUD opens in your browser
 google-genai>=1.50    # Gemini Live, the voice loop
 sounddevice>=0.5      # microphone and speaker
+pyobjc-framework-AVFoundation; sys_platform == "darwin"  # asks macOS for the camera and waits for the answer
 numpy>=1.26
 certifi               # CA certificates for HTTPS when Python has none (python.org macOS installs)
 yt-dlp                # plays TikToks in the HUD (their embed refuses app windows); keep current: pip install -U yt-dlp

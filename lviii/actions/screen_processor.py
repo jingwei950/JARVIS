@@ -159,6 +159,9 @@ def _capture_camera() -> tuple[bytes, str]:
     if not _CV2:
         raise RuntimeError("OpenCV (cv2) is not installed. Run: pip install opencv-python")
 
+    from core import camera_access
+    camera_access.ensure()   # macOS: ask once and wait, or say which switch is off
+
     index   = _get_camera_index()
     backend = _cv2_backend()
     cap     = cv2.VideoCapture(index, backend)

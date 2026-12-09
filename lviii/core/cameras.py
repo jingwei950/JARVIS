@@ -245,6 +245,12 @@ def backend() -> int:
 def open_index(index: int):
     """The camera at `index` of list_cameras(), opened the same way, or None."""
     import cv2
+    from core import camera_access
+    try:
+        camera_access.ensure()
+    except camera_access.CameraBlocked as e:
+        print(f"[Cameras] {e}")
+        return None
     cap = cv2.VideoCapture(int(index), backend())
     if not cap.isOpened():
         cap.release()
