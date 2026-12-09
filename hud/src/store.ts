@@ -1,6 +1,10 @@
 import { create } from 'zustand';
 import type { Board, EngineInfo, MemoryItem, Prefs, VoiceInfo, TaskItem, JarvisState, PlayerCmd, PlayerInfo, PluginInfo, ReportCard, RoutineInfo, ServerEvent, Settings, TaskInfo } from './api/types';
 
+export interface FocusBox { label: string; box: [number, number, number, number] }  // x0 y0 x1 y1, 0..1 of the frame
+export interface CameraFocus { boxes: FocusBox[]; zoom: [number, number, number, number] | null }
+const NO_FOCUS: CameraFocus = { boxes: [], zoom: null };
+
 export interface Message { who: 'You' | 'JARVIS'; text: string; at: string }
 
 export interface HudStore {
@@ -17,6 +21,7 @@ export interface HudStore {
   closeAfter: number | null; // this report's own auto-close time (the briefing: one minute)
   closing: boolean;
   camera: { open: boolean; source: string };
+  focus: CameraFocus;      // objects JARVIS has boxed in the camera view, and where it zoomed
   file: { name: string; kind: string; detail: string; hint: string };  // the file or folder JARVIS is working on
   prefs: Prefs | null;
   voice: VoiceInfo | null;
@@ -64,6 +69,7 @@ export const useHud = create<HudStore>((set, get) => ({
   closeAfter: null,
   closing: false,
   camera: { open: false, source: '' },
+  focus: NO_FOCUS,
   player: null,
   board: null,
   tasks: { ready: false, items: [], open: '' },
@@ -173,7 +179,13 @@ export const useHud = create<HudStore>((set, get) => ({
             if (get().cards.length) get().apply({ type: 'hud.clear' });
             set({ panel: null });
           }
-          set({ camera: { open: !!e.open, source: String(e.source || '') } });
+          set({ camera: { open: !!e.open, source: String(e.source || '') }, ...(e.open ? {} : { focus: NO_FOCUS }) });
+        }
+        if (e.kind === 'focus') {
+          // Boxes on objects in the camera view ("highlight the pumpkin"); an empty list clears them.
+          const boxes = Array.isArray(e.boxes) ? (e.boxes as FocusBox[]).filter((b) => Array.isArray(b.box) && b.box.length === 4) : [];
+          const zoom = Array.isArray(e.zoom) && e.zoom.length === 4 ? (e.zoom as CameraFocus['zoom']) : null;
+          set({ focus: { boxes, zoom } });
         }
         if (e.kind === 'player') {
           if (e.cmd) set({ playerCmd: { ...(e as unknown as PlayerCmd), n: (get().playerCmd?.n || 0) + 1 } });
