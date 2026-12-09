@@ -71,7 +71,7 @@ function GroupChip({ id, title, open, active, dot, onToggle, onClose, items }: {
   id: MenuId; title: string; open: boolean; active: boolean; dot?: boolean; onToggle: () => void; onClose: () => void; items: Item[];
 }) {
   return (
-    <div style={{ position: 'relative' }}>
+    <div data-group={id} style={{ position: 'relative' }}>
       <button type="button" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? `menu-${id}` : undefined} onClick={onToggle}
         style={{ ...chip(open || active), display: 'flex', alignItems: 'center' }}>
         {title}<Caret open={open} />
@@ -103,12 +103,24 @@ export function ChipRow({ soundOn, onSound, onTidy, onClear }: {
     document.addEventListener('fullscreenchange', sync);
     return () => document.removeEventListener('fullscreenchange', sync);
   }, []);
-  // A click anywhere outside the chip row closes an open menu.
+  // A click or tap anywhere outside the open menu and its chip closes it. Listen in the capture
+  // phase so cards, panels or the reticle that stop the event can't keep it open, and close it
+  // too when the window loses focus (a click outside the HUD window or page).
   useEffect(() => {
     if (!menu) return;
-    const away = (e: PointerEvent) => { if (!row.current?.contains(e.target as Node)) setMenu(null); };
-    document.addEventListener('pointerdown', away);
-    return () => document.removeEventListener('pointerdown', away);
+    const away = (e: Event) => {
+      const own = row.current?.querySelector(`[data-group="${menu}"]`);
+      if (!own?.contains(e.target as Node)) setMenu(null);
+    };
+    const blur = () => setMenu(null);
+    document.addEventListener('pointerdown', away, true);
+    document.addEventListener('touchstart', away, true);
+    window.addEventListener('blur', blur);
+    return () => {
+      document.removeEventListener('pointerdown', away, true);
+      document.removeEventListener('touchstart', away, true);
+      window.removeEventListener('blur', blur);
+    };
   }, [menu]);
 
   const toggle = (p: NonNullable<typeof panel>) => setPanel(panel === p ? null : p);
