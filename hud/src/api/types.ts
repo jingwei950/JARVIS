@@ -16,6 +16,7 @@ export interface Article {
   error?: string;
   via?: string;            // set when its own page couldn't be read: the outlet it was meant to come from
   via_url?: string;
+  related?: boolean;       // via + related: another outlet's report on the same subject, not the same story
   summary?: boolean;       // via + summary: from a grounded search, no outlet could be read
 }
 

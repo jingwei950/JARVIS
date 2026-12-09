@@ -58,8 +58,16 @@ def news_widget(parameters: dict, player=None) -> str:
              "about it in a few spoken sentences, and they can say 'open it' to read it in the browser"}
     if art.get("via"):
         facts["read_from"] = art.get("source") or "another outlet"
-        facts["note"] += (f"; {art['via']}'s own page couldn't be read, so this is the same story as "
-                          f"{facts['read_from']} reported it: mention that in a few words")
+        if art.get("summary"):
+            facts["read_from"] = "a Google Search summary"
+            facts["note"] += (f"; {art['via']}'s own page and other outlets couldn't be read, so this is a "
+                              "summary from Google Search: mention that in a few words")
+        elif art.get("related"):
+            facts["note"] += (f"; {art['via']}'s own page couldn't be read and no outlet carried the same "
+                              f"report, so this is related coverage from {facts['read_from']}: say so in a few words")
+        else:
+            facts["note"] += (f"; {art['via']}'s own page couldn't be read, so this is the same story as "
+                              f"{facts['read_from']} reported it: mention that in a few words")
     if art.get("error"):
         facts["problem"] = art["error"]
         facts["note"] = ("only the headline and summary could be shown: neither its own page nor another outlet's "

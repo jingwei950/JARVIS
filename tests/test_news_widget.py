@@ -349,3 +349,16 @@ def test_no_readable_outlet_gives_a_summary(monkeypatch) -> None:
     assert art["paragraphs"][0].startswith("Nvidia chief") and art["paragraphs"][1].startswith("Lawmakers")
     monkeypatch.setattr(ws, "_gemini_search", lambda q: (_ for _ in ()).throw(RuntimeError("429")))
     assert articles.read_story("https://msn.com/x", "Huang testifies", search=lambda h: [])["error"]
+
+
+def test_related_coverage_when_no_outlet_has_the_same_story(monkeypatch) -> None:
+    pages = {"https://msn.com/a": {"url": "https://msn.com/a", "title": "MSN", "paragraphs": [], "error": "no text"},
+             "https://yahoo.com/b": {"url": "https://yahoo.com/b", "title": "Cramer's fiery rant at Huang",
+                                     "source": "Yahoo Finance", "paragraphs": ["y" * 300] * 5, "error": ""}}
+    monkeypatch.setattr(articles, "read", lambda url, timeout=8.0: dict(pages[url]))
+    monkeypatch.setattr(articles, "_summarised", lambda art, t, s: art)
+    title = "Cramer unloads on Jensen Huang's remarks to senators and what he should have said"
+    rows = [{"title": "Jim Cramer rails at Nvidia boss Huang", "url": "https://yahoo.com/b"}]
+    assert articles.RELATED <= articles.same_story(title, rows[0]["title"]) < articles.SAME_STORY
+    art = articles.read_story("https://msn.com/a", title, "CNBC on MSN", search=lambda h: rows)
+    assert art["related"] and art["title"] == "Cramer's fiery rant at Huang" and art["via"] == "CNBC on MSN"

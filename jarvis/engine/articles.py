@@ -206,6 +206,9 @@ def _msn(url: str, timeout: float) -> dict[str, Any] | None:
         return None
     body = str(data.get("body") or "")
     paras, _, _ = _paragraphs(f"<article>{body}</article>") if body else ([], {}, "")
+    if not paras:  # a video or slideshow: its description, if any (too short to count as read)
+        desc = html.unescape(re.sub(r"<[^>]+>", " ", str(data.get("abstract") or data.get("description") or "")))
+        paras = [re.sub(r"\s+", " ", desc).strip()] if desc.strip() else []
     if not paras:
         return None
     provider = data.get("provider") or {}
@@ -259,7 +262,9 @@ def read(url: str, timeout: float = 8.0) -> dict[str, Any]:
 # does give its text is shown instead, saying where it came from.
 
 MIN_TEXT = 200        # characters: less than this in fewer than three paragraphs is a teaser, not the story
-ALT_TRIES = 5         # other outlets read at once
+ALT_TRIES = 6         # other outlets read at once
+SAME_STORY = 0.4      # headline overlap for "the same story"; down to RELATED it is "related coverage"
+RELATED = 0.25
 ALT_DEADLINE = 14.0   # seconds for all of them
 _NOT_ARTICLES = re.compile(r"tiktok\.com|youtube\.com|youtu\.be|instagram\.com|facebook\.com|//x\.com/|twitter\.com")
 _FILLER = {"the", "a", "an", "and", "or", "of", "on", "in", "to", "for", "with", "by", "at", "as", "is", "are",
@@ -315,7 +320,7 @@ def read_story(url: str, title: str = "", source: str = "",
         if bad_src and str(r.get("source") or "").strip().lower() == bad_src:
             continue
         score = same_story(title, str(r.get("title") or ""))
-        if score >= 0.4:
+        if score >= RELATED:
             seen.add(u)
             picks.append((score, i, r))
     picks.sort(key=lambda p: (-p[0], p[1]))
@@ -330,7 +335,7 @@ def read_story(url: str, title: str = "", source: str = "",
     try:
         jobs = [pool.submit(read, str(r["url"])) for _, _, r in picks]
         wait(jobs, timeout=ALT_DEADLINE)
-        for (_, _, r), job in zip(picks, jobs, strict=True):  # best match first, among those that finished
+        for (score, _, r), job in zip(picks, jobs, strict=True):  # best match first, among those that finished
             if not job.done() or job.exception():
                 continue
             alt = job.result()
@@ -338,6 +343,10 @@ def read_story(url: str, title: str = "", source: str = "",
                 alt["source"] = alt.get("source") or str(r.get("source") or "") or _host(alt.get("url") or "")
                 alt["via"] = source or _host(art.get("url") or url) or "the original page"
                 alt["via_url"] = art.get("url") or url
+                if score < SAME_STORY:  # not the same report: show its own headline, called related
+                    alt["related"] = True
+                    log.info("%r: %s couldn't be read, showing related %s", title, alt["via"], alt["url"])
+                    return alt
                 log.info("%r: %s couldn't be read, showing %s", title, alt["via"], alt["url"])
                 return _titled(alt, title)
     finally:
