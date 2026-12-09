@@ -122,6 +122,7 @@ class Assistant:
         on("quiz.answer", self._to_engine)
         on("quiz.next", self._to_engine)
         on("quiz.close", self._to_engine)
+        on("claude.cancel", self._to_engine)
         on("file.clear", self._to_engine)
         on("home.change", self._to_engine)
         on("hud.shown", self._to_engine)
