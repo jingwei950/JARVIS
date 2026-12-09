@@ -309,6 +309,43 @@ def open_fast(index: int, want: tuple[int, int, int] | None = None):
     return None
 
 
+_VIRTUAL = ("virtual", "immersed", "obs", "snap camera", "mmhmm", "camo", "zoom", "teams",
+            "droidcam", "epoccam", "broadcast", "xsplit", "manycam", "ndi")
+
+
+def _avfoundation_cameras() -> list[dict] | None:
+    """macOS: every camera by name, numbered the way OpenCV numbers them (its
+    AVFoundation backend sorts the devices by uniqueID), with "builtin" and
+    "virtual" marks. Listing needs no camera permission. None: not known."""
+    try:
+        import AVFoundation as A
+    except ImportError:
+        return None
+    try:
+        devs = (list(A.AVCaptureDevice.devicesWithMediaType_(A.AVMediaTypeVideo))
+                + list(A.AVCaptureDevice.devicesWithMediaType_(A.AVMediaTypeMuxed)))
+        out = []
+        for i, d in enumerate(sorted(devs, key=lambda d: str(d.uniqueID()))):
+            name = str(d.localizedName() or f"Camera {i + 1}")
+            maker = str(d.manufacturer() or "")
+            out.append({"index": i, "name": name,
+                        "builtin": "BuiltIn" in str(d.deviceType() or ""),
+                        "virtual": any(v in f"{name} {maker}".lower() for v in _VIRTUAL)})
+        return out
+    except Exception as e:
+        print(f"[Cameras] AVFoundation's list could not be read: {e}")
+        return None
+
+
+def preferred(cams: list[dict] | None = None) -> list[int]:
+    """Indexes to try when no camera is chosen: built-in cameras first, then
+    other real ones, virtual cameras (Immersed, OBS...) last - a virtual
+    camera's picture is its app's placeholder when the app is closed."""
+    cams = cams if cams is not None else list_cameras()
+    rank = lambda c: (0 if c.get("builtin") else 2 if c.get("virtual") else 1)  # noqa: E731
+    return [int(c["index"]) for c in sorted(cams, key=rank)]
+
+
 def _numbered(count: int = 6) -> list[dict]:
     out = []
     for i in range(count):
@@ -327,6 +364,10 @@ def list_cameras() -> list[dict]:
             names = _directshow_names()
             cams = ([{"index": i, "name": n or f"Camera {i + 1}"} for i, n in enumerate(names)]
                     if names is not None else _numbered())
+        elif sys.platform == "darwin":
+            cams = _avfoundation_cameras()
+            if cams is None:
+                cams = _numbered()
         else:
             cams = _v4l_cameras()
             if cams is None:
@@ -450,7 +491,7 @@ class Camera:
         first = [self.preferred] if self.preferred is not None else []
         if self._known is None:
             try:
-                self._known = [c["index"] for c in list_cameras()]
+                self._known = preferred(list_cameras())
             except Exception:
                 self._known = list(range(self.count))
         return [i for i in dict.fromkeys(first + self._known)

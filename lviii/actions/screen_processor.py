@@ -150,6 +150,20 @@ def _detect_camera_index() -> int:
 
 def _get_camera_index() -> int:
     cfg = _load_config()
+    if _get_os() == "mac":
+        # By name: OpenCV's numbers follow device ids, so camera 0 can be a
+        # virtual camera (Immersed) showing "please launch the app".
+        from core import cameras
+        cams = cameras.list_cameras()
+        if str(cfg.get("camera_name") or "").strip():
+            idx = cameras.chosen(cams)
+            if idx is not None:
+                return idx
+        order = cameras.preferred(cams)
+        if order:
+            name = next(c["name"] for c in cams if c["index"] == order[0])
+            print(f"[Vision] 📷 Using {name} (camera {order[0]})")
+            return order[0]
     if "camera_index" in cfg:
         return int(cfg["camera_index"])
     return _detect_camera_index()
