@@ -166,6 +166,60 @@ def save_voice(voice_name: str) -> None:
     _write_config(data)
 
 
+# ── Spoken language ─────────────────────────────────────────────────────────
+# Gemini Live's native-audio models pick the reply language from what they hear,
+# and a mis-heard accent sends JARVIS off in a third language. The documented way
+# to stop that on these models is the system instruction (speech_config's
+# language_code only applies to the older half-cascade models), so this setting
+# becomes a hard rule in the prompt. "en_zh" = English or Chinese, following the user.
+LANGUAGES = {
+    "en_zh": "English + 中文",
+    "en":    "English only",
+    "zh":    "中文 only",
+}
+DEFAULT_LANGUAGE = "en_zh"
+
+
+def get_language() -> str:
+    v = load_api_keys().get("language", DEFAULT_LANGUAGE) or DEFAULT_LANGUAGE
+    return v if v in LANGUAGES else DEFAULT_LANGUAGE
+
+
+@_locked
+def save_language(language: str) -> None:
+    """Unknown values collapse to the default, so a bad value never reaches the prompt."""
+    ensure_config_dir()
+    data = _read_for_write()
+    v = (language or "").strip()
+    data["language"] = v if v in LANGUAGES else DEFAULT_LANGUAGE
+    _write_config(data)
+
+
+def language_rule(language: str | None = None) -> str:
+    """The system-instruction block that keeps replies in the chosen language(s)."""
+    lang = language if language in LANGUAGES else get_language()
+    if lang == "en":
+        allowed = ("Speak ONLY English. Even if the user speaks another language, or "
+                   "their speech sounds like another language, reply in English.")
+    elif lang == "zh":
+        allowed = ("Speak ONLY Mandarin Chinese (普通话; write Simplified Chinese). Even if "
+                   "the user speaks English or another language, reply in Mandarin Chinese. "
+                   "Names, product names and technical terms may stay in English.")
+    else:
+        allowed = ("Speak ONLY English or Mandarin Chinese (普通话; write Simplified "
+                   "Chinese). Reply in English when the user speaks English and in Mandarin "
+                   "when the user speaks Chinese; mixing the two in one sentence is fine. "
+                   "The user never speaks any other language: if what you hear sounds like "
+                   "another language (Malay, Japanese, Korean, Cantonese, Hindi, Spanish, "
+                   "Turkish or anything else), you misheard an accent. Treat it as English "
+                   "(or as Chinese if it sounded closer to Chinese) and reply in that. When "
+                   "unsure, reply in English. If the user explicitly asks you to switch "
+                   "between English and Chinese, do so.")
+    return ("[LANGUAGE — HARD RULE]\n" + allowed + " Never reply in any other language, "
+            "including in greetings, reminders and proactive messages. This rule overrides "
+            "any other instruction about 'the user's language'.\n")
+
+
 def get_wake_word_enabled() -> bool:
     """Whether local wake-word gating is on (assistant sleeps until 'Hey Jarvis')."""
     return load_api_keys().get("wake_word_enabled", False)
