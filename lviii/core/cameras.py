@@ -328,8 +328,12 @@ def _avfoundation_cameras() -> list[dict] | None:
         for i, d in enumerate(sorted(devs, key=lambda d: str(d.uniqueID()))):
             name = str(d.localizedName() or f"Camera {i + 1}")
             maker = str(d.manufacturer() or "")
-            out.append({"index": i, "name": name,
-                        "builtin": "BuiltIn" in str(d.deviceType() or ""),
+            model = str(d.modelID() or "")
+            kind = str(d.deviceType() or "")
+            out.append({"index": i, "name": name, "model": model,
+                        "builtin": "BuiltIn" in kind,
+                        # An iPhone through Continuity Camera: its modelID is "iPhone16,2"...
+                        "phone": model.startswith(("iPhone", "iPad")) or "ContinuityCamera" in kind,
                         "virtual": any(v in f"{name} {maker}".lower() for v in _VIRTUAL)})
         return out
     except Exception as e:
@@ -418,6 +422,90 @@ def save_choice(index: int | None, name: str = "") -> None:
             update_config(camera_index=int(cam.index))
             cam.release()
     threading.Thread(target=_find, daemon=True, name="camera-auto").start()
+
+
+# ── which camera, in words (the HUD's picker and "use my iPhone camera") ─────
+
+def kind(cam: dict) -> str:
+    """"iphone", "mac" (the built-in camera), "virtual" or "external"."""
+    if cam.get("phone"):
+        return "iphone"
+    if cam.get("builtin"):
+        return "mac"
+    return "virtual" if cam.get("virtual") else "external"
+
+
+def label(cam: dict | None) -> str:
+    """What the HUD calls it: IPHONE, MACBOOK, or the device's own name."""
+    if not cam:
+        return ""
+    k = kind(cam)
+    return "IPHONE" if k == "iphone" else "MACBOOK" if k == "mac" else str(cam.get("name", "")).upper()
+
+
+def current(cams: list[dict] | None = None) -> dict | None:
+    """The camera that opens now: the chosen one if it is connected, else the
+    first of preferred() - the same rule the camera features follow."""
+    cams = cams if cams is not None else list_cameras()
+    idx = chosen(cams) if _chosen_name() else None
+    if idx is None:
+        order = preferred(cams)
+        idx = order[0] if order else None
+    return next((c for c in cams if c["index"] == idx), None)
+
+
+def _chosen_name() -> str:
+    try:
+        from memory.config_manager import load_api_keys
+        return str(load_api_keys().get("camera_name") or "").strip()
+    except Exception:
+        return ""
+
+
+_WORDS = {
+    "iphone": ("iphone", "phone", "ipad", "continuity"),
+    "mac": ("mac", "macbook", "laptop", "built-in", "builtin", "built in", "facetime", "computer", "webcam"),
+}
+
+
+_FILLER = {"the", "my", "a", "use", "switch", "to", "camera", "cam", "one", "please", "show", "me"}
+
+
+def find(said: str, cams: list[dict] | None = None) -> dict | None:
+    """The camera the words name: "iphone", "my phone", "the MacBook camera",
+    a device's own name, or its number in the list (1-based). None: no match."""
+    cams = cams if cams is not None else list_cameras()
+    text = " ".join(str(said or "").lower().replace("’", "'").split())
+    if not text:
+        return None
+    core = " ".join(w for w in text.split() if w not in _FILLER)
+    for c in cams:                      # its own name first: "Xyresicz Camera"
+        if c["name"].lower() in text or (core and core in c["name"].lower()):
+            return c
+    for k, words in _WORDS.items():
+        if any(w in text for w in words):
+            hit = [c for c in cams if kind(c) == k]
+            if hit:
+                return hit[0]
+    if text.isdigit() and 1 <= int(text) <= len(cams):
+        return cams[int(text) - 1]
+    return None
+
+
+def describe(cams: list[dict] | None = None) -> list[dict]:
+    """The list for the HUD: index, name, kind, label, and which is in use."""
+    cams = cams if cams is not None else list_cameras()
+    now = current(cams)
+    return [{"index": c["index"], "name": c["name"], "kind": kind(c), "label": label(c),
+             "current": bool(now and now["index"] == c["index"])} for c in cams]
+
+
+def use(cam: dict) -> None:
+    """Make `cam` the camera: remembered by name, and the live view (if open)
+    moves to it."""
+    save_choice(int(cam["index"]), cam["name"])
+    from core import camera_feed
+    camera_feed.switch()
 
 
 # ── is it filming ────────────────────────────────────────────────────────────

@@ -141,6 +141,15 @@ def create_app(assistant: Assistant, hud_dist: Path = HUD_DIST, start: bool = Tr
             return {"error": "There is no camera here."}
         return {"error": camera_feed.error()}
 
+    @app.get("/api/cameras", include_in_schema=False)
+    async def camera_list() -> dict[str, Any]:
+        """The cameras this computer has, by name, and which one is in use (the camera card's list)."""
+        try:
+            from core import cameras
+        except ImportError:
+            return {"cameras": []}
+        return {"cameras": await asyncio.to_thread(cameras.describe)}
+
     @app.get("/media/{token}/{name}", include_in_schema=False)
     async def media_file(token: str, name: str) -> Any:
         from jarvis.core import media

@@ -5,6 +5,7 @@ core/camera_feed.py — the live camera picture for the HUD's camera card.
     frame()                 (jpeg bytes, stamp) of the newest picture, or (None, 0)
     latest(max_age)         the newest raw frame (BGR) if it is that fresh, else None
     error()                 why there is no picture ("" when there is)
+    switch()                the chosen camera changed: the live view moves to it
 
 One thread holds the camera while anyone watches, and lets it go (the
 camera light goes off) a moment after the last viewer leaves. A "look at
@@ -29,6 +30,13 @@ _stamp = 0.0
 _count = 0          # frames since the camera opened; the first ones are dark
 _WARMUP = 10
 _error = ""
+_switch = False     # set by switch(): reopen with the camera chosen now
+
+
+def switch() -> None:
+    global _switch
+    with _lock:
+        _switch = True
 
 
 def acquire() -> None:
@@ -99,18 +107,34 @@ def _run() -> None:
 
     from core import camera_access
 
+    global _switch, _count
+
+    def open_now():
+        index = _get_camera_index()
+        c = cv2.VideoCapture(index, _cv2_backend())
+        if not c.isOpened():
+            c.release()
+            raise RuntimeError(f"Camera {index} could not be opened.")
+        return c
+
     cap = None
     try:
         camera_access.ensure()
-        index = _get_camera_index()
-        cap = cv2.VideoCapture(index, _cv2_backend())
-        if not cap.isOpened():
-            raise RuntimeError(f"Camera {index} could not be opened.")
+        with _lock:
+            _switch = False
+        cap = open_now()
         _set(error="")
         idle_since = None
         while True:
             with _lock:
                 watched = _viewers > 0
+                again, _switch = _switch, False
+            if again:
+                cap.release()
+                cap = None
+                with _lock:
+                    _count = 0      # the new camera's first frames are dark too
+                cap = open_now()
             if watched:
                 idle_since = None
             else:
