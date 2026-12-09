@@ -71,6 +71,7 @@ export interface TaskInfo {
 }
 
 export type ServerEvent =
+  | { type: 'crew'; agents: CrewAgent[] }
   | { type: 'agents'; open: boolean; agents: AgentInfo[]; done_today?: number }
   | { type: 'snapshot'; sticky: Record<string, ServerEvent>; history: Record<string, ServerEvent[]> }
   | { type: 'state'; state: JarvisState; reason?: string; muted: boolean; asleep: boolean }
@@ -212,3 +213,19 @@ export interface AgentInfo {
 }
 
 export type AgentsLayout = 'orbit' | 'lanes' | 'satellites' | 'deck';
+
+/** A personal agent JARVIS made for the user: its own name, job and colour. */
+export type CrewRole = 'calendar' | 'email' | 'coding' | 'home' | 'research' | 'custom';
+export interface CrewAgent {
+  id: string;
+  name: string;            // the user's name for it: "CHRONO"
+  role: CrewRole;
+  color: string;           // the user's colour for it
+  status: 'idle' | 'working' | 'needs';
+  now: string;             // what it is doing, or its last result
+  facts: [string, string][];
+  uses: string[];          // the tools and plugins it may use
+  instructions: string;
+  log: { t: number; text: string }[];
+}
+export const CREW_COLORS = ['#ff3d6e', '#4c9bff', '#ffb000', '#3de0a8', '#a57bff', '#3dd9f5'];

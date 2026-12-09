@@ -1,6 +1,6 @@
 // Sample agents for the design preview and `?agents=demo`: no Python needed.
 import { useHud } from '../store';
-import { AGENT_PHASES, type AgentInfo } from '../api/types';
+import { AGENT_PHASES, type AgentInfo, type CrewAgent } from '../api/types';
 
 const STEPS: Record<string, [string, string][]> = {
   read: [['READ', 'jarvis/engine/cards.py'], ['GREP', '"weather" in hud/src'], ['READ', 'hud/src/components/Report.tsx']],
@@ -78,4 +78,30 @@ export function startAgentsDemo(): () => void {
   push();
   const timer = window.setInterval(step, 1400);
   return () => window.clearInterval(timer);
+}
+
+export function crewDemo(): CrewAgent[] {
+  const t = Date.now() / 1000;
+  const log = (...lines: string[]) => lines.map((text, i) => ({ t: t - i * 1900 - 300, text }));
+  return [
+    { id: 'chrono', name: 'CHRONO', role: 'calendar', color: '#4c9bff', status: 'working', now: 'Moving the Lumiere sync to 4 PM',
+      facts: [['NEXT', '4:00 PM'], ['TODAY', '6'], ['FREE', '1h 30m']], uses: ['GOOGLE CALENDAR', 'REMINDERS', 'GMAIL'],
+      instructions: 'Keep my lunch and gym free. Move internal meetings before client ones. Ask before declining anything.',
+      log: log('Moved Lumiere sync from 3:00 to 4:00 PM.', 'Held 12:15 to 1:15 PM for lunch.', 'Accepted the quarterly review.', 'Held 6:30 PM for the gym.') },
+    { id: 'post', name: 'POST', role: 'email', color: '#ffb000', status: 'needs', now: '3 emails need you',
+      facts: [['NEED YOU', '3'], ['HANDLED', '14'], ['DRAFTS', '2']], uses: ['GMAIL', 'CONTACTS', 'GOOGLE CALENDAR'],
+      instructions: 'Archive newsletters, draft replies for scheduling, flag anything from the law firm or the bank.',
+      log: log('Flagged the engagement letter from Harbor Law Group.', 'Drafted a reply to Lumiere about the kickoff time.', 'Archived 6 newsletters.', 'Labelled 2 GitHub notifications.') },
+    { id: 'forge', name: 'FORGE', role: 'coding', color: '#ff3d6e', status: 'working', now: 'Claude Code tasks', facts: [],
+      uses: ['CLAUDE CODE', 'GITHUB', 'GIT WORKTREES'], instructions: 'Work on JARVIS and my side projects. Always run the tests and open a pull request.',
+      log: log('Opened PR 15: morning brief reads calendar events.', 'Started the weather card task.') },
+    { id: 'nest', name: 'NEST', role: 'home', color: '#3de0a8', status: 'idle', now: 'Bedroom aircon at 24°C, purifier on auto',
+      facts: [['INSIDE', '26°'], ['OUTSIDE', '31°'], ['ON', '3']], uses: ['CHU LAI', 'WEATHER'],
+      instructions: 'Cool the bedroom to 24 at 10:30 PM. Turn everything off when I leave.',
+      log: log('Set the bedroom aircon to 24°C.', 'Turned the study fan off.', 'Purifier to auto (PM2.5 rose).') },
+    { id: 'scout', name: 'SCOUT', role: 'research', color: '#a57bff', status: 'working', now: 'Reading 5 sources on AI agents this week',
+      facts: [['SOURCES', '5'], ['READ', '2'], ['NOTES', '4']], uses: ['WEB SEARCH', 'OBSIDIAN'],
+      instructions: 'Each morning, three headlines on AI agents with links, saved to my vault.',
+      log: log('Read the Anthropic news page.', 'Saved 4 notes to the vault.', 'Started this week\'s AI agents digest.') },
+  ];
 }

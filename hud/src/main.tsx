@@ -5,13 +5,17 @@ import { applyTokens } from './theme/tokens';
 import { connect } from './api/socket';
 import App from './App';
 import { useHud } from './store';
-import { startAgentsDemo } from './agents/demo';
+import { crewDemo, startAgentsDemo } from './agents/demo';
 
 applyTokens();
 // `?agents=demo` (or a build with VITE_AGENTS_DEMO=1) shows sample agents without Python.
 if (new URLSearchParams(location.search).get('agents') === 'demo' || import.meta.env.VITE_AGENTS_DEMO === '1') {
   const pick = location.hash.slice(1);
-  useHud.setState({ connected: true, state: 'standby', agentsLayout: (['orbit', 'lanes', 'satellites', 'deck'].includes(pick) ? pick : 'orbit') as 'orbit' });
+  const layout = ['orbit', 'lanes', 'satellites', 'deck'].includes(pick) ? pick : '';
+  useHud.setState({
+    connected: true, state: 'standby', agentsLayout: (layout || 'orbit') as 'orbit',
+    crew: { items: crewDemo(), view: layout ? '' : pick || 'crew' },
+  });
   startAgentsDemo();
 } else {
   connect();

@@ -5,7 +5,7 @@
 // READ, PLAN, EDIT, TEST and SHIP. The accent marks only what is live or needs you:
 // the LIVE badge, the arc of the agent that is working, and a brief waiting for your OK.
 // Animations are the design board's own: fade, draw, blink, spin, flash and the busy bar.
-import { useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import { send } from '../api/socket';
 import { useHud } from '../store';
 import { AGENT_PHASES, type AgentInfo, type AgentsLayout } from '../api/types';
@@ -249,11 +249,17 @@ function Stats({ agents, doneToday, style, size = 44 }: { agents: AgentInfo[]; d
 const HOT = (a: AgentInfo) => a.status === 'running' || a.status === 'awaiting';
 const ELL = { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } as const;
 
+/** The board's title: JARVIS's own, or the coding agent's name when opened from the crew. */
+export const BoardTitle = createContext('JARVIS // MULTI-AGENT MODE');
+/** Set when the board is opened from the crew: a way back. */
+export const BoardBack = createContext<(() => void) | null>(null);
+
 function Header({ agents, extra }: { agents: AgentInfo[]; extra?: string }) {
+  const title = useContext(BoardTitle);
   const running = agents.filter((a) => a.status === 'running').length;
   return (
     <div className="card" style={{ position: 'absolute', left: 48, top: 30, display: 'flex', flexDirection: 'column', gap: 2 }}>
-      <span style={{ fontSize: 11, lineHeight: '16px', fontWeight: 600, letterSpacing: '0.14em' }}>JARVIS // MULTI-AGENT MODE</span>
+      <span style={{ fontSize: 11, lineHeight: '16px', fontWeight: 600, letterSpacing: '0.14em' }}>{title}</span>
       <span style={{ fontSize: 11, lineHeight: '16px', letterSpacing: '0.14em', color: 'var(--ink-label)' }}>
         {running} OF {agents.length} AGENTS IN PARALLEL // {extra || 'CLAUDE CODE'}
       </span>
@@ -484,12 +490,14 @@ const LAYOUTS: { id: AgentsLayout; name: string }[] = [
 /** Layout picker: in the app it saves the HUD setting, in the preview it only switches. */
 function LayoutSwitch({ layout }: { layout: AgentsLayout }) {
   const hud = useHud((s) => s.settings.hud) || {};
+  const back = useContext(BoardBack);
   const pick = (id: AgentsLayout) => {
     if (DEMO) { useHud.setState({ agentsLayout: id }); try { history.replaceState(null, '', '#' + id); } catch { /* sandboxed */ } return; }
     send({ type: 'settings.update', patch: { hud: { ...hud, agents_layout: id } } });
   };
   return (
     <div style={{ position: 'absolute', left: 48, top: 66, display: 'flex', gap: 6, pointerEvents: 'auto', zIndex: 5 }}>
+      {back && <button className="jv-chip" onClick={back} style={{ height: 22, fontSize: 10, padding: '0 8px', marginRight: 10 }}>‹ CREW</button>}
       {LAYOUTS.map((l) => (
         <button key={l.id} className="jv-chip" aria-pressed={layout === l.id} style={{ height: 22, fontSize: 10, padding: '0 8px' }}
           onClick={() => pick(l.id)}>
@@ -503,10 +511,14 @@ function LayoutSwitch({ layout }: { layout: AgentsLayout }) {
 const DEMO = typeof location !== 'undefined' && (new URLSearchParams(location.search).get('agents') === 'demo' || import.meta.env.VITE_AGENTS_DEMO === '1');
 
 export function AgentsLayer() {
-  const { open, items, doneToday } = useHud((s) => s.agents);
+  const open = useHud((s) => s.agents.open && !s.crew.view);
+  return open ? <AgentsBoard /> : null;
+}
+
+export function AgentsBoard() {
+  const { items, doneToday } = useHud((s) => s.agents);
   const layout = useHud((s) => s.agentsLayout || s.settings.hud?.agents_layout || 'orbit') as AgentsLayout;
   const now = useNow();
-  if (!open) return null;
   const agents = items.slice(0, SLOTS.length);
   const View = { orbit: Orbit, lanes: Lanes, satellites: Satellites, deck: Deck }[layout] || Orbit;
   return (
