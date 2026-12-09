@@ -1627,6 +1627,11 @@ class LegacyEngine(Engine):
         if kind in ("quiz.answer", "quiz.next", "quiz.close"):
             await asyncio.to_thread(ui.quiz_command, m)
             return
+        if kind == "claude.cancel":
+            mod = sys.modules.get("actions.ask_claude")
+            if mod is not None:
+                await asyncio.to_thread(mod.cancel)
+            return
         if kind == "file.pick":
             from jarvis.core import window
 

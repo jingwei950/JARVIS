@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import type { CodeJob, QuizInfo, ReviewInfo } from '../api/types';
+import type { ClaudeJob, CodeJob, QuizInfo, ReviewInfo } from '../api/types';
 import { send } from '../api/socket';
 import { useHud } from '../store';
 import { CloseIcon, iconBtn } from './Panels';
 
-// The board on the left: the coding agent's live job, a quiz, or a document review.
+// The board on the left: the coding agent's live job, Claude thinking a job through, a quiz, or a
+// document review.
 // One at a time; the newest replaces the last. Closed with ✕ (a quiz hands its result back first).
 
 const box: CSSProperties = {
@@ -60,6 +61,81 @@ function Code({ job, close }: { job: CodeJob; close: () => void }) {
                 </div>
               );
             })}
+          </div>
+        )}
+        {job.steps.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span style={label}>STEPS · NEWEST FIRST</span>
+            {job.steps.map((s, i) => (
+              <div key={i} style={{ ...body, display: 'flex', gap: 10 }}>
+                <span style={{ flex: '0 0 48px', color: 'var(--ink-label)', fontVariantNumeric: 'tabular-nums', textAlign: 'right' }}>{s.t.toFixed(1)}s</span>
+                <span>{s.msg}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+const CLAUDE_PHASES = ['thinking', 'working', 'writing'];
+
+/** Claude's answer as it streams: headings, bullets and paragraphs, without the markdown marks. */
+function Answer({ text }: { text: string }) {
+  const lines = text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').split('\n');
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      {lines.map((raw, i) => {
+        const line = raw.trimEnd();
+        if (!line.trim()) return null;
+        const head = /^#{1,6}\s+(.*)$/.exec(line);
+        if (head) return <span key={i} style={{ ...label, color: 'var(--ink)', marginTop: 6 }}>{head[1].toUpperCase()}</span>;
+        const bullet = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/.exec(line);
+        if (bullet) {
+          return (
+            <div key={i} style={{ ...body, display: 'flex', gap: 8, paddingLeft: Math.min(bullet[1].length, 6) * 4 }}>
+              <span style={{ color: 'var(--accent)', flex: 'none' }}>{/\d/.test(bullet[2]) ? bullet[2] : '›'}</span>
+              <span>{bullet[3]}</span>
+            </div>
+          );
+        }
+        return <span key={i} style={i === 0 ? ink : body}>{line}</span>;
+      })}
+    </div>
+  );
+}
+
+function Claude({ job, close }: { job: ClaudeJob; close: () => void }) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const here = CLAUDE_PHASES.indexOf(job.status);
+  const fin = job.status === 'done' ? GOOD : job.status === 'failed' ? BAD : WARN;
+  // Follow the answer as it is written, unless the user has scrolled up to read.
+  useEffect(() => {
+    const el = scroller.current;
+    if (el && !job.finished && el.scrollHeight - el.scrollTop - el.clientHeight < 120) el.scrollTop = el.scrollHeight;
+  }, [job.text, job.finished]);
+  return (
+    <>
+      <Head title={job.title.toUpperCase()} right={`${job.seconds}s`} onClose={close} />
+      <div ref={scroller} style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '14px 16px 16px', overflowY: 'auto' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 14px', ...label }}>
+          {job.finished
+            ? <span style={{ color: fin }}>● {job.status.toUpperCase()}</span>
+            : CLAUDE_PHASES.map((p, i) => (
+              <span key={p} style={{ color: i === here ? 'var(--accent)' : 'var(--ink-muted)', animation: i === here ? 'blink 1.4s ease-in-out infinite' : undefined }}>
+                {i === here ? '●' : '○'} {p.toUpperCase()}
+              </span>
+            ))}
+          {job.camera && <span style={{ color: 'var(--ink-label)' }}>◉ CAMERA</span>}
+          {!job.finished && (
+            <button type="button" className="jv-chip" onClick={() => send({ type: 'claude.cancel' })} style={{ marginLeft: 'auto', height: 26 }}>STOP</button>
+          )}
+        </div>
+        <div><span style={label}>BRIEF </span><span style={ink}>{job.brief}</span></div>
+        {job.text && (
+          <div style={{ borderLeft: `2px solid ${job.status === 'failed' ? BAD : 'var(--accent)'}`, paddingLeft: 10 }}>
+            {job.status === 'failed' ? <span style={{ ...ink, color: BAD }}>{job.text}</span> : <Answer text={job.text} />}
           </div>
         )}
         {job.steps.length > 0 && (
@@ -163,6 +239,7 @@ export function BoardPanel() {
   return (
     <div className="in" data-card="board" style={box}>
       {board.kind === 'code' && <Code job={board.code} close={close} />}
+      {board.kind === 'claude' && <Claude job={board.claude} close={close} />}
       {board.kind === 'quiz' && <Quiz quiz={board.quiz} close={close} />}
       {board.kind === 'review' && <Review review={board.review} close={close} />}
     </div>

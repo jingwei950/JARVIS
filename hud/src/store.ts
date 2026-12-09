@@ -211,6 +211,7 @@ export const useHud = create<HudStore>((set, get) => ({
         if (e.kind === 'code' && e.code) set({ board: { kind: 'code', code: e.code } });
         if (e.kind === 'quiz' && e.quiz) set({ board: { kind: 'quiz', quiz: e.quiz } });
         if (e.kind === 'review' && e.review) set({ board: { kind: 'review', review: e.review } });
+        if (e.kind === 'claude' && e.claude) set({ board: { kind: 'claude', claude: e.claude } });
         return;
       }
       case 'prefs': {

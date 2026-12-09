@@ -84,7 +84,7 @@ export type ServerEvent =
   | { type: 'hud.task'; title: string; step?: string; progress: number; sources?: number; source?: string; elapsed?: number; done?: boolean }
   | { type: 'hud.media'; kind: string; open?: boolean; source?: string; [k: string]: unknown }
   | { type: 'hud.clear' }
-  | { type: 'hud.board'; kind: '' | 'code' | 'quiz' | 'review'; closed?: string; code?: CodeJob; quiz?: QuizInfo; review?: ReviewInfo }
+  | { type: 'hud.board'; kind: '' | 'code' | 'quiz' | 'review' | 'claude'; closed?: string; code?: CodeJob; quiz?: QuizInfo; review?: ReviewInfo; claude?: ClaudeJob }
   | { type: 'prefs' } & Prefs
   | { type: 'voice' } & VoiceInfo
   | { type: 'phone'; ready: boolean; url?: string; key?: string; qr?: string; expires?: number; note?: string }
@@ -140,7 +140,7 @@ export type Command =
   | { type: 'prefs.refresh' } | { type: 'pref.set'; key: string; value: boolean }
   | { type: 'memory.refresh' } | { type: 'memory.forget'; category: string; key: string }
   | { type: 'tasks.refresh' } | { type: 'task.open' | 'task.cancel'; id: string }
-  | { type: 'quiz.answer'; given: string } | { type: 'quiz.next' } | { type: 'quiz.close' }
+  | { type: 'quiz.answer'; given: string } | { type: 'quiz.next' } | { type: 'quiz.close' } | { type: 'claude.cancel' }
   | { type: 'file.pick'; folder: boolean } | { type: 'file.clear' }
   | { type: 'confirm.answer'; id: string; yes: boolean }
   | { type: 'settings.update'; patch: Partial<Settings> }
@@ -166,7 +166,12 @@ export interface ReviewInfo {
   title: string; summary: string; unclear: string[];
   findings: { heading: string; detail: string; severity: string; quote: string; suggestion: string }[];
 }
-export type Board = { kind: 'code'; code: CodeJob } | { kind: 'quiz'; quiz: QuizInfo } | { kind: 'review'; review: ReviewInfo };
+/** Claude thinking a job through (lviii/actions/ask_claude.py): its steps and its answer as it streams. */
+export interface ClaudeJob {
+  title: string; status: string; finished: boolean; seconds: number; brief: string; camera: boolean; text: string;
+  steps: { t: number; msg: string }[];
+}
+export type Board = { kind: 'code'; code: CodeJob } | { kind: 'quiz'; quiz: QuizInfo } | { kind: 'review'; review: ReviewInfo } | { kind: 'claude'; claude: ClaudeJob };
 export interface TaskItem {
   id: string; title: string; status: string; agent: string; created: number; minutes: number; budget: number; rounds: number; active: boolean;
   result?: string; report?: string; error?: string; events?: string[];

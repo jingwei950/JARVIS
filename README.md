@@ -57,6 +57,20 @@ Voice settings: `voice_name` (Charon, Puck, Kore, Fenrir, Aoede), `push_to_talk_
 
 Keys in the HUD: Ctrl+Space push-to-talk, F4 mute, Esc interrupt, F11 fullscreen.
 
+### Thinking with Claude
+
+For jobs that need real thought ("plan my week", "research this properly", "look at this and tell me
+what you make of it"), Gemini hands the job to Claude with the `ask_claude` tool. It runs the Claude
+Code CLI on this computer (`claude -p ... --output-format stream-json`), so it uses your Claude plan,
+not an API key. Install Claude Code and sign in once in a terminal (`claude`), then nothing else is
+needed. Claude's steps and answer stream to the board on the left; when it is done, Gemini says a short
+version. Claude gets read-only tools (reading the camera picture, web search, reading pages).
+
+- "Ask Claude to look at this..." also gives Claude the current camera frame.
+- "Ask Claude to go deeper on that" continues the last job; "stop Claude" or the board's STOP ends it.
+- `JARVIS_CLAUDE_BIN` points at the CLI if it isn't found on PATH; `JARVIS_CLAUDE_MODEL` picks a model.
+- Runs are kept in `~/.jarvis/claude/`.
+
 ## Status
 
 Done: step 1 (plugin SDK, server, HUD, demo engine) and step 2 (the Gemini Live voice loop:
