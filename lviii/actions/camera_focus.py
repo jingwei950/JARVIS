@@ -95,7 +95,7 @@ def _detect(img, objects: list[str]) -> list[dict] | None:
     from core import gemini
     from google.genai import types
 
-    data = _jpeg(img)
+    data = _jpeg(img) if img is not None else None
     if data is None:
         return None
     reply = gemini.as_json([types.Part.from_bytes(data=data, mime_type="image/jpeg"), _prompt(objects)],

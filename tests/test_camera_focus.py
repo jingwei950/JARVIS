@@ -80,3 +80,8 @@ def test_tool_is_discovered():
 
     registry = action_loader.discover_actions(Path(cf.__file__).parent, logger=lambda _m: None)
     assert "camera_focus" in [d["name"] for d in registry.get_tool_declarations()]
+
+
+def test_no_frame_never_raises():
+    assert cf._detect(None, []) is None
+    assert cf._read(None, None, "") == ""
