@@ -110,6 +110,8 @@ def _read(img, box: list[float] | None, question: str) -> str:
     from core import gemini
     from google.genai import types
 
+    if img is None:
+        return ""
     if box:
         h, w = img.shape[:2]
         pad = 0.04
