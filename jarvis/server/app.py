@@ -115,10 +115,12 @@ def create_app(assistant: Assistant, hud_dist: Path = HUD_DIST, start: bool = Tr
             return JSONResponse({"detail": "No camera here"}, status_code=404)
 
         async def frames() -> AsyncIterator[bytes]:
-            camera_feed.acquire()
+            token = camera_feed.acquire()
             try:
                 last = 0.0
-                while True:
+                # Ends when the camera is turned off, not only when the page hangs up: the HUD's web
+                # view can keep a stream open after the picture is gone, which kept the camera running.
+                while camera_feed.watching(token):
                     jpeg, stamp = camera_feed.frame()
                     if jpeg is None and camera_feed.error():
                         break  # blocked or gone: the card says so
@@ -128,7 +130,7 @@ def create_app(assistant: Assistant, hud_dist: Path = HUD_DIST, start: bool = Tr
                                + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
                     await asyncio.sleep(1 / 30)
             finally:
-                camera_feed.release()
+                camera_feed.release(token)
 
         return StreamingResponse(frames(), media_type="multipart/x-mixed-replace; boundary=frame",
                                  headers={"Cache-Control": "no-store"})
