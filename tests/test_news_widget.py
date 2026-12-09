@@ -49,8 +49,17 @@ def reports(a: Assistant) -> list[dict[str, Any]]:
 
 
 ARTICLE = {"url": "https://example.com/b", "title": "Nvidia shares climb", "source": "BBC", "published": "2026-12-08",
-           "image": "", "paragraphs": ["First paragraph of the story, long enough.", "## A heading", "Second one."],
+           "image": "", "paragraphs": ["First paragraph of the story, long enough.", "## A heading", "Second one.",
+                                       "Third, so that it reads as the whole story and not a teaser."],
            "error": ""}
+
+
+@pytest.fixture(autouse=True)
+def _no_search(monkeypatch) -> list[str]:
+    """Looking for other coverage never reaches the network here."""
+    asked: list[str] = []
+    monkeypatch.setattr(L.HudUI, "other_coverage", staticmethod(lambda h: asked.append(h) or []))
+    return asked
 
 
 def test_news_cards_keep_their_address():
@@ -226,3 +235,78 @@ def test_tiktok_and_pictures_are_not_stories(a: Assistant) -> None:
     assert [c["id"] for c in ui.screen_cards()] == ["web-1", "web-2"]
     assert ui.find_card("first")[0]["id"] == "web-1"
     assert ui.find_card("2")[0]["id"] == "web-2"
+
+
+# --- a story whose own page can't be read: the same story from another outlet ------------------
+
+STUCK = dict(ARTICLE, url="https://www.msn.com/en-us/news/x", title="", paragraphs=["Just the summary line."],
+             error="the page didn't give its text (it may be behind a paywall or need JavaScript)")
+COVERAGE = [
+    {"title": "Nvidia shares climb on new chip launch", "url": "https://www.msn.com/en-us/news/y", "source": "MSN"},
+    {"title": "Storm hits coast overnight", "url": "https://www.cna.com/storm", "source": "CNA"},
+    {"title": "Nvidia shares climb after new chip", "url": "https://www.paywalled.com/n", "source": "Paywalled"},
+    {"title": "Nvidia shares climb on new chip", "url": "https://www.reuters.com/n", "source": "Reuters"},
+    {"title": "Nvidia chip clip", "url": "https://www.tiktok.com/@a/video/1", "source": "TikTok"},
+]
+
+
+def _pages(by_url: dict[str, dict[str, Any]]):
+    def read(url: str) -> dict[str, Any]:
+        return dict(by_url.get(url) or dict(STUCK, url=url))
+    return read
+
+
+def test_unreadable_story_comes_from_another_outlet(monkeypatch) -> None:
+    tried: list[str] = []
+    good = dict(ARTICLE, url="https://www.reuters.com/n", source="Reuters", title="Nvidia shares climb on new chip")
+
+    def read(url: str) -> dict[str, Any]:
+        tried.append(url)
+        return _pages({"https://www.reuters.com/n": good})(url)
+
+    monkeypatch.setattr(articles, "read", read)
+    art = articles.read_story("https://www.msn.com/en-us/news/x", "Nvidia shares climb on new chip", "MSN",
+                              search=lambda h: COVERAGE)
+    assert art["url"] == "https://www.reuters.com/n" and art["source"] == "Reuters"
+    assert art["via"] == "MSN" and art["via_url"] == "https://www.msn.com/en-us/news/x"
+    # not the same unreadable site again, not another story, not a video
+    assert not any("msn.com/en-us/news/y" in u or "cna.com" in u or "tiktok" in u for u in tried)
+
+
+def test_readable_story_is_not_looked_up_elsewhere(monkeypatch) -> None:
+    monkeypatch.setattr(articles, "read", lambda url: dict(ARTICLE))
+    asked: list[str] = []
+    art = articles.read_story("https://example.com/b", "Nvidia shares climb", "BBC", search=asked.append)
+    assert asked == [] and "via" not in art
+
+
+def test_nothing_readable_anywhere_keeps_the_summary(monkeypatch) -> None:
+    monkeypatch.setattr(articles, "read", _pages({}))
+    art = articles.read_story("https://www.msn.com/en-us/news/x", "Nvidia shares climb on new chip", "MSN",
+                              search=lambda h: COVERAGE)
+    assert art["error"] and art["paragraphs"] == ["Just the summary line."] and "via" not in art
+
+
+def test_teaser_is_not_readable() -> None:
+    assert not articles.readable(dict(ARTICLE, paragraphs=["Short teaser.", "## Heading"]))
+    assert articles.readable(dict(ARTICLE, paragraphs=["x" * 250]))
+    assert not articles.readable(STUCK)
+
+
+def test_same_story() -> None:
+    assert articles.same_story("Nvidia shares climb on new chip", "Nvidia shares climb after chip launch") >= 0.4
+    assert articles.same_story("Nvidia shares climb on new chip", "Storm hits coast") == 0
+
+
+def test_expand_says_where_it_came_from(ui: L.HudUI, a: Assistant, monkeypatch, _no_search) -> None:
+    compat.activate()
+    tool = importlib.import_module("actions.news_widget")
+    good = dict(ARTICLE, url="https://www.reuters.com/n", source="Reuters")
+    monkeypatch.setattr(articles, "read", _pages({"https://www.reuters.com/n": good}))
+    monkeypatch.setattr(L.HudUI, "other_coverage", staticmethod(lambda h: _no_search.append(h) or COVERAGE))
+    ev = reports(a)
+    out = tool.news_widget({"action": "expand", "which": "2"}, player=ui)
+    assert _no_search == ["Nvidia shares climb on new chip"]
+    assert "read_from=Reuters" in out and "couldn't be read" in out and "First paragraph" in out
+    shown = ev[-1]["cards"][0]["article"]
+    assert shown["via"] == "BBC" and shown["source"] == "Reuters"

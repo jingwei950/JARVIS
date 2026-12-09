@@ -56,8 +56,14 @@ def news_widget(parameters: dict, player=None) -> str:
     head = f"{art.get('title') or title}\n{art.get('source') or ''} {art.get('published') or ''}".strip()
     facts = {"story": title, "note": "the full article is now open in a focus view in the middle of the screen; tell the user "
              "about it in a few spoken sentences, and they can say 'open it' to read it in the browser"}
+    if art.get("via"):
+        facts["read_from"] = art.get("source") or "another outlet"
+        facts["note"] += (f"; {art['via']}'s own page couldn't be read, so this is the same story as "
+                          f"{facts['read_from']} reported it: mention that in a few words")
     if art.get("error"):
         facts["problem"] = art["error"]
+        facts["note"] = ("only the headline and summary could be shown: neither its own page nor another outlet's "
+                         "gave the text; say so briefly and offer to open it in the browser")
     return outcome.done("news_widget", **facts) + "\n" + outcome.untrusted("web", f"{head}\n\n{text}")
 
 
