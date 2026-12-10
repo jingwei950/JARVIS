@@ -782,13 +782,16 @@ def _provider_call(model: str, contents, config, timeout_ms: int):
     if missing:
         raise RuntimeError(f"404 not configured: {', '.join(missing)}")
 
-    llm = registry.build(pid, cfg)
-    messages, temperature = _to_openai_messages(contents, config)
-    floor = LOCAL_MIN_TIMEOUT_MS if _provider_first() else MIN_TIMEOUT_MS
     who = describe_provider(pid, cfg)
     print(f"[Background] asking {who}")
     began = time.monotonic()
     try:
+        # Building can fail before any request is made: the provider's package
+        # missing (httpx, on an install from requirements.txt alone) looked like
+        # "Ollama never heard from JARVIS", with nothing in the terminal.
+        llm = registry.build(pid, cfg)
+        messages, temperature = _to_openai_messages(contents, config)
+        floor = LOCAL_MIN_TIMEOUT_MS if _provider_first() else MIN_TIMEOUT_MS
         text_out, _calls = llm.complete(
             messages, tools=None,
             timeout=max(floor, int(timeout_ms)) / 1000.0,

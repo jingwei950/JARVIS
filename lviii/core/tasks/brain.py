@@ -133,8 +133,8 @@ def _ask_provider(model: str, system: str, turns: list, decls) -> dict:
     who = gemini.describe_provider(pid, cfg)
     print(f"[Tasks] asking {who}")
     began = time.monotonic()
-    llm = registry.build(pid, cfg)
     try:
+        llm = registry.build(pid, cfg)
         text, calls = llm.complete(to_openai(turns, system),
                                    tools=schema.to_openai(decls) if decls else None, timeout=180)
     except Exception as e:
