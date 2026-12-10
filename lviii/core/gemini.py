@@ -332,6 +332,21 @@ def is_gone_error(err: str) -> bool:
             or "permission" in low or "403" in err)
 
 
+def handle_refused(err: str) -> bool:
+    """The server will not resume the conversation with the handle it was given.
+
+    Expired or unknown handles say so ("resum", "handle", INVALID_ARGUMENT,
+    NOT_FOUND). So does 1008 "BidiGenerateContent session is already connected
+    to an existing client": the old socket of the same conversation is still
+    open on Google's side (a drop the server has not noticed yet), and replaying
+    the handle met that answer on every retry, every 3 s, for good (Windows PC,
+    2026-12-10). In every case the way out is the same: drop the handle and
+    start a fresh session."""
+    low = err.lower()
+    return ("resum" in low or "handle" in low or "INVALID_ARGUMENT" in err or "NOT_FOUND" in err
+            or "already connected" in low or "existing client" in low)
+
+
 def live_model() -> str:
     """The Live model to open the conversation with: the first rung that is not
     resting. If every one is resting the ladder is used from the top anyway —
