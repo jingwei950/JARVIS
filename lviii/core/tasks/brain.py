@@ -129,9 +129,18 @@ def _ask_provider(model: str, system: str, turns: list, decls) -> dict:
     from providers import registry, schema
 
     pid = model[len(gemini.PROVIDER_PREFIX):]
-    llm = registry.build(pid, get_provider_config(pid))
-    text, calls = llm.complete(to_openai(turns, system),
-                               tools=schema.to_openai(decls) if decls else None, timeout=180)
+    cfg = get_provider_config(pid)
+    who = gemini.describe_provider(pid, cfg)
+    print(f"[Tasks] asking {who}")
+    began = time.monotonic()
+    llm = registry.build(pid, cfg)
+    try:
+        text, calls = llm.complete(to_openai(turns, system),
+                                   tools=schema.to_openai(decls) if decls else None, timeout=180)
+    except Exception as e:
+        print(f"[Tasks] {who} failed after {time.monotonic() - began:.1f}s: {str(e)[:200]}")
+        raise
+    print(f"[Tasks] {who} answered in {time.monotonic() - began:.1f}s")
     return {"text": (text or "").strip(),
             "calls": [{"id": c.id or f"call_{i}", "name": c.name, "args": dict(c.args or {}), "sig": ""}
                       for i, c in enumerate(calls or [])]}
@@ -154,6 +163,7 @@ def ask(system: str, turns: list, decls: list | None) -> dict:
     rungs = (provider + rungs) if (provider and gemini._provider_first()) else (rungs + provider)
     if not rungs:
         raise NoModel("no Gemini key and no provider configured", transient=False)
+    print(f"[Tasks] models to try: {', '.join(rungs)}")
 
     errors, transient = [], False
     for model in rungs:
