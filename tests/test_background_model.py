@@ -158,7 +158,7 @@ def test_search_works_without_the_ddgs_package(monkeypatch) -> None:
     monkeypatch.setattr(ws, "_google_news", lambda q, max_results=8: [{"title": "Huang at the Senate", "url": "u"}])
     assert ws._ddg_news("Jensen Huang")[0]["title"] == "Huang at the Senate"
 
-    page = ('<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fnvidia.com%2Fa&amp;rut=x">'
+    page = ('<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fnvidia.com%2Fa&amp;rut=x">'
             'Nvidia <b>CEO</b></a> <a class="result__snippet" href="x">Jensen &amp; co.</a>')
 
     class Resp(io.BytesIO):
