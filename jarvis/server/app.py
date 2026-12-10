@@ -79,6 +79,9 @@ def create_app(assistant: Assistant, hud_dist: Path = HUD_DIST, start: bool = Tr
 
         async def sender() -> None:
             await socket.send_text(json.dumps(bus.snapshot(), default=str))
+            notice = getattr(assistant, "startup_notice", None)
+            if notice:  # missing packages: say so on the HUD, not only in the terminal
+                await socket.send_text(json.dumps({"type": "hud.report", "cards": notice, "append": True}))
             while True:
                 event = await queue.get()
                 await socket.send_text(json.dumps(event, default=str))

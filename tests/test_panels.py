@@ -95,3 +95,21 @@ def test_language_setting_is_saved_and_becomes_a_prompt_rule(setup) -> None:
     assert "ONLY English or Mandarin" in cm.language_rule("en_zh")
     cm.save_language("fr")  # not offered: falls back to the default
     assert cm.get_language() == "en_zh"
+
+
+def test_output_volume_slider(setup, monkeypatch: pytest.MonkeyPatch) -> None:
+    from core import audio_devices as ad
+
+    panels, seen, _, _ = setup
+    monkeypatch.setattr(ad, "list_devices", lambda kind, refresh=False: [])
+    monkeypatch.setattr(ad, "get_output_volume", lambda name="": 40)
+    calls: list[tuple[int, str]] = []
+    monkeypatch.setattr(ad, "set_output_volume", lambda v, name="": calls.append((v, name)) or True)
+    panels.voice({"type": "voice.refresh"})
+    assert seen[-1]["volume"] == 40
+    panels.voice({"type": "voice.volume", "value": 150, "device": "Speakers"})
+    assert calls == [(100, "Speakers")]
+    assert seen[-1]["note"] == "Volume 100%."
+    monkeypatch.setattr(ad, "get_output_volume", lambda name="": None)
+    panels.voice({"type": "voice.refresh"})
+    assert seen[-1]["volume"] is None  # the HUD hides the slider where the system won't say

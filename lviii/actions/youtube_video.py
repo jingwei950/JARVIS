@@ -9,11 +9,12 @@ from pathlib import Path
 from datetime import datetime
 from urllib.parse import quote_plus
 
-try:
-    import pyautogui
-    _PYAUTOGUI = True
-except ImportError:
-    _PYAUTOGUI = False
+# Imported on first use (core/lazyimport.py): a module-level `import pyautogui`
+# raised KeyError('DISPLAY') on a Linux machine without a screen, which is not
+# an ImportError, so the whole YouTube tool failed to load.
+from core.lazyimport import LazyModule, installed
+pyautogui = LazyModule("pyautogui")
+_PYAUTOGUI = installed("pyautogui")
 
 try:
     import numpy as np

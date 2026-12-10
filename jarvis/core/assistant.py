@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 from jarvis.sdk import Ctx
 
-from . import system
+from . import deps, system
 from .bus import Bus
 from .config import PLUGINS_DIR, Settings
 from .plugins import Registry, load_all
@@ -37,6 +37,8 @@ class Assistant:
         self.engine: Any = None
         self._confirms: dict[str, asyncio.Future[bool]] = {}
         self._tasks: list[asyncio.Task[Any]] = []
+        # Cards about missing packages, shown to every HUD that connects (see core/deps.py).
+        self.startup_notice: list[dict[str, Any]] = []
         self._wire_commands()
 
     # --- state -----------------------------------------------------------------------
@@ -131,7 +133,7 @@ class Assistant:
         on("window.maximise", self._on_maximise)
         # The ROUTINES and PLUGINS panels: the engine that owns them answers.
         for cmd in ("tasks.refresh", "task.open", "task.cancel", "memory.refresh", "memory.forget",
-                    "prefs.refresh", "pref.set", "voice.refresh", "voice.set", "voice.test",
+                    "prefs.refresh", "pref.set", "voice.refresh", "voice.set", "voice.test", "voice.volume",
                     "phone.pair", "engine.refresh", "engine.save", "engine.test", "engine.install",
                     "clipboard.action",
                     "routines.refresh", "routine.toggle", "routine.run", "routine.remove", "routines.quiet",
@@ -197,6 +199,10 @@ class Assistant:
         from jarvis.engine import make_engine
 
         self.set_state("initialising")
+        try:
+            self.startup_notice = await asyncio.to_thread(deps.check)
+        except Exception:  # noqa: BLE001  - a broken check must never stop JARVIS starting
+            log.exception("dependency check failed")
         self.bus.emit("settings", {"settings": self.settings.public()})
         self.publish_plugins()
         await self.registry.start_all(self.ctx_for)
