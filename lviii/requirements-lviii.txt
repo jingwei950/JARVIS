@@ -13,7 +13,7 @@
 # PyQt6 is not needed: the new HUD replaces the Qt window.
 sounddevice>=0.4,<1
 numpy>=1.24,<3
-google-genai>=2.8.0,<3
+google-genai>=2.8.0
 # Declared even though google-genai already installs it. providers/ imports it
 # directly, and a package you import is a package you depend on — relying on
 # somebody else's transitive dependency works right up until they drop it.
