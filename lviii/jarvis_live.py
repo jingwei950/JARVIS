@@ -1816,18 +1816,28 @@ class JarvisLive:
                     self._vision_last_time = _now
                     angle     = args.get("angle", "screen").lower()
                     user_text = args.get("text", "What do you see?")
-                    if angle == "camera":
-                        # Live view first: the picture is taken from its stream,
-                        # so the camera opens once and the user sees what JARVIS sees.
-                        self.ui.start_camera_stream()
-                        img_b, mime_t = await loop.run_in_executor(None, _capture_camera)
-                        self._vision_cam_active = True
-                        print(f"[Vision] 📷 Camera: {len(img_b):,} bytes")
-                        _stall = "camera"
-                    else:
-                        img_b, mime_t = await loop.run_in_executor(None, _capture_screen)
-                        print(f"[Vision] 🖥️  Screen: {len(img_b):,} bytes")
-                        _stall = "screen"
+                    try:
+                        if angle == "camera":
+                            # Live view first: the picture is taken from its stream,
+                            # so the camera opens once and the user sees what JARVIS sees.
+                            self.ui.start_camera_stream()
+                            img_b, mime_t = await loop.run_in_executor(None, _capture_camera)
+                            self._vision_cam_active = True
+                            print(f"[Vision] 📷 Camera: {len(img_b):,} bytes")
+                            _stall = "camera"
+                        else:
+                            img_b, mime_t = await loop.run_in_executor(None, _capture_screen)
+                            print(f"[Vision] 🖥️  Screen: {len(img_b):,} bytes")
+                            _stall = "screen"
+                    except Exception as e:
+                        # A capture that fails (mss missing, no camera) used to
+                        # leave _vision_busy set for good: every later "what's on
+                        # my screen" answered "still processing the previous
+                        # request" until JARVIS was restarted.
+                        self._vision_busy = False
+                        self._vision_cam_active = False
+                        print(f"[Vision] ❌ {angle} capture failed: {e}")
+                        raise RuntimeError(f"could not capture the {angle}: {e}") from None
                     self._pending_vision = (img_b, mime_t, user_text, angle)
                     # The image is attached to this same exchange, so there is
                     # nothing to stall for and nothing to announce. Asking for an
