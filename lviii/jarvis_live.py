@@ -84,6 +84,7 @@ from core                      import confirm as confirm_gate
 from core                      import audio_devices
 from core.action_loader        import discover_actions
 from core.echo                 import EchoGuard
+from core.system_sleep         import SleepDetector, TICK_SECONDS, retry_delay
 from core.viseme               import VisemeStream
 from core.wake_word            import (
     WakeWordDetector, is_ready as wake_is_ready, install_and_download as wake_install,
@@ -692,6 +693,10 @@ class JarvisLive:
         self.ui.on_audio_device_change = self._on_audio_device_change
         self._reconnect_event: asyncio.Event | None = None
         self._reconnect_keep = True   # False → next rebuild drops the resumption handle
+        # Waking from sleep: set when the computer wakes, so a reconnect waiting
+        # out its backoff goes at once. See core/system_sleep.py.
+        self._wake_kick: asyncio.Event | None = None
+        self._woke_at: float | None = None   # monotonic time of the last wake
 
         # ── Session resumption ─────────────────────────────────────────
         # The server issues a resumption handle every few seconds and reissues
@@ -1290,6 +1295,28 @@ class JarvisLive:
         except Exception:
             pass
         self.request_reconnect(keep_context=False, reason=reason)
+
+    async def _watch_system_sleep(self) -> None:
+        """Lifetime task: when the computer wakes from sleep, rebuild the session
+        straight away instead of talking into the socket that died while it slept.
+
+        The rebuild also reopens the microphone and speaker streams, which can come
+        back stale after a sleep, and keeps the conversation (the resumption handle
+        is replayed; if it expired, the run loop starts fresh on its own)."""
+        detector = SleepDetector()
+        while True:
+            await asyncio.sleep(TICK_SECONDS)
+            slept = detector.tick()
+            if not slept:
+                continue
+            mins = slept / 60
+            print(f"[JARVIS] 💤 Computer was asleep for ~{mins:.0f} min — reconnecting now.")
+            self._woke_at = time.monotonic()
+            self._conn_backoff = 0
+            if self._wake_kick is not None:
+                self._wake_kick.set()       # cut short a backoff wait in run()
+            if self.session is not None:
+                self.request_reconnect(keep_context=True, reason="wake from sleep")
 
     def _on_voice_change(self):
         """Voice picker applied.
@@ -2920,6 +2947,8 @@ class JarvisLive:
     async def run(self):
         self._loop = asyncio.get_event_loop()
         self._reconnect_event = asyncio.Event()
+        self._wake_kick = asyncio.Event()
+        self._keep_task(asyncio.create_task(self._watch_system_sleep()))
 
         # ── Wire the shared core services to the interface ───────────────────
         # The confirmation gate is useless without a way to ask, and a memory
@@ -3028,6 +3057,11 @@ class JarvisLive:
                     self._interrupted          = False
 
                     print("[JARVIS] Connected.")
+                    # A good connection ends any backoff. It used to carry over, so a
+                    # few failures while the computer dozed left the next reconnect
+                    # waiting up to a minute.
+                    self._conn_backoff = 1
+                    self._wake_kick.clear()
                     if _resumed_with:
                         # Say it plainly: the difference between "it reconnected"
                         # and "it reconnected and still knows what we were doing"
@@ -3233,15 +3267,15 @@ class JarvisLive:
                     "TimeoutError", "timed out", "getaddrinfo", "CancelledError",
                     "ConnectionRefusedError", "OSError", "Cannot connect",
                 ))
+                since_wake = (time.monotonic() - self._woke_at
+                              if self._woke_at is not None else None)
+                self._conn_backoff = retry_delay(
+                    getattr(self, "_conn_backoff", 3), is_net_err, since_wake)
                 if is_net_err:
-                    _conn_backoff = min(getattr(self, "_conn_backoff", 3) * 2, 60)
-                    self._conn_backoff = _conn_backoff
                     self.ui.write_log(
-                        f"NET: Connection failed — retrying in {_conn_backoff}s. "
+                        f"NET: Connection failed — retrying in {self._conn_backoff:.0f}s. "
                         "(a VPN may be required)"
                     )
-                else:
-                    self._conn_backoff = 3
             finally:
                 self.session = None
                 # Only save if there was a real conversation (≥3 turns)
@@ -3256,7 +3290,13 @@ class JarvisLive:
 
             delay = getattr(self, "_conn_backoff", 3)
             print(f"[JARVIS] Reconnecting in {delay}s...")
-            await asyncio.sleep(delay)
+            if delay > 0:
+                # Waking the computer cuts the wait short.
+                try:
+                    await asyncio.wait_for(self._wake_kick.wait(), timeout=delay)
+                except asyncio.TimeoutError:
+                    pass
+            self._wake_kick.clear()
 
 def _exit_process(code: int = 0) -> None:
     """End the process on purpose, after the atexit handlers.
