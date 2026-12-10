@@ -66,7 +66,7 @@ def facts_for(city: str, when: str = "") -> str:
     fc = cloud.forecast_days(city)
     now, days = fc["now"], fc["daily"]
     lines = [
-        f"Weather for {fc['place']}, from MET Norway.",
+        f"Weather for {fc['place']}.",
         f"NOW: {now['symbol'] or 'unknown'}, {now['temp_c']}°C (feels {now['feels_c']}°C), "
         f"humidity {now['humidity']}%, wind {now['wind_kmh']} km/h, "
         f"{_mm(now['rain_mm_next_hour'])} in the next hour.",
@@ -96,10 +96,16 @@ def facts_for(city: str, when: str = "") -> str:
 
 def weather_action(parameters: dict, player=None, session_memory=None) -> str:
     from core import outcome
-    city = str((parameters or {}).get("city") or "").strip() or _remembered_city()
+    named = str((parameters or {}).get("city") or "").strip()
+    # Where the user is: the city they named, else the one they live in, else
+    # the one asked about last. Only a first-ever question without a city asks.
+    city = named or _remembered_city() or last_city()
     when = str((parameters or {}).get("time") or "").strip()
     if not city:
         return outcome.ask("weather_report", "which city the user wants the weather for")
+    if named:
+        # Kept even when the fetch fails, so the retry needs no city.
+        remember_asked(named)
     try:
         text = facts_for(city, when)
     except Exception as e:
@@ -134,7 +140,9 @@ TOOL = {
         "The real weather - now, today and the next days - for a city, from a weather "
         "service. Call it for ANY question about weather, temperature, rain, wind or the "
         "forecast, and answer only from what it returns; never state the weather without "
-        "it. Without a city it uses the city the user lives in, if known. It holds the "
+        "it. Leave city out unless the user names one - never ask which city first: without "
+        "one it uses the user's own city or the last one asked about, and asks only if it "
+        "knows none. It holds the "
         "weather and the sun's rise and set only: any other time or schedule of a place "
         "or a day is web_search."
     ),
