@@ -97,6 +97,10 @@ export function EngineTab() {
       {(en.services[kind] || []).map((s) => <option key={s.sid} value={s.sid}>{s.label}{s.local ? ' · on this computer' : ''}{s.available ? '' : ' · needs install'}</option>)}
     </select>
   );
+  // A service's form is drawn once. The THINKS slot draws it only in MY OWN SETUP: with Gemini Live
+  // holding the conversation that section is hidden, and a background service that was also the
+  // pipeline's model lost its form (model, LIST MODELS, TEST) altogether.
+  const shownAbove = (sid: string) => mode === 'pipeline' && sid === pipe.llm;
   const save = () => send({
     type: 'engine.save', mode, gemini_key: key.trim() || undefined, pipeline: { stt: pipe.stt || '', llm: pipe.llm || '', tts: pipe.tts || '' },
     sidecar, sidecar_policy: policy, coding,
@@ -145,12 +149,12 @@ export function EngineTab() {
             <option value="gemini_first">Gemini first, this model when Gemini can’t answer</option>
           </select>
         )}
-        {sidecar && bySid[sidecar] && sidecar !== pipe.llm && <ServiceForm svc={bySid[sidecar]} values={valuesOf(sidecar)} setValue={setValue(sidecar)} />}
+        {sidecar && bySid[sidecar] && !shownAbove(sidecar) && <ServiceForm svc={bySid[sidecar]} values={valuesOf(sidecar)} setValue={setValue(sidecar)} />}
       </div>
       <div style={{ ...rowBox, gap: 8 }}>
         <span style={small}>WRITING CODE</span>
         {picker('llm', coding, setCoding, 'Same as background jobs')}
-        {coding && bySid[coding] && coding !== sidecar && coding !== pipe.llm && <ServiceForm svc={bySid[coding]} values={valuesOf(coding)} setValue={setValue(coding)} />}
+        {coding && bySid[coding] && coding !== sidecar && !shownAbove(coding) && <ServiceForm svc={bySid[coding]} values={valuesOf(coding)} setValue={setValue(coding)} />}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px 14px' }}>
         <button type="button" className="jv-chip" style={{ ...mini, borderColor: 'var(--accent)' }} onClick={save}>SAVE &amp; APPLY</button>
