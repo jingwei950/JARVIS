@@ -108,7 +108,7 @@ def _process_image(path: Path, action: str, params: dict, speak=None) -> str:
             if params.get("instruction"):
                 prompt = params["instruction"]
 
-            response = model.generate_content([prompt, img])
+            response = model.generate_content([prompt, _image_part(img)])
             result   = response.text.strip()
 
             if len(result) > 500 and params.get("save", True):
@@ -177,8 +177,38 @@ def _process_image(path: Path, action: str, params: dict, speak=None) -> str:
 
     return _process_image(path, "describe", {"instruction": f"{action}: {params}"})
 
+def _image_part(img, fmt: str = "PNG"):
+    """A PIL image as an SDK Part with its bytes inline.
+
+    A bare PIL image only works on Gemini's REST models: the Live rung and a
+    local model (core/gemini -> providers.parts_to_openai) dropped it without a
+    word, so "describe this picture" on Gemma 4 was answered from no picture."""
+    import io
+    from google.genai import types
+    jpeg = fmt.upper() == "JPEG"
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="JPEG" if jpeg else "PNG")
+    return types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg" if jpeg else "image/png")
+
+
+_PDF_LIBS_MISSING = ("No PDF reader is installed, so the PDF could not be read. "
+                     "Tell the user to run: pip install pdfplumber")
+
+
+def _pdf_page_images(path: Path, pages: int = 4) -> list:
+    """The first pages of a PDF as pictures, for a scanned PDF with no text in it.
+    pdfplumber renders through pypdfium2, which it installs."""
+    import pdfplumber
+    out = []
+    with pdfplumber.open(path) as pdf:
+        for page in pdf.pages[:pages]:
+            out.append(_image_part(page.to_image(resolution=110).original, "JPEG"))
+    return out
+
+
 def _process_pdf(path: Path, action: str, params: dict, speak=None) -> str:
     action = action or "summarize"
+    no_reader = [False]
 
     def _extract_pdf_text(max_chars=50000) -> str:
         text = ""
@@ -193,15 +223,42 @@ def _process_pdf(path: Path, action: str, params: dict, speak=None) -> str:
                 with open(path, "rb") as f:
                     reader = PyPDF2.PdfReader(f)
                     for page in reader.pages:
-                        text += page.extract_text() + "\n"
+                        text += (page.extract_text() or "") + "\n"
             except ImportError:
+                no_reader[0] = True
+                print("[FileProcessor] neither pdfplumber nor PyPDF2 is installed")
                 return ""
         return text[:max_chars]
 
     if action in ("summarize", "extract_text", "translate_hint", "analyze", "reformat"):
         text = _extract_pdf_text()
         if not text.strip():
-            return "Could not extract text from PDF (may be scanned/image-based)."
+            if no_reader[0]:
+                return _PDF_LIBS_MISSING
+            # A scanned PDF: no text layer, only pictures of pages. Let the
+            # vision model read the first pages instead of giving up.
+            try:
+                pictures = _pdf_page_images(path)
+            except Exception as e:
+                print(f"[FileProcessor] could not render the PDF's pages: {e}")
+                pictures = []
+            if not pictures:
+                return "Could not extract text from PDF (it is scanned, and its pages could not be rendered)."
+            print(f"[FileProcessor] scanned PDF: reading {len(pictures)} page image(s) with the vision model")
+            ask = {
+                "summarize": "These are the first pages of a scanned PDF. Summarize the document concisely.",
+                "extract_text": "These are pages of a scanned PDF. Transcribe all their text, in order.",
+            }.get(action, "These are the first pages of a scanned PDF. Read them and describe what the "
+                          "document says.")
+            try:
+                result = _gemini_client().generate_content([ask, *pictures]).text.strip()
+            except Exception as e:
+                return f"AI analysis of the scanned PDF failed: {e}"
+            if action == "extract_text":
+                out = _output_path(path, "text", ".txt")
+                out.write_text(result, encoding="utf-8")
+                return f"Text read from the page images ({len(result)} chars). Saved: {out.name}"
+            return result
 
         if action == "extract_text":
             out = _output_path(path, "text", ".txt")
