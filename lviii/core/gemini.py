@@ -332,18 +332,31 @@ def is_gone_error(err: str) -> bool:
             or "permission" in low or "403" in err)
 
 
-def handle_refused(err: str) -> bool:
-    """The server will not resume the conversation with the handle it was given.
+def is_session_error(err: str) -> bool:
+    """The server lost the conversation, not the model.
 
-    Expired or unknown handles say so ("resum", "handle", INVALID_ARGUMENT,
-    NOT_FOUND). So does 1008 "BidiGenerateContent session is already connected
-    to an existing client": the old socket of the same conversation is still
-    open on Google's side (a drop the server has not noticed yet), and replaying
-    the handle met that answer on every retry, every 3 s, for good (Windows PC,
-    2026-12-10). In every case the way out is the same: drop the handle and
-    start a fresh session."""
+    After a dropped connection (a 1011 "internal error", a session that hit its
+    time limit) the resumption handle can point at a session the server no longer
+    has: "session not found or expired", "session history not found". Those
+    read as "not found", and used to set a perfectly good Live model aside for
+    six hours, leaving JARVIS on a slower backup model for the rest of the day.
+    """
     low = err.lower()
-    return ("resum" in low or "handle" in low or "INVALID_ARGUMENT" in err or "NOT_FOUND" in err
+    return "session" in low and ("not found" in low or "expired" in low)
+
+
+def is_resume_rejected(err: str) -> bool:
+    """A connect that replayed a resumption handle failed in a way the handle
+    could explain. Dropping the handle and starting fresh is the first thing to
+    try; only if a fresh session fails too is the model to blame.
+
+    Includes 1008 "BidiGenerateContent session is already connected to an
+    existing client": Google still holds the old socket of the same
+    conversation, and replaying the handle met that answer every 3 s, for good
+    (Windows PC, 2026-12-10)."""
+    low = err.lower()
+    return (is_session_error(err) or "resum" in low or "handle" in low
+            or "invalid_argument" in low or "not_found" in low or "not found" in low
             or "already connected" in low or "existing client" in low)
 
 
@@ -364,6 +377,8 @@ def note_live_failure(model: str, err: str) -> bool:
     dropped network is not the model's fault, and stepping down the ladder for
     those would work through every model and reach the same wall four times.
     """
+    if is_session_error(err):
+        return False
     if is_quota_error(err):
         _cool(model, _COOLDOWN_SECONDS)
         print(f"[Gemini] Live model {model} is out of quota — "
