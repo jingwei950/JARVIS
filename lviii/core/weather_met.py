@@ -102,6 +102,13 @@ def weather_ua() -> str:
     return f"{IDENT} (+{contact})" if contact else IDENT
 
 
+# Seconds per request. Was 12, once, with nothing behind it: a slow MET or
+# Nominatim answer (seen from Singapore, 2026-12-10) cost twelve seconds of
+# silence and then "could not be fetched". Now each service gets a short wait,
+# and Open-Meteo answers when MET or Nominatim does not (_OM_*).
+FETCH_TIMEOUT = 6
+
+
 def _weather_fetch(url: str, headers: dict) -> tuple[int, dict, bytes]:
     """(status, headers, body) — 304 is an answer, not an error. Replaced in tests."""
     import urllib.error
@@ -109,7 +116,7 @@ def _weather_fetch(url: str, headers: dict) -> tuple[int, dict, bytes]:
     req = urllib.request.Request(url, headers={"User-Agent": weather_ua(),
                                                "Accept": "application/json", **headers})
     try:
-        with urllib.request.urlopen(req, timeout=12) as resp:
+        with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT) as resp:
             return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
     except urllib.error.HTTPError as e:
         if e.code == 304:
@@ -158,17 +165,24 @@ def place_of(city: str) -> dict:
         if wait > 0:
             time.sleep(wait)
         _geo_last[0] = time.monotonic()
-        status, _h, body = _weather_fetch(
-            geocoder_base() + "/search?" + urllib.parse.urlencode({"q": city.strip()[:120], "format": "jsonv2",
-                                                     "limit": 1}), {})
-        rows = json.loads(body.decode("utf-8") or "[]") if status == 200 else []
-        if not rows:
-            raise RuntimeError(f"no place called '{city}' was found")
-        r = rows[0]
-        name = str(r.get("display_name") or r.get("name") or city).split(",")
-        place = {"name": ", ".join(p.strip() for p in (name[0], name[-1]) if p.strip())
-                 if len(name) > 1 else name[0].strip(),
-                 "lat": round(float(r["lat"]), 4), "lon": round(float(r["lon"]), 4)}
+        try:
+            status, _h, body = _weather_fetch(
+                geocoder_base() + "/search?" + urllib.parse.urlencode({"q": city.strip()[:120],
+                                                                       "format": "jsonv2", "limit": 1}), {})
+            rows = json.loads(body.decode("utf-8") or "[]") if status == 200 else []
+        except Exception as e:
+            print(f"[weather] OpenStreetMap place search failed ({e}) - trying Open-Meteo")
+            rows = None
+        if rows:
+            r = rows[0]
+            name = str(r.get("display_name") or r.get("name") or city).split(",")
+            place = {"name": ", ".join(p.strip() for p in (name[0], name[-1]) if p.strip())
+                     if len(name) > 1 else name[0].strip(),
+                     "lat": round(float(r["lat"]), 4), "lon": round(float(r["lon"]), 4)}
+        else:
+            place = _om_place(city)
+            if place is None:
+                raise RuntimeError(f"no place called '{city}' was found")
         places = cache.setdefault("places", {})
         places[key] = place
         for old in list(places)[:-50]:          # the few places this body is asked about
@@ -189,16 +203,31 @@ def _forecast(lat: float, lon: float) -> dict:
             return entry["data"]
         extra = {"If-Modified-Since": entry["last_modified"]} \
             if entry.get("data") and entry.get("last_modified") else {}
-        status, headers, body = _weather_fetch(
-            MET_FORECAST + "?" + urllib.parse.urlencode({"lat": f"{lat:.4f}", "lon": f"{lon:.4f}"}),
-            extra)
+        try:
+            status, headers, body = _weather_fetch(
+                MET_FORECAST + "?" + urllib.parse.urlencode({"lat": f"{lat:.4f}", "lon": f"{lon:.4f}"}),
+                extra)
+        except Exception as e:
+            status, headers, body = 0, {}, b""
+            met_error = str(e) or type(e).__name__
+        else:
+            met_error = f"the weather service answered {status}"
         if status == 304 and entry.get("data"):
             entry["expires"] = _expires(headers)
         elif status == 200:
             entry = {"data": json.loads(body.decode("utf-8")), "expires": _expires(headers),
                      "last_modified": headers.get("last-modified", "")}
         else:
-            raise RuntimeError(f"the weather service answered {status}")
+            # MET did not answer: Open-Meteo's forecast in MET's shape, and
+            # failing that the last forecast kept, however old.
+            print(f"[weather] MET Norway failed ({met_error}) - trying Open-Meteo")
+            try:
+                entry = {"data": _om_forecast(lat, lon), "expires": time.time() + 1800, "last_modified": ""}
+            except Exception as e:
+                if entry.get("data"):
+                    print(f"[weather] Open-Meteo failed too ({e}) - using the last forecast kept")
+                    return entry["data"]
+                raise RuntimeError(f"{met_error}; Open-Meteo: {e}") from None
         forecasts = cache.setdefault("forecasts", {})
         forecasts[key] = entry
         # Only the places this body actually asks about: a handful.
@@ -206,6 +235,96 @@ def _forecast(lat: float, lon: float) -> dict:
             forecasts.pop(old, None)
         _weather_save(cache)
         return entry["data"]
+
+
+# ── Open-Meteo, the backup ────────────────────────────────────────────────────
+# Used only when MET or Nominatim does not answer. Its free service is for
+# non-commercial use, which this personal assistant is. Its forecast is turned
+# into MET's own shape (timeseries of instant + next_1_hours), so everything
+# above reads it unchanged.
+_OM_GEO = "https://geocoding-api.open-meteo.com/v1/search"
+_OM_FORECAST = "https://api.open-meteo.com/v1/forecast"
+OM_CREDIT = "Weather data by Open-Meteo.com (CC BY 4.0)"
+
+# WMO weather code -> MET symbol code. Those MET writes with _day/_night get it.
+_WMO = {0: "clearsky", 1: "fair", 2: "partlycloudy", 3: "cloudy", 45: "fog", 48: "fog",
+        51: "lightrain", 53: "lightrain", 55: "rain", 56: "lightsleet", 57: "sleet",
+        61: "lightrain", 63: "rain", 65: "heavyrain", 66: "lightsleet", 67: "sleet",
+        71: "lightsnow", 73: "snow", 75: "heavysnow", 77: "snow",
+        80: "lightrainshowers", 81: "rainshowers", 82: "heavyrainshowers",
+        85: "lightsnowshowers", 86: "heavysnowshowers",
+        95: "rainandthunder", 96: "heavyrainandthunder", 99: "heavyrainandthunder"}
+_WITH_DAY = {"clearsky", "fair", "partlycloudy", "lightrainshowers", "rainshowers",
+             "heavyrainshowers", "lightsnowshowers", "heavysnowshowers"}
+
+
+def _om_get(url: str) -> dict:
+    status, _h, body = _weather_fetch(url, {})
+    if status != 200:
+        raise RuntimeError(f"Open-Meteo answered {status}")
+    return json.loads(body.decode("utf-8") or "{}")
+
+
+def _om_place(city: str) -> dict | None:
+    """{name, lat, lon} from Open-Meteo's place search, or None."""
+    import urllib.parse
+    try:
+        hits = _om_get(_OM_GEO + "?" + urllib.parse.urlencode(
+            {"name": city.strip()[:120], "count": 1, "format": "json"})).get("results") or []
+    except Exception as e:
+        print(f"[weather] Open-Meteo place search failed: {e}")
+        return None
+    if not hits:
+        return None
+    h = hits[0]
+    name = ", ".join(p for p in (str(h.get("name") or city).strip(), str(h.get("country") or "").strip()) if p)
+    return {"name": name, "lat": round(float(h["latitude"]), 4), "lon": round(float(h["longitude"]), 4)}
+
+
+def _om_forecast(lat: float, lon: float) -> dict:
+    """Open-Meteo's hourly forecast, shaped like MET's locationforecast answer."""
+    import urllib.parse
+    fields = ("temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,"
+              "wind_direction_10m,pressure_msl,precipitation,precipitation_probability,"
+              "weather_code,uv_index_clear_sky,is_day")
+    doc = _om_get(_OM_FORECAST + "?" + urllib.parse.urlencode({
+        "latitude": f"{lat:.4f}", "longitude": f"{lon:.4f}", "hourly": fields,
+        "wind_speed_unit": "ms", "timezone": "UTC", "forecast_days": 8}))
+    h = doc.get("hourly") or {}
+    times = h.get("time") or []
+    if not times:
+        raise RuntimeError("Open-Meteo's forecast came back empty")
+
+    def col(key, i):
+        v = h.get(key) or []
+        return v[i] if i < len(v) else None
+
+    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    series = []
+    for i, t in enumerate(times):
+        at = datetime.fromisoformat(t).replace(tzinfo=timezone.utc)
+        if at < now:
+            continue
+        sym = _WMO.get(col("weather_code", i), "")
+        if sym in _WITH_DAY:
+            sym += "_day" if col("is_day", i) else "_night"
+        inst = {k: v for k, v in (
+            ("air_temperature", col("temperature_2m", i)),
+            ("apparent_air_temperature", col("apparent_temperature", i)),
+            ("relative_humidity", col("relative_humidity_2m", i)),
+            ("wind_speed", col("wind_speed_10m", i)),
+            ("wind_from_direction", col("wind_direction_10m", i)),
+            ("air_pressure_at_sea_level", col("pressure_msl", i)),
+            ("ultraviolet_index_clear_sky", col("uv_index_clear_sky", i))) if v is not None}
+        nxt = {k: v for k, v in (("precipitation_amount", col("precipitation", i)),
+                                 ("probability_of_precipitation", col("precipitation_probability", i)))
+               if v is not None}
+        series.append({"time": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                       "data": {"instant": {"details": inst},
+                                "next_1_hours": {"summary": {"symbol_code": sym}, "details": nxt}}})
+    if not series:
+        raise RuntimeError("Open-Meteo's forecast came back empty")
+    return {"properties": {"timeseries": series}, "_credit": OM_CREDIT}
 
 
 def _symbol(block: dict | None) -> str:
@@ -329,7 +448,9 @@ def forecast_days(city: str, days: int = 7) -> dict:
     service cannot be reached."""
     place = place_of(city)
     lat, lon = place["lat"], place["lon"]
-    series = (_forecast(lat, lon).get("properties") or {}).get("timeseries") or []
+    doc = _forecast(lat, lon)
+    credit = doc.get("_credit") or WEATHER_CREDIT
+    series = (doc.get("properties") or {}).get("timeseries") or []
     if not series:
         raise RuntimeError("the forecast came back empty")
     zone = place_zone(lat, lon) or timezone(timedelta(seconds=_local_offset_s(lon)))
@@ -416,4 +537,4 @@ def forecast_days(city: str, days: int = 7) -> dict:
     offset = int(datetime.now(zone).utcoffset().total_seconds())
     return {"place": place["name"], "lat": lat, "lon": lon, "utc_offset_s": offset,
             "zone": getattr(zone, "key", "") or "",
-            "source": WEATHER_CREDIT, "now": now, "hourly": hourly, "daily": daily}
+            "source": credit, "now": now, "hourly": hourly, "daily": daily}

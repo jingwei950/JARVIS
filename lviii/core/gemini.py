@@ -348,10 +348,16 @@ def is_session_error(err: str) -> bool:
 def is_resume_rejected(err: str) -> bool:
     """A connect that replayed a resumption handle failed in a way the handle
     could explain. Dropping the handle and starting fresh is the first thing to
-    try; only if a fresh session fails too is the model to blame."""
+    try; only if a fresh session fails too is the model to blame.
+
+    Includes 1008 "BidiGenerateContent session is already connected to an
+    existing client": Google still holds the old socket of the same
+    conversation, and replaying the handle met that answer every 3 s, for good
+    (Windows PC, 2026-12-10)."""
     low = err.lower()
     return (is_session_error(err) or "resum" in low or "handle" in low
-            or "invalid_argument" in low or "not_found" in low or "not found" in low)
+            or "invalid_argument" in low or "not_found" in low or "not found" in low
+            or "already connected" in low or "existing client" in low)
 
 
 def live_model() -> str:
