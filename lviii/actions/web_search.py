@@ -124,28 +124,86 @@ def _gemini_search(query: str) -> str:
     return text
 
 
+_ddgs_missing_said = False
+
+
 def _get_ddgs():
     """
-    Returns the DDGS class.  The package was renamed duckduckgo-search -> ddgs;
-    the legacy package's endpoints are now rejected by DuckDuckGo (news() gets a
-    403 Ratelimit, text() silently returns zero results), so warn loudly if we
-    end up on it instead of failing in silence.
+    Returns the DDGS class, or None when neither package is installed.
+
+    The package was renamed duckduckgo-search -> ddgs; the legacy package's
+    endpoints are now rejected by DuckDuckGo (news() gets a 403 Ratelimit,
+    text() silently returns zero results), so warn loudly if we end up on it
+    instead of failing in silence. With neither installed, the callers fall
+    back to DuckDuckGo's HTML page and Google News' RSS feed rather than
+    raising — an ImportError here used to end every news search with nothing.
     """
+    global _ddgs_missing_said
     try:
         from ddgs import DDGS
         return DDGS
     except ImportError:
+        pass
+    try:
         from duckduckgo_search import DDGS
-        print(
-            "[WebSearch] ⚠️ Using the deprecated 'duckduckgo-search' package — "
-            "DuckDuckGo blocks its endpoints, so every search will come back "
-            "empty.  Fix with:  pip install -U ddgs"
-        )
-        return DDGS
+    except ImportError:
+        if not _ddgs_missing_said:
+            _ddgs_missing_said = True
+            print("[WebSearch] ⚠️ The 'ddgs' package is not installed — using DuckDuckGo's "
+                  "HTML page and Google News instead.  Fix with:  pip install -U ddgs")
+        return None
+    print(
+        "[WebSearch] ⚠️ Using the deprecated 'duckduckgo-search' package — "
+        "DuckDuckGo blocks its endpoints, so every search will come back "
+        "empty.  Fix with:  pip install -U ddgs"
+    )
+    return DDGS
+
+
+def _ddg_html(query: str, max_results: int = 6) -> list[dict]:
+    """DuckDuckGo's no-JavaScript results page: needs no package at all."""
+    import html
+    import re as _re
+    import urllib.parse
+    import urllib.request
+
+    url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote_plus(query)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=6) as r:
+            page = r.read(2_000_000).decode("utf-8", "replace")
+    except Exception as e:
+        print(f"[WebSearch] ⚠️ DuckDuckGo HTML failed: {e}")
+        return []
+
+    def clean(t: str) -> str:
+        return _re.sub(r"\s+", " ", html.unescape(_re.sub(r"<[^>]+>", " ", t))).strip()
+
+    def target(href: str) -> str:
+        href = html.unescape(href)
+        if href.startswith("//"):
+            href = "https:" + href
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
+        return q.get("uddg", [href])[0]
+
+    out = []
+    links = _re.findall(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', page, _re.S)
+    snippets = _re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', page, _re.S)
+    for i, (href, title) in enumerate(links):
+        link = target(href)
+        if "duckduckgo.com/y.js" in link:      # an advert
+            continue
+        out.append({"title": clean(title), "snippet": clean(snippets[i]) if i < len(snippets) else "",
+                    "url": link})
+        if len(out) >= max_results:
+            break
+    return out
 
 
 def _ddg_search(query: str, max_results: int = 6) -> list[dict]:
     DDGS = _get_ddgs()
+    if DDGS is None:
+        return _ddg_html(query, max_results=max_results)
     results = []
     try:
         with DDGS() as ddgs:
@@ -157,7 +215,7 @@ def _ddg_search(query: str, max_results: int = 6) -> list[dict]:
                 })
     except Exception as e:
         print(f"[WebSearch] ⚠️ DDG text() failed: {e}")
-    return results
+    return results or _ddg_html(query, max_results=max_results)
 
 
 def _ddg_news(query: str, max_results: int = 8) -> list[dict]:
@@ -165,6 +223,8 @@ def _ddg_news(query: str, max_results: int = 8) -> list[dict]:
     DDGS = _get_ddgs()
     results = []
     try:
+        if DDGS is None:
+            raise RuntimeError("ddgs is not installed")
         with DDGS() as ddgs:
             for r in ddgs.news(query, max_results=max_results):
                 results.append({
@@ -222,6 +282,8 @@ def _google_news(query: str, max_results: int = 8) -> list[dict]:
 def _ddg_images(query: str, max_results: int = 12) -> list[dict]:
     DDGS = _get_ddgs()
     out = []
+    if DDGS is None:
+        return out
     try:
         with DDGS() as ddgs:
             for r in ddgs.images(query, max_results=max_results):

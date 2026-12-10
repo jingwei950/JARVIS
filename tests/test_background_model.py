@@ -136,3 +136,38 @@ def test_settings_default_to_gemini_and_read_old_configs(tmp_path, monkeypatch) 
     data["providers"]["creds"] = {OLLAMA: {"model": "gemma4:26b"}}
     assert "vision" not in cm.get_provider_config(OLLAMA)        # TEST measures a typed model
     json.dumps(data)
+
+
+def test_search_works_without_the_ddgs_package(monkeypatch) -> None:
+    """The Windows run had neither ddgs nor duckduckgo_search: news must still reach Google News,
+    and a web search DuckDuckGo's HTML page, instead of an ImportError ending in 'No news found'."""
+    import builtins
+    import io
+
+    compat.activate()
+    ws = importlib.import_module("actions.web_search")
+    real_import = builtins.__import__
+
+    def no_ddg(name, *a, **k):
+        if name in ("ddgs", "duckduckgo_search"):
+            raise ImportError(name)
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", no_ddg)
+    assert ws._get_ddgs() is None
+    monkeypatch.setattr(ws, "_google_news", lambda q, max_results=8: [{"title": "Huang at the Senate", "url": "u"}])
+    assert ws._ddg_news("Jensen Huang")[0]["title"] == "Huang at the Senate"
+
+    page = ('<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fnvidia.com%2Fa&amp;rut=x">'
+            'Nvidia <b>CEO</b></a> <a class="result__snippet" href="x">Jensen &amp; co.</a>')
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=0: Resp(page.encode()))
+    assert ws._ddg_search("Jensen Huang") == [{"title": "Nvidia CEO", "snippet": "Jensen & co.",
+                                                "url": "https://nvidia.com/a"}]
