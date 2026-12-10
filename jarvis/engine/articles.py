@@ -365,12 +365,14 @@ def _titled(art: dict[str, Any], headline: str) -> dict[str, Any]:
 
 
 def _summarised(art: dict[str, Any], title: str, source: str) -> dict[str, Any]:
-    """Nothing readable anywhere: a few paragraphs on the story from a grounded Google search."""
+    """Nothing readable anywhere: a few paragraphs on the story from a web search (grounded Google
+    search, or DuckDuckGo and the local model on a machine that keeps background jobs local)."""
     try:
         from actions import web_search as ws  # the vendored LVIII module (lviii/ is on sys.path)
-        text = ws._gemini_search(
+        text = ws.explain(
             "Explain this news story in 4 to 6 plain paragraphs of facts (who, what, when, why it matters), "
-            f"no headings, bullet points or links: \"{title}\"" + (f" (reported by {source})" if source else ""))
+            f"no headings, bullet points or links: \"{title}\"" + (f" (reported by {source})" if source else ""),
+            title)
     except Exception as e:  # noqa: BLE001 — out of quota and the like: keep the teaser
         log.info("summary of %r: %s", title, e)
         return art

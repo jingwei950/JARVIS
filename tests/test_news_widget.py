@@ -344,6 +344,7 @@ def test_no_readable_outlet_gives_a_summary(monkeypatch) -> None:
     answer = ("**Nvidia** chief Jensen Huang told senators on Tuesday that export rules hurt US firms.\n\n"
               "- Lawmakers pressed him on sales of chips to China through other countries.")
     monkeypatch.setattr(ws, "_gemini_search", lambda q: answer)
+    monkeypatch.setattr(ws, "_local_first", lambda: False)
     art = articles.read_story("https://msn.com/x", "Huang testifies to Senate", "CNBC on MSN", search=lambda h: [])
     assert art["summary"] and art["via"] == "CNBC on MSN" and not art["error"]
     assert art["paragraphs"][0].startswith("Nvidia chief") and art["paragraphs"][1].startswith("Lawmakers")

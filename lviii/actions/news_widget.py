@@ -59,9 +59,9 @@ def news_widget(parameters: dict, player=None) -> str:
     if art.get("via"):
         facts["read_from"] = art.get("source") or "another outlet"
         if art.get("summary"):
-            facts["read_from"] = "a Google Search summary"
+            facts["read_from"] = "a web search summary"
             facts["note"] += (f"; {art['via']}'s own page and other outlets couldn't be read, so this is a "
-                              "summary from Google Search: mention that in a few words")
+                              "summary from a web search: mention that in a few words")
         elif art.get("related"):
             facts["note"] += (f"; {art['via']}'s own page couldn't be read and no outlet carried the same "
                               f"report, so this is related coverage from {facts['read_from']}: say so in a few words")

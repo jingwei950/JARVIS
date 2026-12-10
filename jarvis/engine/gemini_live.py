@@ -39,7 +39,7 @@ LIVE_MODELS = [
     "models/gemini-3.1-flash-live-preview",
     "models/gemini-2.5-flash-native-audio-preview-12-2025",
 ]
-SUMMARY_MODEL = "gemini-2.5-flash"
+SUMMARY_MODEL = "gemini-3.5-flash-lite"  # 2.5 is retired for new keys
 API_VERSION = "v1beta"
 VOICES = ("Charon", "Puck", "Kore", "Fenrir", "Aoede")
 QUOTA_COOLDOWN = 300.0
@@ -607,19 +607,41 @@ class GeminiLiveEngine(Engine):
                "for the assistant to recall next time. Plain text only.\n\n" + convo)
         try:
             if generate is None:
+                generate = _local_summariser()
+            if generate is None:
                 client = self._make_client()
 
                 async def generate(p: str) -> str:
                     r = await client.aio.models.generate_content(model=SUMMARY_MODEL, contents=p)
                     return (r.text or "").strip()
 
-            summary = await asyncio.wait_for(generate(ask), 10)
+            summary = await asyncio.wait_for(generate(ask), 70)
         except Exception as exc:  # noqa: BLE001
             log.warning("session summary not saved: %s", exc)
             return ""
         if summary:
             _save_summary(summary)
         return summary
+
+
+def _local_summariser() -> Callable[[str], Awaitable[str]] | None:
+    """The summary from this machine's local model, when the ENGINE tab keeps background jobs local."""
+    try:
+        from jarvis import compat
+
+        if not compat.activate():
+            return None
+        from core import gemini  # the vendored LVIII module
+
+        if not gemini.local_first():
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+
+    async def generate(p: str) -> str:
+        return await asyncio.to_thread(gemini.text, p, gemini.SMART, None, 60_000)
+
+    return generate
 
 
 def _rms(pcm: bytes) -> float:

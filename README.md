@@ -57,6 +57,21 @@ Voice settings: `voice_name` (Charon, Puck, Kore, Fenrir, Aoede), `push_to_talk_
 
 Keys in the HUD: Ctrl+Space push-to-talk, F4 mute, Esc interrupt, F11 fullscreen.
 
+### Background jobs on a local model (per computer)
+
+Gemini Live always listens, speaks and holds the conversation. Everything else that used to call
+Gemini's text models (routines, session summaries, web search write-ups, reading documents and the
+screen, task agents) can run on a local model instead, so it stops using your Gemini quota.
+It is set per computer, because only some machines can run a model: on one that can,
+
+```bash
+ollama pull gemma4
+```
+
+then HUD > SETUP > ENGINE > BACKGROUND JOBS: pick **Ollama** (the model fills in as `gemma4`)
+and **Only this model**. Web search then reads DuckDuckGo instead of grounded Google search.
+Leave it on **Gemini models (default)** on a computer that can't run a local model.
+
 ### Thinking with Claude
 
 For jobs that need real thought ("plan my week", "research this properly", "look at this and tell me

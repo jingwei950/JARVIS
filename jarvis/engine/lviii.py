@@ -1147,7 +1147,8 @@ class Panels:
         self.bus.emit("engine", {
             "mode": cm.get_provider_mode(), "gemini_key": bool(cm.get_gemini_key()),
             "pipeline": dict(cm.get_pipeline()), "sidecar": cm.get_sidecar_provider(),
-            "sidecar_first": cm.get_sidecar_first(), "coding": cm.get_coding_provider(),
+            "sidecar_first": cm.get_sidecar_first(), "sidecar_policy": cm.get_sidecar_policy(),
+            "coding": cm.get_coding_provider(),
             "services": services, "note": note, "test": test})
 
     def _creds(self, given: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -1194,7 +1195,8 @@ class Panels:
                 cm.save_api_keys(key)
             cm.save_providers(mode=m.get("mode"), pipeline=m.get("pipeline"),
                               creds=self._creds(m.get("creds") or {}), sidecar=m.get("sidecar"),
-                              sidecar_first=m.get("sidecar_first"), coding=m.get("coding"))
+                              sidecar_first=m.get("sidecar_first"), coding=m.get("coding"),
+                              sidecar_policy=m.get("sidecar_policy"))
             try:
                 registry.reset()
             except Exception:  # noqa: BLE001

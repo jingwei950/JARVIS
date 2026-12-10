@@ -570,10 +570,22 @@ def get_provider_mode() -> str:
 
 
 def get_provider_config(provider_id: str) -> dict:
-    """Stored settings for one provider — address, model, key, limits."""
+    """Stored settings for one provider — address, model, key, limits.
+
+    The default background-jobs service (Ollama) comes with Gemma 4 filled in,
+    so it works the moment `ollama pull gemma4` has run, without a visit to the
+    ENGINE tab. Anything stored wins over these defaults."""
     creds = get_providers().get("creds")
     val = creds.get(provider_id) if isinstance(creds, dict) else None
-    return dict(val) if isinstance(val, dict) else {}
+    out = dict(val) if isinstance(val, dict) else {}
+    if provider_id == DEFAULT_SIDECAR:
+        for k, v in DEFAULT_SIDECAR_CONFIG.items():
+            if not str(out.get(k) or "").strip():
+                out[k] = v
+        # Gemma 4 reads pictures; a model somebody typed in is measured by TEST.
+        if out.get("model") == DEFAULT_SIDECAR_MODEL and "vision" not in out:
+            out["vision"] = "1"
+    return out
 
 
 def get_pipeline() -> dict:
@@ -582,9 +594,27 @@ def get_pipeline() -> dict:
     return dict(val) if isinstance(val, dict) else {}
 
 
+# Background jobs (routines, summaries, side calls, web search) can run on a
+# local model instead of the Gemini text models, so that Gemini Live keeps the
+# conversation and nothing else spends the Gemini quota. Opt-in per machine —
+# this config is never synced or committed — because only a computer that can
+# run the model should: a fresh install stays on Gemini. When Ollama is picked,
+# Gemma 4 is filled in as its model.
+DEFAULT_SIDECAR = "openai_compat@ollama"
+DEFAULT_SIDECAR_MODEL = "gemma4"
+DEFAULT_SIDECAR_CONFIG = {"base_url": "http://127.0.0.1:11434/v1", "model": DEFAULT_SIDECAR_MODEL,
+                          "catalog": "ollama"}
+
+# How background jobs use Gemini once a background service is set:
+SIDECAR_LOCAL_ONLY = "local"            # never: the service answers, or nothing does
+SIDECAR_LOCAL_FIRST = "local_first"     # the service first, Gemini when it can't answer
+SIDECAR_GEMINI_FIRST = "gemini_first"   # Gemini first, the service when Gemini can't
+SIDECAR_POLICIES = (SIDECAR_LOCAL_ONLY, SIDECAR_LOCAL_FIRST, SIDECAR_GEMINI_FIRST)
+
+
 def get_sidecar_provider() -> str:
-    """The provider id used for one-shot calls when Gemini cannot answer them,
-    or '' for none.
+    """The provider id used for one-shot calls and background jobs, or '' for
+    none (Gemini only, the default).
 
     Separate from the conversation on purpose: these are different jobs with
     different failure modes. Gemini's Live quota and its text quota are separate
@@ -595,6 +625,24 @@ def get_sidecar_provider() -> str:
     folder does.
     """
     return str(get_providers().get("sidecar", "") or "").strip()
+
+
+def get_sidecar_policy() -> str:
+    """How background jobs use Gemini once a background service is set:
+    SIDECAR_LOCAL_ONLY, SIDECAR_LOCAL_FIRST or SIDECAR_GEMINI_FIRST.
+
+    A config written before this setting existed reads as it always behaved:
+    `sidecar_first` on is local first, off (the old default) is Gemini first."""
+    p = get_providers()
+    val = str(p.get("sidecar_policy") or "").strip().lower()
+    if val in SIDECAR_POLICIES:
+        return val
+    return SIDECAR_LOCAL_FIRST if p.get("sidecar_first") else SIDECAR_GEMINI_FIRST
+
+
+def save_sidecar_policy(policy: str) -> None:
+    policy = (policy or "").strip().lower()
+    _patch_providers(sidecar_policy=policy if policy in SIDECAR_POLICIES else SIDECAR_LOCAL_ONLY)
 
 
 @_locked
@@ -660,24 +708,18 @@ def save_coding_provider(provider_id: str) -> None:
 
 def get_sidecar_first() -> bool:
     """Whether the side-call provider is tried BEFORE Gemini rather than after.
-
-    Off by default: measured in core/gemini.py, the Gemini rungs answer a short
-    request in well under a second, and a local model on ordinary hardware does
-    not. On means something specific — 'I would rather this stayed on my
-    machine, and I accept it being slower' — so it is a choice someone makes,
-    never a default they inherit.
-    """
-    return bool(get_providers().get("sidecar_first", False))
+    Follows get_sidecar_policy(): on unless the policy is Gemini first."""
+    return get_sidecar_policy() != SIDECAR_GEMINI_FIRST
 
 
 def save_sidecar_first(enabled: bool) -> None:
-    _patch_providers(sidecar_first=bool(enabled))
+    save_sidecar_policy(SIDECAR_LOCAL_FIRST if enabled else SIDECAR_GEMINI_FIRST)
 
 
 @_locked
 def save_providers(mode: str = None, pipeline: dict = None, creds: dict = None,
                    sidecar: str = None, sidecar_first: bool = None,
-                   coding: str = None) -> None:
+                   coding: str = None, sidecar_policy: str = None) -> None:
     """Write the whole providers block in ONE file write.
 
     The settings panel used to call five setters in a row — one per provider's
@@ -718,8 +760,11 @@ def save_providers(mode: str = None, pipeline: dict = None, creds: dict = None,
         block["creds"] = store
     if sidecar is not None:
         block["sidecar"] = str(sidecar or "").strip()
-    if sidecar_first is not None:
-        block["sidecar_first"] = bool(sidecar_first)
+    if sidecar_policy is not None:
+        pol = str(sidecar_policy or "").strip().lower()
+        block["sidecar_policy"] = pol if pol in SIDECAR_POLICIES else SIDECAR_LOCAL_ONLY
+    elif sidecar_first is not None:
+        block["sidecar_policy"] = SIDECAR_LOCAL_FIRST if sidecar_first else SIDECAR_GEMINI_FIRST
     if coding is not None:
         block["coding"] = str(coding or "").strip()
 
