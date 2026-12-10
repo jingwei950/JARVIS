@@ -39,6 +39,21 @@ class _QuotaCooldown(RuntimeError):
     """Raised instead of calling Gemini while the quota breaker is open."""
 
 
+class _LocalOnly(_QuotaCooldown):
+    """Raised instead of calling Gemini when this machine keeps background jobs
+    on its local model (ENGINE tab, "Only on this computer")."""
+
+
+def _local_first() -> bool:
+    """This machine asks its local model before Gemini: search DuckDuckGo
+    first and leave grounded Google search as the backup, if it is allowed."""
+    try:
+        from core import gemini
+        return gemini.local_first()
+    except Exception:
+        return False
+
+
 def _log_gemini_failure(context: str, exc: Exception) -> None:
     """Log a Gemini failure — silently when it is just the expected cooldown."""
     if isinstance(exc, _QuotaCooldown):
@@ -79,10 +94,12 @@ def _get_api_key() -> str:
 
 
 def _gemini_search(query: str) -> str:
+    from core import gemini
+
+    if not gemini.gemini_for_background():
+        raise _LocalOnly("background jobs stay on the local model")
     if not _gemini_available():
         raise _QuotaCooldown("Gemini grounding is in quota cooldown")
-
-    from core import gemini
 
     # Grounded search reads a live page, so it gets a longer deadline than the
     # default — but it still HAS one, and it still walks the fallback ladder.
@@ -282,6 +299,8 @@ def _gemini_headlines(n: int = 5) -> tuple[list[str], str]:
     import re
     from core import gemini
 
+    if not gemini.gemini_for_background():
+        return [], ""
     response = gemini.call(
         f"Current world news: {n} headlines. Numbered list, titles only.",
         tier=gemini.SEARCH,
@@ -314,14 +333,37 @@ def _gemini_headlines(n: int = 5) -> tuple[list[str], str]:
 
 # ── Modes ──────────────────────────────────────────────────────────────────────
 
-def _search(query: str) -> str:
-    """Default search — Gemini grounded, DDG fallback."""
+def _grounded_or_ddg(grounded_query: str, ddg, label: str) -> str:
+    """Grounded Google search with DuckDuckGo behind it — or, on a machine
+    that keeps background jobs local, DuckDuckGo first and Google only when
+    DuckDuckGo had nothing and Gemini is allowed at all. `ddg` returns the
+    formatted DuckDuckGo text, or '' when it found nothing."""
+    if _local_first():
+        found = ddg()
+        if found:
+            return found
+        try:
+            return _gemini_search(grounded_query)
+        except Exception as e:
+            _log_gemini_failure(label, e)
+            return ""
     try:
-        return _gemini_search(query)
+        return _gemini_search(grounded_query)
     except Exception as e:
-        _log_gemini_failure("Gemini search", e)
-        results = _ddg_search(query)
-        return _format_ddg(query, results)
+        _log_gemini_failure(label, e)
+        return ddg()
+
+
+def _ddg_text(query: str, max_results: int = 6) -> str:
+    results = _ddg_search(query, max_results=max_results)
+    return _format_ddg(query, results) if results else ""
+
+
+def _search(query: str) -> str:
+    """Default search — Gemini grounded with DDG behind it, or the other way
+    round when this machine keeps background jobs local."""
+    return (_grounded_or_ddg(query, lambda: _ddg_text(query), "Gemini search")
+            or f"No results found for: {query}")
 
 
 def _news(query: str) -> str:
@@ -360,48 +402,33 @@ def _news(query: str) -> str:
 
 def _research(query: str) -> str:
     """
-    Deep dive — asks Gemini for a comprehensive answer with context.
-    Falls back to a wider DDG fetch.
+    Deep dive — asks Gemini for a comprehensive answer with context, or reads a
+    wider DDG fetch (the conversation model makes the answer from it).
     """
     research_query = (
         f"Comprehensive, detailed explanation of: {query}. "
         "Include background context, key facts, current state, and important nuances."
     )
-    try:
-        return _gemini_search(research_query)
-    except Exception as e:
-        _log_gemini_failure("Gemini research", e)
-        results = _ddg_search(query, max_results=10)
-        return _format_ddg(query, results)
+    return (_grounded_or_ddg(research_query, lambda: _ddg_text(query, max_results=10), "Gemini research")
+            or f"No results found for: {query}")
 
 
 def _price(query: str) -> str:
     """Product price lookup — searches for current market prices."""
     price_query = f"current price of {query} — how much does it cost today"
-    try:
-        return _gemini_search(price_query)
-    except Exception as e:
-        _log_gemini_failure("Gemini price", e)
-        results = _ddg_search(f"{query} price buy", max_results=6)
-        return _format_ddg(query, results)
+    return (_grounded_or_ddg(price_query, lambda: _ddg_text(f"{query} price buy"), "Gemini price")
+            or f"No results found for: {query}")
 
 
-def _compare(items: list[str], aspect: str) -> str:
-    query = (
-        f"Compare {', '.join(items)} in terms of {aspect}. "
-        "Give specific facts and data."
-    )
-    try:
-        return _gemini_search(query)
-    except Exception as e:
-        _log_gemini_failure("Gemini compare", e)
-
+def _ddg_compare(items: list[str], aspect: str) -> str:
     all_results: dict[str, list] = {}
     for item in items:
         try:
             all_results[item] = _ddg_search(f"{item} {aspect}", max_results=3)
         except Exception:
             all_results[item] = []
+    if not any(all_results.values()):
+        return ""
 
     lines = [f"Comparison — {aspect.upper()}", "─" * 40]
     for item in items:
@@ -412,6 +439,42 @@ def _compare(items: list[str], aspect: str) -> str:
             if r.get("url"):
                 lines.append(f"    {r['url']}")
     return "\n".join(lines)
+
+
+def _compare(items: list[str], aspect: str) -> str:
+    query = (
+        f"Compare {', '.join(items)} in terms of {aspect}. "
+        "Give specific facts and data."
+    )
+    return (_grounded_or_ddg(query, lambda: _ddg_compare(items, aspect), "Gemini compare")
+            or f"No results found for: {', '.join(items)}")
+
+
+def explain(prompt: str, query: str) -> str:
+    """A few plain paragraphs on `query`, for widgets that need prose rather
+    than a list of links (a news story no outlet lets us read).
+
+    Grounded Google search on the original setup. On a machine that keeps
+    background jobs local, DuckDuckGo finds the facts and the local model
+    writes the paragraphs from them; Google is the backup only when allowed.
+    Raises when nothing could answer."""
+    from core import gemini
+
+    def local() -> str:
+        rows = _ddg_search(query, max_results=8) or _ddg_news(query, max_results=8)
+        if not rows:
+            return ""
+        facts = "\n".join(f"- {r.get('title', '')}: {r.get('snippet', '')}" for r in rows)
+        return gemini.text(
+            f"{prompt}\n\nUse only these search results; leave out anything they do not say.\n\n{facts}",
+            tier=gemini.SMART, timeout_ms=60_000)
+
+    if _local_first():
+        text = local()
+        if text:
+            return text
+        return _gemini_search(prompt)
+    return _gemini_search(prompt)
 
 
 # ── Public entry point ─────────────────────────────────────────────────────────

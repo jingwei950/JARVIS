@@ -131,7 +131,7 @@ def _ask_provider(model: str, system: str, turns: list, decls) -> dict:
     pid = model[len(gemini.PROVIDER_PREFIX):]
     llm = registry.build(pid, get_provider_config(pid))
     text, calls = llm.complete(to_openai(turns, system),
-                               tools=schema.to_openai(decls) if decls else None, timeout=120)
+                               tools=schema.to_openai(decls) if decls else None, timeout=180)
     return {"text": (text or "").strip(),
             "calls": [{"id": c.id or f"call_{i}", "name": c.name, "args": dict(c.args or {}), "sig": ""}
                       for i, c in enumerate(calls or [])]}
@@ -144,11 +144,13 @@ def ask(system: str, turns: list, decls: list | None) -> dict:
 
     decls = strip_meta(decls) if decls else None
     rungs: list = []
-    if gemini.api_key():
+    provider = list(gemini._provider_rungs(gemini.SMART))
+    # Local only (set per machine in the ENGINE tab): background tasks and
+    # routines never spend Gemini quota.
+    if gemini.api_key() and not (provider and not gemini.gemini_for_background()):
         ladder = [m for m in gemini._LADDERS[gemini.SMART]
                   if m != gemini.LIVE and not m.startswith(gemini.PROVIDER_PREFIX)]
         rungs = gemini.usable_rungs(ladder)
-    provider = list(gemini._provider_rungs(gemini.SMART))
     rungs = (provider + rungs) if (provider and gemini._provider_first()) else (rungs + provider)
     if not rungs:
         raise NoModel("no Gemini key and no provider configured", transient=False)
