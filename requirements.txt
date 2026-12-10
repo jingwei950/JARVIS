@@ -10,6 +10,7 @@ numpy>=1.26
 certifi               # CA certificates for HTTPS when Python has none (python.org macOS installs)
 yt-dlp                # plays TikToks in the HUD (their embed refuses app windows); keep current: pip install -U yt-dlp
 ddgs>=9,<10           # web search and news (DuckDuckGo); without it JARVIS reads DuckDuckGo's HTML page
+httpx>=0.27,<1         # local models (Ollama) for background jobs; google-genai 3 no longer brings it
 # Optional:
 #   openwakeword      "Hey Jarvis" wake word (pip install openwakeword)
 #   pynput            global Ctrl+Space push-to-talk on Windows

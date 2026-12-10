@@ -782,16 +782,42 @@ def _provider_call(model: str, contents, config, timeout_ms: int):
     if missing:
         raise RuntimeError(f"404 not configured: {', '.join(missing)}")
 
-    llm = registry.build(pid, cfg)
-    messages, temperature = _to_openai_messages(contents, config)
-    floor = LOCAL_MIN_TIMEOUT_MS if _provider_first() else MIN_TIMEOUT_MS
-    text_out, _calls = llm.complete(
-        messages, tools=None,
-        timeout=max(floor, int(timeout_ms)) / 1000.0,
-        temperature=temperature)
+    who = describe_provider(pid, cfg)
+    print(f"[Background] asking {who}")
+    began = time.monotonic()
+    try:
+        # Building can fail before any request is made: the provider's package
+        # missing (httpx, on an install from requirements.txt alone) looked like
+        # "Ollama never heard from JARVIS", with nothing in the terminal.
+        llm = registry.build(pid, cfg)
+        messages, temperature = _to_openai_messages(contents, config)
+        floor = LOCAL_MIN_TIMEOUT_MS if _provider_first() else MIN_TIMEOUT_MS
+        text_out, _calls = llm.complete(
+            messages, tools=None,
+            timeout=max(floor, int(timeout_ms)) / 1000.0,
+            temperature=temperature)
+    except Exception as e:
+        print(f"[Background] {who} failed after {time.monotonic() - began:.1f}s: {str(e)[:200]}")
+        raise
     if not (text_out or "").strip():
+        print(f"[Background] {who} answered nothing after {time.monotonic() - began:.1f}s")
         raise RuntimeError("the provider returned an empty answer")
+    print(f"[Background] {who} answered in {time.monotonic() - began:.1f}s")
     return _Reply(text_out)
+
+
+def describe_provider(pid: str, cfg: dict | None = None) -> str:
+    """'openai_compat@ollama gemma4:12b at http://127.0.0.1:11434/v1', for the log:
+    which service and model a background job went to, and where."""
+    if cfg is None:
+        try:
+            from memory.config_manager import get_provider_config
+            cfg = get_provider_config(pid)
+        except Exception:
+            cfg = {}
+    model = str(cfg.get("model") or "?")
+    where = str(cfg.get("base_url") or "").strip()
+    return f"{pid} {model}" + (f" at {where}" if where else "")
 
 
 def call(contents, tier: str = FAST, config=None,
