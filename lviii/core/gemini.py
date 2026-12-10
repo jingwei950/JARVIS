@@ -165,22 +165,18 @@ PROVIDER_PREFIX = "prov:"
 # The 2.5 models moved from the top to the bottom: every launch paid a 404 for
 # each before reaching one that answers. They stay on the ladder because keys
 # created before their retirement can still use them.
+#
+# Trimmed for JARVIS (2026-12-10): each extra rung is one more failed request
+# when the free-tier quota runs out — the long ladders paid about ten 429s in
+# front of every side call by evening. Retired names (2.5, 3-flash-preview) and
+# rungs that kept answering 503/504 are gone; three REST models per ladder.
 _LADDERS = {
-    FAST: (LIVE,
-           "gemini-3.5-flash-lite", "gemini-flash-lite-latest",
-           "gemini-3.1-flash-lite", "gemini-3.5-flash",
-           "gemini-3.6-flash", "gemini-3.8-flash", "gemini-flash-latest",
-           "gemini-3-flash-preview", "gemini-2.5-flash-lite", "gemini-2.5-flash"),
-    SMART: (LIVE,
-            "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash",
-            "gemini-flash-latest", "gemini-3.7-flash",
-            "gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite",
-            "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.5-flash-lite"),
+    FAST: (LIVE, "gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite"),
+    SMART: (LIVE, "gemini-3.5-flash", "gemini-3.8-flash", "gemini-flash-latest"),
     # Grounded search needs response.candidates[...].grounding_metadata, which a
     # Live turn does not produce. REST only, and it says so rather than silently
     # returning an answer with no sources behind it.
-    SEARCH: ("gemini-3.5-flash", "gemini-flash-latest", "gemini-3.8-flash",
-             "gemini-3.6-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"),
+    SEARCH: ("gemini-3.5-flash", "gemini-flash-latest"),
 }
 
 # The conversation's own model, and ONE careful fallback behind it.
@@ -636,31 +632,60 @@ def _live_call(contents, config, timeout_ms: int, key: str):
 # by every one-shot request in the app whether or not a provider exists. An mtime
 # check is a stat, and it invalidates itself the moment the panel writes, so
 # nothing has to remember to tell this module that a setting changed.
-_prov_cache: tuple[float, str, bool] = (-1.0, "", False)
+_prov_cache: tuple[float, str, str] = (-1.0, "", "")
 _prov_lock = threading.Lock()
 
+# How background jobs use Gemini once a provider is set. The same strings as
+# memory.config_manager.SIDECAR_*, repeated so this module imports nothing on
+# an install that has no provider.
+LOCAL_ONLY = "local"
+LOCAL_FIRST = "local_first"
+GEMINI_FIRST = "gemini_first"
 
-def _provider_settings() -> tuple[str, bool]:
-    """(provider id or '', try it before Gemini)."""
+# A local model on ordinary hardware needs longer than Gemini's ten seconds,
+# most of all for its first request while the model loads. When the local
+# model is the one doing the job, a slow answer beats none.
+LOCAL_MIN_TIMEOUT_MS = 60_000
+
+
+def _provider_settings() -> tuple[str, str]:
+    """(provider id or '', policy)."""
     global _prov_cache
     try:
         mtime = _KEY_FILE.stat().st_mtime
     except OSError:
-        return "", False
+        return "", GEMINI_FIRST
 
     with _prov_lock:
         if _prov_cache[0] == mtime:
             return _prov_cache[1], _prov_cache[2]
 
     try:
-        from memory.config_manager import get_sidecar_first, get_sidecar_provider
-        pid, first = get_sidecar_provider(), get_sidecar_first()
+        from memory.config_manager import get_sidecar_policy, get_sidecar_provider
+        pid, policy = get_sidecar_provider(), get_sidecar_policy()
     except Exception:
-        pid, first = "", False
+        pid, policy = "", GEMINI_FIRST
 
     with _prov_lock:
-        _prov_cache = (mtime, pid, first)
-    return pid, first
+        _prov_cache = (mtime, pid, policy)
+    return pid, policy
+
+
+def background_policy() -> str:
+    """'gemini' when no background service is set (the default: the original
+    Gemini-only behaviour), else LOCAL_ONLY, LOCAL_FIRST or GEMINI_FIRST."""
+    pid, policy = _provider_settings()
+    return policy if pid else "gemini"
+
+
+def gemini_for_background() -> bool:
+    """May background jobs spend Gemini quota at all?"""
+    return background_policy() != LOCAL_ONLY
+
+
+def local_first() -> bool:
+    """Is a local/other service set, and asked before Gemini?"""
+    return background_policy() in (LOCAL_ONLY, LOCAL_FIRST)
 
 
 def _provider_rungs(tier: str) -> tuple[str, ...]:
@@ -679,7 +704,33 @@ def _provider_rungs(tier: str) -> tuple[str, ...]:
 
 
 def _provider_first() -> bool:
-    return _provider_settings()[1]
+    return _provider_settings()[1] != GEMINI_FIRST
+
+
+def _provider_sees(pid: str) -> bool:
+    """Whether the configured service reads pictures (stored by TEST)."""
+    try:
+        from memory.config_manager import get_provider_config
+        v = get_provider_config(pid).get("vision")
+    except Exception:
+        return False
+    return str(v).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _carries_image(contents) -> bool:
+    if isinstance(contents, str):
+        return False
+    items = contents if isinstance(contents, (list, tuple)) else [contents]
+    for item in items:
+        blob = getattr(item, "inline_data", None)
+        mime = getattr(blob, "mime_type", None) if blob is not None else None
+        if mime is None and isinstance(item, dict):
+            inline = item.get("inline_data") or item.get("inlineData")
+            if isinstance(inline, dict):
+                mime = inline.get("mime_type") or inline.get("mimeType")
+        if isinstance(mime, str) and mime.startswith("image/"):
+            return True
+    return False
 
 
 def _to_openai_messages(contents, config) -> tuple[list[dict], Optional[float]]:
@@ -727,9 +778,10 @@ def _provider_call(model: str, contents, config, timeout_ms: int):
 
     llm = registry.build(pid, cfg)
     messages, temperature = _to_openai_messages(contents, config)
+    floor = LOCAL_MIN_TIMEOUT_MS if _provider_first() else MIN_TIMEOUT_MS
     text_out, _calls = llm.complete(
         messages, tools=None,
-        timeout=max(MIN_TIMEOUT_MS, int(timeout_ms)) / 1000.0,
+        timeout=max(floor, int(timeout_ms)) / 1000.0,
         temperature=temperature)
     if not (text_out or "").strip():
         raise RuntimeError("the provider returned an empty answer")
@@ -764,10 +816,32 @@ def call(contents, tier: str = FAST, config=None,
     # A configured provider joins the ladder — behind Gemini by default, in
     # front of it when the user has asked for that. One config read; on an
     # install with no provider this is an empty tuple and nothing changes.
+    #
+    # The policy is per machine (config/api_keys.json): a computer that runs a
+    # local model can keep every background job off Gemini, one that cannot
+    # stays on the original Gemini ladder.
+    #   GEMINI_FIRST  the Gemini ladder, then the service
+    #   LOCAL_FIRST   the service, then the Gemini REST models
+    #   LOCAL_ONLY    the service alone
+    # Outside GEMINI_FIRST the Live rung is left out: Live is for listening,
+    # speaking and the conversation, not for side jobs.
+    #
+    # What the service cannot read — a recording, or a picture when it has not
+    # been measured as seeing — goes to the Gemini ladder whatever the policy,
+    # because a feature that answers beats one that is silently blind.
     rungs = _provider_rungs(tier)
     if rungs:
-        ladder = (rungs + tuple(ladder)) if _provider_first() \
-            else (tuple(ladder) + rungs)
+        pid = rungs[0][len(PROVIDER_PREFIX):]
+        policy = _provider_settings()[1]
+        cannot = _carries_recording(contents) or (
+            (vision or _carries_image(contents)) and not _provider_sees(pid))
+        if cannot and not provider:
+            rungs = ()
+        elif policy == GEMINI_FIRST:
+            ladder = tuple(ladder) + rungs
+        else:
+            rest = tuple(m for m in ladder if m != LIVE)
+            ladder = rungs if policy == LOCAL_ONLY else rungs + rest
 
     # A service the caller chose for THIS job — dev_agent's coding model — goes
     # in front of everything, because somebody picked it on purpose. The rest
@@ -778,10 +852,6 @@ def call(contents, tier: str = FAST, config=None,
         rungs = (chosen,) + tuple(r for r in rungs if r != chosen)
         ladder = (chosen,) + tuple(m for m in ladder if m != chosen)
 
-    if vision and not provider:
-        # Gemini reads pictures; a provider the user added may not.
-        ladder = tuple(m for m in ladder if not str(m).startswith(PROVIDER_PREFIX)) or ladder
-        rungs = ()
 
     resolved_key = key or api_key()
     if not resolved_key:

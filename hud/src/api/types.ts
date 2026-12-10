@@ -136,7 +136,7 @@ export type Command =
   | { type: 'voice.set'; assistant_name?: string; user_name?: string; voice?: string; language?: string; input?: string; output?: string }
   | { type: 'engine.refresh' } | { type: 'engine.install'; sid: string }
   | { type: 'engine.test'; sid: string; values: Record<string, string>; what?: 'probe' | 'list' }
-  | { type: 'engine.save'; mode: string; gemini_key?: string; pipeline: Record<string, string>; sidecar: string; sidecar_first: boolean; coding: string; creds: Record<string, Record<string, string>> }
+  | { type: 'engine.save'; mode: string; gemini_key?: string; pipeline: Record<string, string>; sidecar: string; sidecar_first?: boolean; sidecar_policy?: string; coding: string; creds: Record<string, Record<string, string>> }
   | { type: 'clipboard.action'; action: string }
   | { type: 'phone.pair' } | { type: 'window.maximise' }
   | { type: 'prefs.refresh' } | { type: 'pref.set'; key: string; value: boolean }
@@ -191,6 +191,6 @@ export interface VoiceInfo {
 export interface ProviderField { key: string; label: string; kind: string; choices: string[]; required: boolean; hint: string; advanced: boolean; value?: string; set?: boolean }
 export interface Service { sid: string; label: string; note: string; local: boolean | null; available: boolean; requires: string[]; install: string; fields: ProviderField[] }
 export interface EngineInfo {
-  mode: string; gemini_key: boolean; pipeline: Record<string, string>; sidecar: string; sidecar_first: boolean; coding: string;
+  mode: string; gemini_key: boolean; pipeline: Record<string, string>; sidecar: string; sidecar_first: boolean; sidecar_policy?: string; coding: string;
   services: Record<'stt' | 'llm' | 'tts', Service[]>; note: string; test: { sid: string; ok: boolean; msg: string; items?: string[] } | null;
 }
