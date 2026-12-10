@@ -8,9 +8,14 @@ a React and three.js HUD is the face. One command starts both.
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+pip install -r requirements.txt     # everything, including all of JARVIS-LVIII's tools
+python -m playwright install chromium   # once, for browser control
 python main.py
 ```
+
+At startup JARVIS checks every package it needs (`jarvis/core/deps.py`). Anything missing is
+logged with the feature it breaks and shown as a MISSING PACKAGES card on the HUD, with the exact
+`pip install` command to run.
 
 `python main.py` starts the assistant and the local server on `127.0.0.1:7400`, then opens the
 HUD in its own window (pywebview). Without pywebview it opens in your browser.
@@ -33,9 +38,10 @@ To bring your old setup over, copy these from the old folder (they are never com
 ```bash
 cp ~/side-project/JARVIS-LVIII/config/api_keys.json config/
 cp -R ~/side-project/JARVIS-LVIII/memory/*.json memory/   # long-term memory, routines, monitors
-pip install -r lviii/requirements-lviii.txt
-playwright install chromium                               # for browser_control
 ```
+
+The old app's packages are all in `requirements.txt` now (`lviii/requirements-lviii.txt` just
+points at it), so the install above already covers them.
 
 ### Voice (Gemini Live)
 

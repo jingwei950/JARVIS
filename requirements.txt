@@ -1,25 +1,92 @@
-# Runtime. Install with: pip install -r requirements.txt
-fastapi>=0.115
-uvicorn[standard]>=0.30
-psutil>=5.9
-pywebview>=5.0        # the HUD window; without it the HUD opens in your browser
-google-genai>=1.50    # Gemini Live, the voice loop
-sounddevice>=0.5      # microphone and speaker
-pyobjc-framework-AVFoundation; sys_platform == "darwin"  # asks macOS for the camera and waits for the answer
-numpy>=1.26
-certifi               # CA certificates for HTTPS when Python has none (python.org macOS installs)
-yt-dlp                # plays TikToks in the HUD (their embed refuses app windows); keep current: pip install -U yt-dlp
-ddgs>=9,<10           # web search and news (DuckDuckGo); without it JARVIS reads DuckDuckGo's HTML page
-httpx>=0.27,<1         # local models (Ollama) for background jobs; google-genai 3 no longer brings it
-mss>=9,<11            # "what's on my screen": screen capture
-pillow>=10,<13        # screen and camera frames, images in files
-pdfplumber            # reading PDFs (file_processor)
-PyPDF2                # PDF fallback reader
-python-docx           # reading Word files
-python-pptx           # reading PowerPoint files
-openpyxl              # reading Excel files
-# Everything else the old app's tools use (browser control, smart home, Telegram...):
-#   pip install -r lviii/requirements-lviii.txt
-# Optional:
-#   openwakeword      "Hey Jarvis" wake word (pip install openwakeword)
-#   pynput            global Ctrl+Space push-to-talk on Windows
+# Everything JARVIS needs, on Windows, macOS and Linux. One command:
+#
+#     pip install -r requirements.txt
+#
+# This includes everything JARVIS-LVIII installed (its requirements.txt), minus PyQt6, which
+# the HUD replaced. pip skips any line whose sys_platform marker doesn't match your computer.
+# jarvis/core/deps.py lists the same packages; startup logs any that are missing, and
+# tests/test_dependencies.py fails when code imports a package that isn't in this file.
+
+# ── The app: server, HUD window, voice ───────────────────────────────────────
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1
+pywebview>=5.0               # the HUD window; without it the HUD opens in your browser
+google-genai>=2.8,<4         # Gemini Live, the voice loop, and Gemini's text models
+sounddevice>=0.4,<1          # microphone and speaker
+numpy>=1.24,<3
+psutil>=5.9,<8               # system monitor, the HUD's CPU and memory meters
+certifi                      # CA certificates for HTTPS when Python has none (python.org macOS installs)
+httpx>=0.27,<1               # local models (Ollama, LM Studio...) and hosted providers
+pyobjc-framework-AVFoundation; sys_platform == "darwin"         # asks macOS for the camera
+pyobjc-framework-ApplicationServices; sys_platform == "darwin"  # reads the screen's buttons and text (Accessibility)
+pyobjc-framework-Quartz; sys_platform == "darwin"               # types and lists windows on macOS
+pynput; sys_platform == "win32"   # global Ctrl+Space push-to-talk on Windows
+
+# ── Web search, news, browser control ────────────────────────────────────────
+ddgs>=9,<10                  # web search and news (DuckDuckGo)
+requests>=2.31,<3
+beautifulsoup4>=4.12,<5
+trafilatura                  # reads a news article's full text for the HUD
+playwright>=1.40,<2          # browser_control; then once: python -m playwright install chromium
+
+# ── Video ────────────────────────────────────────────────────────────────────
+# Unbounded on purpose: YouTube and TikTok change and yt-dlp answers with a release.
+# Keep it current: pip install -U yt-dlp
+yt-dlp
+youtube-transcript-api       # youtube_video: transcripts for summaries
+
+# ── Computer control ─────────────────────────────────────────────────────────
+pyautogui                    # keys, mouse, typing
+pyperclip                    # clipboard
+pygetwindow                  # window positions (game_updater)
+
+# ── Screen and camera ────────────────────────────────────────────────────────
+pillow>=10,<13               # screen and camera frames, images in files
+opencv-python>=4.8,<5        # camera
+mss>=9,<11                   # "what's on my screen": screen capture
+
+# ── Files and documents ──────────────────────────────────────────────────────
+send2trash                   # file_controller: deletes go to the Recycle Bin / Trash
+pdfplumber                   # PDFs: text, tables, and page pictures for scanned PDFs
+PyPDF2                       # PDF fallback reader
+python-docx                  # Word
+python-pptx                  # PowerPoint
+openpyxl                     # Excel
+pyyaml                       # code checks read YAML files (dev_agent)
+
+# ── Phone dashboard ──────────────────────────────────────────────────────────
+cryptography>=42,<50
+python-multipart>=0.0.9,<1
+qrcode[pil]>=7,<9
+
+# ── Language, time zones, hardware ───────────────────────────────────────────
+py3langid                    # which language you typed in, so JARVIS answers in it
+babel>=2.14,<3               # language names
+tzfpy                        # weather: the place's own time zone
+nvidia-ml-py                 # NVIDIA GPU meter (imported as pynvml; the pynvml package is deprecated)
+
+# ── Plugin extras (LVIII installed these up front so a dropped-in plugin just works) ──
+telethon>=1.40,<2            # telegram_account
+google-api-python-client     # Gmail / Calendar plugins (OAuth)
+google-auth-oauthlib
+tinytuya                     # Tuya / Smart Life lights
+paho-mqtt                    # MQTT printers
+sgp4                         # Planet Watch: satellites
+av>=12                       # video summarizer; ElevenLabs voice decoding
+
+# ── Windows only ─────────────────────────────────────────────────────────────
+comtypes;   sys_platform == "win32"
+pycaw;      sys_platform == "win32"     # volume
+win10toast; sys_platform == "win32"     # notifications
+pywin32;    sys_platform == "win32"     # clipboard, shell
+wmi;        sys_platform == "win32"     # hardware readouts
+pywinauto;  sys_platform == "win32"     # reads windows' buttons and text
+
+# ── Not installed by default (large; install only for the feature) ───────────
+#   pip install openwakeword     "Hey Jarvis" wake word (or SETUP > SETTINGS in the HUD)
+#   pip install faster-whisper   pipeline mode: hear on this computer
+#   pip install piper-tts        pipeline mode: a local neural voice
+#   pip install pandas           file_processor: spreadsheet and CSV analysis
+#   pip install pydub            file_processor: audio files (needs ffmpeg)
+#   pip install mediapipe        push-up counter plugin
+#   pip install rapidocr-onnxruntime   read text in screenshots on this computer

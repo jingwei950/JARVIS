@@ -100,7 +100,9 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 function VoiceTab() {
   const v = useHud((s) => s.voice);
   const [form, setForm] = useState({ assistant_name: '', user_name: '', voice: '', language: '', input: '', output: '' });
+  const [vol, setVol] = useState<number | null>(null);
   useEffect(() => { send({ type: 'voice.refresh', refresh: true }); }, []);
+  useEffect(() => { setVol(v?.volume ?? null); }, [v?.volume]);
   useEffect(() => { if (v) setForm({ assistant_name: v.assistant_name, user_name: v.user_name, voice: v.voice, language: v.language ?? '', input: v.input, output: v.output }); }, [v?.assistant_name, v?.user_name, v?.voice, v?.language, v?.input, v?.output]);
   if (!v) return <div style={rowBox}><span style={small}>Loading…</span></div>;
   const set = (k: keyof typeof form, val: string) => setForm((f) => ({ ...f, [k]: val }));
@@ -141,6 +143,14 @@ function VoiceTab() {
         <Field label="MICROPHONE">{select('input', v.inputs)}</Field>
         <div><button type="button" className="jv-chip" style={mini} onClick={() => send({ type: 'voice.test', what: 'input', device: form.input })}>TEST MICROPHONE</button></div>
         <Field label="SPEAKER">{select('output', v.outputs)}</Field>
+        {vol !== null && (
+          <Field label={`OUTPUT VOLUME · ${vol}%`}>
+            <input type="range" min={0} max={100} value={vol} aria-label="Output volume"
+              onChange={(e) => setVol(Number(e.target.value))}
+              onPointerUp={() => send({ type: 'voice.volume', value: vol, device: form.output })}
+              onKeyUp={() => send({ type: 'voice.volume', value: vol, device: form.output })} />
+          </Field>
+        )}
         <div><button type="button" className="jv-chip" style={mini} onClick={() => send({ type: 'voice.test', what: 'output', device: form.output })}>PLAY A TONE</button></div>
         {v.test && <span style={{ fontSize: 12, lineHeight: '18px', color: v.test.ok ? 'var(--ink)' : 'var(--accent)' }}>{v.test.what === 'input' ? 'MICROPHONE: ' : 'SPEAKER: '}{v.test.verdict}</span>}
       </div>
