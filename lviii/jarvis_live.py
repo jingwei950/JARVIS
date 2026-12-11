@@ -613,6 +613,14 @@ def _is_reconnect_signal(exc: BaseException) -> bool:
     return False
 
 
+def _all_messages(exc: BaseException) -> str:
+    """Every message in `exc`, including those inside a TaskGroup's group, whose
+    own str() is only "unhandled errors in a TaskGroup"."""
+    if isinstance(exc, BaseExceptionGroup):
+        return " | ".join(_all_messages(sub) for sub in exc.exceptions)
+    return str(exc)
+
+
 def _keep_context_of(exc: BaseException) -> bool:
     """Read `keep_context` off a reconnect signal, unwrapping the group the
     TaskGroup put it in. Defaults to True: an unexpected shape must not silently
@@ -3189,7 +3197,8 @@ class JarvisLive:
                 # survive a reconnect would be the thing preventing one. Drop it
                 # once and let the next attempt start clean.
                 if _resumed_with and (
-                    "resum" in str(e).lower()
+                    _gemini.is_session_error(_all_messages(e))
+                    or "resum" in str(e).lower()
                     or "handle" in str(e).lower()
                     or "INVALID_ARGUMENT" in str(e)
                     or "NOT_FOUND" in str(e)
@@ -3211,9 +3220,11 @@ class JarvisLive:
                 # limit always arrives mid-conversation.
                 if _gemini.note_live_failure(live_model, err_str):
                     nxt = _gemini.live_model()
+                    why = ("is out of quota" if _gemini.is_quota_error(err_str)
+                           else "isn't available to this key")
                     self.ui.write_log(
                         f"SYS: Switching to {nxt.split('/')[-1]} — the previous "
-                        f"model is out of quota."
+                        f"model {why}."
                         if nxt != live_model else
                         "SYS: Every live model is rate-limited — retrying.")
                     self._conn_backoff = 0 if nxt != live_model else 15

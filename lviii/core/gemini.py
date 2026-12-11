@@ -329,8 +329,24 @@ def is_unavailable_error(err: str) -> bool:
             or "unavailable" in low or "deadline_exceeded" in low)
 
 
+def is_session_error(err: str) -> bool:
+    """The Live SESSION is gone, not the model: a resumption handle the server
+    has expired or dropped ("session not found or expired", "session history
+    not found").
+
+    These say "not found", and reading them as a missing model set every good
+    rung aside for six hours, so the assistant ended up on the oldest model,
+    which often answers with an empty turn. The fix is a fresh session on the
+    same model.
+    """
+    low = err.lower()
+    return "session" in low and ("not found" in low or "expired" in low)
+
+
 def is_gone_error(err: str) -> bool:
     """The model is not there, or not ours to use — a different thing from busy."""
+    if is_session_error(err):
+        return False
     low = err.lower()
     return ("404" in err or "not found" in low or "is not supported" in low
             or "permission" in low or "403" in err)
