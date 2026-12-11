@@ -84,12 +84,16 @@ _LANGUAGES = {
     "es": "Spanish", "it": "Italian",
 }
 
-# Qwen's tokenizer code sets `self.upsample = None` on a subclass of
-# transformers' MimiModel. From transformers 5.21 MimiModel has a read-only
-# `upsample` property, so loading fails with "property 'upsample' ... has no
-# setter". faster-qwen3-tts allows any 5.x, so pip picks a broken one.
-TRANSFORMERS_PIN = "transformers>=5.15.1,<5.21"
-_TRANSFORMERS_BROKEN_FROM = (5, 21)
+# Qwen's code (qwen-tts-hf, released with transformers 5.15/5.16) breaks on
+# newer transformers, and faster-qwen3-tts allows any 5.x, so pip picks one:
+#   5.17+  weight init takes "default" RoPE from the registry, where Qwen's
+#          patch put a function that reads config.rope_theta, which MimiConfig
+#          lacks: AttributeError 'MimiConfig' object has no attribute 'rope_theta'
+#   5.21+  MimiModel.upsample becomes a read-only property and Qwen's encoder
+#          sets it to None: "property 'upsample' ... has no setter"
+# Both seen on the first real run (Windows, RTX 5070 Ti).
+TRANSFORMERS_PIN = "transformers>=5.15.1,<5.17"
+_TRANSFORMERS_BROKEN_FROM = (5, 17)
 
 INSTALL_HINT = (
     "pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128"

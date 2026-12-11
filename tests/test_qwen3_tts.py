@@ -145,8 +145,10 @@ def test_pipeline_hands_it_the_heard_language_and_registry_lists_it(qwen) -> Non
 
 
 def test_transformers_versions_that_break_qwen_are_named_with_the_fix(qwen) -> None:
-    assert qwen.transformers_problem("5.20.2") == ""
+    assert qwen.transformers_problem("5.16.1") == ""
     assert qwen.transformers_problem("5.15.1") == ""
+    assert qwen.transformers_problem("5.17.0")  # rope_theta clash
+    assert qwen.transformers_problem("5.20.2")
     problem = qwen.transformers_problem("5.27.0")
     assert "5.27.0" in problem and qwen.TRANSFORMERS_PIN in problem
     assert qwen.transformers_problem("6.0.0")
