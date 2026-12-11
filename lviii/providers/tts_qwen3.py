@@ -84,9 +84,16 @@ _LANGUAGES = {
     "es": "Spanish", "it": "Italian",
 }
 
+# Qwen's tokenizer code sets `self.upsample = None` on a subclass of
+# transformers' MimiModel. From transformers 5.21 MimiModel has a read-only
+# `upsample` property, so loading fails with "property 'upsample' ... has no
+# setter". faster-qwen3-tts allows any 5.x, so pip picks a broken one.
+TRANSFORMERS_PIN = "transformers>=5.15.1,<5.21"
+_TRANSFORMERS_BROKEN_FROM = (5, 21)
+
 INSTALL_HINT = (
     "pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128"
-    "  then  pip install faster-qwen3-tts"
+    f'  then  pip install faster-qwen3-tts "{TRANSFORMERS_PIN}"'
 )
 
 # Every GPU call goes through this one thread: CUDA graphs are captured on it,
@@ -143,10 +150,33 @@ def _write_wav(path: Path, samples, rate: int) -> None:
     os.replace(tmp, path)
 
 
+def transformers_problem(version: str) -> str:
+    """Why this transformers version cannot load Qwen3-TTS, or "" when it can."""
+    try:
+        major, minor = (int(p) for p in version.split(".")[:2])
+    except ValueError:
+        return ""
+    if (major, minor) >= _TRANSFORMERS_BROKEN_FROM:
+        return (f"transformers {version} cannot load Qwen3-TTS. "
+                f'Fix: pip install "{TRANSFORMERS_PIN}", then restart JARVIS.')
+    return ""
+
+
+def _check_transformers() -> None:
+    try:
+        from importlib.metadata import version
+        problem = transformers_problem(version("transformers"))
+    except Exception:
+        return
+    if problem:
+        raise RuntimeError(problem)
+
+
 def _load(name: str):
     """Load (once) and warm a model. Runs on the worker thread only."""
     if name in _models:
         return _models[name]
+    _check_transformers()
     from faster_qwen3_tts import FasterQwen3TTS
 
     model = FasterQwen3TTS.from_pretrained(name)
