@@ -84,20 +84,9 @@ _LANGUAGES = {
     "es": "Spanish", "it": "Italian",
 }
 
-# Qwen's code (qwen-tts-hf, released with transformers 5.15/5.16) breaks on
-# newer transformers, and faster-qwen3-tts allows any 5.x, so pip picks one:
-#   5.17+  weight init takes "default" RoPE from the registry, where Qwen's
-#          patch put a function that reads config.rope_theta, which MimiConfig
-#          lacks: AttributeError 'MimiConfig' object has no attribute 'rope_theta'
-#   5.21+  MimiModel.upsample becomes a read-only property and Qwen's encoder
-#          sets it to None: "property 'upsample' ... has no setter"
-# Both seen on the first real run (Windows, RTX 5070 Ti).
-TRANSFORMERS_PIN = "transformers>=5.15.1,<5.17"
-_TRANSFORMERS_BROKEN_FROM = (5, 17)
-
 INSTALL_HINT = (
     "pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128"
-    f'  then  pip install faster-qwen3-tts "{TRANSFORMERS_PIN}"'
+    "  then  pip install faster-qwen3-tts"
 )
 
 # Every GPU call goes through this one thread: CUDA graphs are captured on it,
@@ -154,33 +143,10 @@ def _write_wav(path: Path, samples, rate: int) -> None:
     os.replace(tmp, path)
 
 
-def transformers_problem(version: str) -> str:
-    """Why this transformers version cannot load Qwen3-TTS, or "" when it can."""
-    try:
-        major, minor = (int(p) for p in version.split(".")[:2])
-    except ValueError:
-        return ""
-    if (major, minor) >= _TRANSFORMERS_BROKEN_FROM:
-        return (f"transformers {version} cannot load Qwen3-TTS. "
-                f'Fix: pip install "{TRANSFORMERS_PIN}", then restart JARVIS.')
-    return ""
-
-
-def _check_transformers() -> None:
-    try:
-        from importlib.metadata import version
-        problem = transformers_problem(version("transformers"))
-    except Exception:
-        return
-    if problem:
-        raise RuntimeError(problem)
-
-
 def _load(name: str):
     """Load (once) and warm a model. Runs on the worker thread only."""
     if name in _models:
         return _models[name]
-    _check_transformers()
     from faster_qwen3_tts import FasterQwen3TTS
 
     model = FasterQwen3TTS.from_pretrained(name)
