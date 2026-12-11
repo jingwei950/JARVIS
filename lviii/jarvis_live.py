@@ -614,14 +614,6 @@ def _is_reconnect_signal(exc: BaseException) -> bool:
     return False
 
 
-def _all_messages(exc: BaseException) -> str:
-    """Every message in `exc`, including those inside a TaskGroup's group, whose
-    own str() is only "unhandled errors in a TaskGroup"."""
-    if isinstance(exc, BaseExceptionGroup):
-        return " | ".join(_all_messages(sub) for sub in exc.exceptions)
-    return str(exc)
-
-
 def _keep_context_of(exc: BaseException) -> bool:
     """Read `keep_context` off a reconnect signal, unwrapping the group the
     TaskGroup put it in. Defaults to True: an unexpected shape must not silently
@@ -1661,6 +1653,15 @@ class JarvisLive:
         parts = [time_ctx, identity_ctx]
         if mem_str:
             parts.append(mem_str)
+        # What plugins want the model to know every session (their own
+        # prompt_context(); e.g. the Obsidian plugin's profile and wiki index).
+        try:
+            plugin_ctx = self._plugin_registry.prompt_context()
+        except Exception as e:
+            plugin_ctx = ""
+            print(f"[JARVIS] plugin context skipped: {e}")
+        if plugin_ctx:
+            parts.append(plugin_ctx + "\n")
         parts.append(sys_prompt)
         # Last, so it is the final word on language — prompt.txt and memory
         # both say "reply in the user's language", which is what let a
@@ -1791,7 +1792,11 @@ class JarvisLive:
                 self.ui.set_state("LISTENING")
             return types.FunctionResponse(
                 id=fc.id, name=name,
-                response={"result": "ok", "silent": True}
+                # Not "silent": the Live model could take that as "say nothing
+                # more", and with proactive audio on it then stopped answering
+                # for the rest of the session. The tool's description already
+                # tells it not to announce the save.
+                response={"result": "ok"}
             )
 
         loop   = asyncio.get_event_loop()
@@ -1827,18 +1832,28 @@ class JarvisLive:
                     self._vision_last_time = _now
                     angle     = args.get("angle", "screen").lower()
                     user_text = args.get("text", "What do you see?")
-                    if angle == "camera":
-                        # Live view first: the picture is taken from its stream,
-                        # so the camera opens once and the user sees what JARVIS sees.
-                        self.ui.start_camera_stream()
-                        img_b, mime_t = await loop.run_in_executor(None, _capture_camera)
-                        self._vision_cam_active = True
-                        print(f"[Vision] 📷 Camera: {len(img_b):,} bytes")
-                        _stall = "camera"
-                    else:
-                        img_b, mime_t = await loop.run_in_executor(None, _capture_screen)
-                        print(f"[Vision] 🖥️  Screen: {len(img_b):,} bytes")
-                        _stall = "screen"
+                    try:
+                        if angle == "camera":
+                            # Live view first: the picture is taken from its stream,
+                            # so the camera opens once and the user sees what JARVIS sees.
+                            self.ui.start_camera_stream()
+                            img_b, mime_t = await loop.run_in_executor(None, _capture_camera)
+                            self._vision_cam_active = True
+                            print(f"[Vision] 📷 Camera: {len(img_b):,} bytes")
+                            _stall = "camera"
+                        else:
+                            img_b, mime_t = await loop.run_in_executor(None, _capture_screen)
+                            print(f"[Vision] 🖥️  Screen: {len(img_b):,} bytes")
+                            _stall = "screen"
+                    except Exception as e:
+                        # A capture that fails (mss missing, no camera) used to
+                        # leave _vision_busy set for good: every later "what's on
+                        # my screen" answered "still processing the previous
+                        # request" until JARVIS was restarted.
+                        self._vision_busy = False
+                        self._vision_cam_active = False
+                        print(f"[Vision] ❌ {angle} capture failed: {e}")
+                        raise RuntimeError(f"could not capture the {angle}: {e}") from None
                     self._pending_vision = (img_b, mime_t, user_text, angle)
                     # The image is attached to this same exchange, so there is
                     # nothing to stall for and nothing to announce. Asking for an
@@ -3213,13 +3228,7 @@ class JarvisLive:
                 # assistant would never come back at all: the feature meant to
                 # survive a reconnect would be the thing preventing one. Drop it
                 # once and let the next attempt start clean.
-                if _resumed_with and (
-                    _gemini.is_session_error(_all_messages(e))
-                    or "resum" in str(e).lower()
-                    or "handle" in str(e).lower()
-                    or "INVALID_ARGUMENT" in str(e)
-                    or "NOT_FOUND" in str(e)
-                ):
+                if _resumed_with and _gemini.is_resume_rejected(str(e)):
                     print("[JARVIS] 🔗 Resumption handle rejected — starting a fresh session")
                     self.ui.write_log("SYS: Could not restore the conversation — starting fresh.")
                     self._resume_handle = None
@@ -3238,7 +3247,7 @@ class JarvisLive:
                 if _gemini.note_live_failure(live_model, err_str):
                     nxt = _gemini.live_model()
                     why = ("is out of quota" if _gemini.is_quota_error(err_str)
-                           else "isn't available to this key")
+                           else "is not available to this key")
                     self.ui.write_log(
                         f"SYS: Switching to {nxt.split('/')[-1]} — the previous "
                         f"model {why}."

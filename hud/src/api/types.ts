@@ -133,10 +133,11 @@ export type Command =
   | { type: 'media.state'; seq: number; position: number; duration: number; paused: boolean }
   | { type: 'media.closed' }
   | { type: 'voice.refresh'; refresh?: boolean } | { type: 'voice.test'; what: 'input' | 'output'; device: string }
+  | { type: 'voice.volume'; value: number; device: string }
   | { type: 'voice.set'; assistant_name?: string; user_name?: string; voice?: string; language?: string; input?: string; output?: string }
   | { type: 'engine.refresh' } | { type: 'engine.install'; sid: string }
   | { type: 'engine.test'; sid: string; values: Record<string, string>; what?: 'probe' | 'list' }
-  | { type: 'engine.save'; mode: string; gemini_key?: string; pipeline: Record<string, string>; sidecar: string; sidecar_first: boolean; coding: string; creds: Record<string, Record<string, string>> }
+  | { type: 'engine.save'; mode: string; gemini_key?: string; pipeline: Record<string, string>; sidecar: string; sidecar_first?: boolean; sidecar_policy?: string; coding: string; creds: Record<string, Record<string, string>> }
   | { type: 'clipboard.action'; action: string }
   | { type: 'phone.pair' } | { type: 'window.maximise' }
   | { type: 'prefs.refresh' } | { type: 'pref.set'; key: string; value: boolean }
@@ -186,11 +187,11 @@ export interface Prefs {
 export interface VoiceInfo {
   assistant_name: string; user_name: string; voice: string; voices: string[]; input: string; output: string;
   language?: string; languages?: { id: string; label: string }[];
-  inputs: string[]; outputs: string[]; note: string; test: { what: string; ok: boolean; verdict: string; level?: number } | null;
+  volume?: number | null; inputs: string[]; outputs: string[]; note: string; test: { what: string; ok: boolean; verdict: string; level?: number } | null;
 }
 export interface ProviderField { key: string; label: string; kind: string; choices: string[]; required: boolean; hint: string; advanced: boolean; value?: string; set?: boolean }
 export interface Service { sid: string; label: string; note: string; local: boolean | null; available: boolean; requires: string[]; install: string; fields: ProviderField[] }
 export interface EngineInfo {
-  mode: string; gemini_key: boolean; pipeline: Record<string, string>; sidecar: string; sidecar_first: boolean; coding: string;
+  mode: string; gemini_key: boolean; pipeline: Record<string, string>; sidecar: string; sidecar_first: boolean; sidecar_policy?: string; coding: string;
   services: Record<'stt' | 'llm' | 'tts', Service[]>; note: string; test: { sid: string; ok: boolean; msg: string; items?: string[] } | null;
 }

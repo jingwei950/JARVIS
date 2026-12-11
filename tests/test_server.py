@@ -87,3 +87,12 @@ def _fast_sleep(real):
         await real(0)
 
     return sleep
+
+
+def test_ws_shows_missing_packages_on_connect(assistant: Assistant, tmp_path: Path) -> None:
+    app = create_app(assistant, hud_dist=tmp_path / "dist", start=False)
+    assistant.startup_notice = [{"kind": "text", "label": "MISSING PACKAGES · 1", "body": "• mss"}]
+    with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+        assert ws.receive_json()["type"] == "snapshot"
+        report = ws.receive_json()
+        assert report["type"] == "hud.report" and report["cards"][0]["label"] == "MISSING PACKAGES · 1"

@@ -920,7 +920,12 @@ class HudUI:
             raise AttributeError(name)
 
         def noop(*args: Any, **kwargs: Any) -> None:
-            log.debug("ui.%s called (no HUD equivalent yet)", name)
+            # Said once per name, at warning level: a window call with no HUD equivalent is a
+            # feature from the old app that silently does nothing here.
+            seen = self.__dict__.setdefault("_unported", set())
+            if name not in seen:
+                seen.add(name)
+                log.warning("ui.%s called, but the HUD has no equivalent; it did nothing", name)
 
         return noop
 
@@ -1050,6 +1055,10 @@ class Panels:
             inputs, outputs = ad.list_devices("input", refresh=refresh), ad.list_devices("output", refresh=refresh)
         except Exception as e:  # noqa: BLE001
             inputs, outputs, note = [], [], note or f"Devices could not be listed: {e}"
+        try:  # the old panel's OUTPUT VOLUME slider; None where the system won't say
+            volume = ad.get_output_volume(cm.get_output_device())
+        except Exception:  # noqa: BLE001
+            volume = None
         self.bus.emit("voice", {
             "assistant_name": cm.get_assistant_name(), "user_name": cm.get_user_name(),
             "voice": cm.get_voice(), "voices": list(cm.AVAILABLE_VOICES),
@@ -1057,7 +1066,7 @@ class Panels:
             "languages": [{"id": k, "label": v} for k, v in cm.LANGUAGES.items()],
             "input": cm.get_input_device(), "output": cm.get_output_device(),
             "inputs": [str(d) for d in inputs], "outputs": [str(d) for d in outputs],
-            "note": note, "test": test or None})
+            "volume": volume, "note": note, "test": test or None})
 
     def voice(self, m: dict[str, Any]) -> None:
         from core import audio_devices as ad
@@ -1089,6 +1098,13 @@ class Panels:
                 ui.on_audio_device_change()
                 note = "Saved. Reopening the microphone and speaker…"
             self.publish_voice(note)
+        elif kind == "voice.volume":
+            try:
+                value = max(0, min(100, int(m.get("value", 0))))
+            except (TypeError, ValueError):
+                value = None
+            ok = value is not None and ad.set_output_volume(value, str(m.get("device") or cm.get_output_device()))
+            self.publish_voice(f"Volume {value}%." if ok else "This computer didn't take the volume change.")
         elif kind == "voice.test":
             if m.get("what") == "output":
                 r = ad.play_tone(str(m.get("device") or cm.get_output_device()))
@@ -1147,7 +1163,8 @@ class Panels:
         self.bus.emit("engine", {
             "mode": cm.get_provider_mode(), "gemini_key": bool(cm.get_gemini_key()),
             "pipeline": dict(cm.get_pipeline()), "sidecar": cm.get_sidecar_provider(),
-            "sidecar_first": cm.get_sidecar_first(), "coding": cm.get_coding_provider(),
+            "sidecar_first": cm.get_sidecar_first(), "sidecar_policy": cm.get_sidecar_policy(),
+            "coding": cm.get_coding_provider(),
             "services": services, "note": note, "test": test})
 
     def _creds(self, given: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -1194,7 +1211,8 @@ class Panels:
                 cm.save_api_keys(key)
             cm.save_providers(mode=m.get("mode"), pipeline=m.get("pipeline"),
                               creds=self._creds(m.get("creds") or {}), sidecar=m.get("sidecar"),
-                              sidecar_first=m.get("sidecar_first"), coding=m.get("coding"))
+                              sidecar_first=m.get("sidecar_first"), coding=m.get("coding"),
+                              sidecar_policy=m.get("sidecar_policy"))
             try:
                 registry.reset()
             except Exception:  # noqa: BLE001
@@ -1609,7 +1627,7 @@ class LegacyEngine(Engine):
         if kind == "phone.pair":
             await asyncio.to_thread(panels.phone, m)
             return
-        if kind in ("voice.refresh", "voice.set", "voice.test"):
+        if kind in ("voice.refresh", "voice.set", "voice.test", "voice.volume"):
             await asyncio.to_thread(panels.voice, m)
             return
         if kind in ("prefs.refresh", "pref.set"):

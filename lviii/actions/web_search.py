@@ -39,6 +39,21 @@ class _QuotaCooldown(RuntimeError):
     """Raised instead of calling Gemini while the quota breaker is open."""
 
 
+class _LocalOnly(_QuotaCooldown):
+    """Raised instead of calling Gemini when this machine keeps background jobs
+    on its local model (ENGINE tab, "Only on this computer")."""
+
+
+def _local_first() -> bool:
+    """This machine asks its local model before Gemini: search DuckDuckGo
+    first and leave grounded Google search as the backup, if it is allowed."""
+    try:
+        from core import gemini
+        return gemini.local_first()
+    except Exception:
+        return False
+
+
 def _log_gemini_failure(context: str, exc: Exception) -> None:
     """Log a Gemini failure — silently when it is just the expected cooldown."""
     if isinstance(exc, _QuotaCooldown):
@@ -79,10 +94,12 @@ def _get_api_key() -> str:
 
 
 def _gemini_search(query: str) -> str:
+    from core import gemini
+
+    if not gemini.gemini_for_background():
+        raise _LocalOnly("background jobs stay on the local model")
     if not _gemini_available():
         raise _QuotaCooldown("Gemini grounding is in quota cooldown")
-
-    from core import gemini
 
     # Grounded search reads a live page, so it gets a longer deadline than the
     # default — but it still HAS one, and it still walks the fallback ladder.
@@ -107,28 +124,86 @@ def _gemini_search(query: str) -> str:
     return text
 
 
+_ddgs_missing_said = False
+
+
 def _get_ddgs():
     """
-    Returns the DDGS class.  The package was renamed duckduckgo-search -> ddgs;
-    the legacy package's endpoints are now rejected by DuckDuckGo (news() gets a
-    403 Ratelimit, text() silently returns zero results), so warn loudly if we
-    end up on it instead of failing in silence.
+    Returns the DDGS class, or None when neither package is installed.
+
+    The package was renamed duckduckgo-search -> ddgs; the legacy package's
+    endpoints are now rejected by DuckDuckGo (news() gets a 403 Ratelimit,
+    text() silently returns zero results), so warn loudly if we end up on it
+    instead of failing in silence. With neither installed, the callers fall
+    back to DuckDuckGo's HTML page and Google News' RSS feed rather than
+    raising — an ImportError here used to end every news search with nothing.
     """
+    global _ddgs_missing_said
     try:
         from ddgs import DDGS
         return DDGS
     except ImportError:
+        pass
+    try:
         from duckduckgo_search import DDGS
-        print(
-            "[WebSearch] ⚠️ Using the deprecated 'duckduckgo-search' package — "
-            "DuckDuckGo blocks its endpoints, so every search will come back "
-            "empty.  Fix with:  pip install -U ddgs"
-        )
-        return DDGS
+    except ImportError:
+        if not _ddgs_missing_said:
+            _ddgs_missing_said = True
+            print("[WebSearch] ⚠️ The 'ddgs' package is not installed — using DuckDuckGo's "
+                  "HTML page and Google News instead.  Fix with:  pip install -U ddgs")
+        return None
+    print(
+        "[WebSearch] ⚠️ Using the deprecated 'duckduckgo-search' package — "
+        "DuckDuckGo blocks its endpoints, so every search will come back "
+        "empty.  Fix with:  pip install -U ddgs"
+    )
+    return DDGS
+
+
+def _ddg_html(query: str, max_results: int = 6) -> list[dict]:
+    """DuckDuckGo's no-JavaScript results page: needs no package at all."""
+    import html
+    import re as _re
+    import urllib.parse
+    import urllib.request
+
+    url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote_plus(query)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=6) as r:
+            page = r.read(2_000_000).decode("utf-8", "replace")
+    except Exception as e:
+        print(f"[WebSearch] ⚠️ DuckDuckGo HTML failed: {e}")
+        return []
+
+    def clean(t: str) -> str:
+        return _re.sub(r"\s+", " ", html.unescape(_re.sub(r"<[^>]+>", " ", t))).strip()
+
+    def target(href: str) -> str:
+        href = html.unescape(href)
+        if href.startswith("//"):
+            href = "https:" + href
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
+        return q.get("uddg", [href])[0]
+
+    out = []
+    links = _re.findall(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', page, _re.S)
+    snippets = _re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', page, _re.S)
+    for i, (href, title) in enumerate(links):
+        link = target(href)
+        if "duckduckgo.com/y.js" in link:      # an advert
+            continue
+        out.append({"title": clean(title), "snippet": clean(snippets[i]) if i < len(snippets) else "",
+                    "url": link})
+        if len(out) >= max_results:
+            break
+    return out
 
 
 def _ddg_search(query: str, max_results: int = 6) -> list[dict]:
     DDGS = _get_ddgs()
+    if DDGS is None:
+        return _ddg_html(query, max_results=max_results)
     results = []
     try:
         with DDGS() as ddgs:
@@ -140,7 +215,7 @@ def _ddg_search(query: str, max_results: int = 6) -> list[dict]:
                 })
     except Exception as e:
         print(f"[WebSearch] ⚠️ DDG text() failed: {e}")
-    return results
+    return results or _ddg_html(query, max_results=max_results)
 
 
 def _ddg_news(query: str, max_results: int = 8) -> list[dict]:
@@ -148,6 +223,8 @@ def _ddg_news(query: str, max_results: int = 8) -> list[dict]:
     DDGS = _get_ddgs()
     results = []
     try:
+        if DDGS is None:
+            raise RuntimeError("ddgs is not installed")
         with DDGS() as ddgs:
             for r in ddgs.news(query, max_results=max_results):
                 results.append({
@@ -205,6 +282,8 @@ def _google_news(query: str, max_results: int = 8) -> list[dict]:
 def _ddg_images(query: str, max_results: int = 12) -> list[dict]:
     DDGS = _get_ddgs()
     out = []
+    if DDGS is None:
+        return out
     try:
         with DDGS() as ddgs:
             for r in ddgs.images(query, max_results=max_results):
@@ -282,6 +361,8 @@ def _gemini_headlines(n: int = 5) -> tuple[list[str], str]:
     import re
     from core import gemini
 
+    if not gemini.gemini_for_background():
+        return [], ""
     response = gemini.call(
         f"Current world news: {n} headlines. Numbered list, titles only.",
         tier=gemini.SEARCH,
@@ -314,14 +395,37 @@ def _gemini_headlines(n: int = 5) -> tuple[list[str], str]:
 
 # ── Modes ──────────────────────────────────────────────────────────────────────
 
-def _search(query: str) -> str:
-    """Default search — Gemini grounded, DDG fallback."""
+def _grounded_or_ddg(grounded_query: str, ddg, label: str) -> str:
+    """Grounded Google search with DuckDuckGo behind it — or, on a machine
+    that keeps background jobs local, DuckDuckGo first and Google only when
+    DuckDuckGo had nothing and Gemini is allowed at all. `ddg` returns the
+    formatted DuckDuckGo text, or '' when it found nothing."""
+    if _local_first():
+        found = ddg()
+        if found:
+            return found
+        try:
+            return _gemini_search(grounded_query)
+        except Exception as e:
+            _log_gemini_failure(label, e)
+            return ""
     try:
-        return _gemini_search(query)
+        return _gemini_search(grounded_query)
     except Exception as e:
-        _log_gemini_failure("Gemini search", e)
-        results = _ddg_search(query)
-        return _format_ddg(query, results)
+        _log_gemini_failure(label, e)
+        return ddg()
+
+
+def _ddg_text(query: str, max_results: int = 6) -> str:
+    results = _ddg_search(query, max_results=max_results)
+    return _format_ddg(query, results) if results else ""
+
+
+def _search(query: str) -> str:
+    """Default search — Gemini grounded with DDG behind it, or the other way
+    round when this machine keeps background jobs local."""
+    return (_grounded_or_ddg(query, lambda: _ddg_text(query), "Gemini search")
+            or f"No results found for: {query}")
 
 
 def _news(query: str) -> str:
@@ -360,48 +464,33 @@ def _news(query: str) -> str:
 
 def _research(query: str) -> str:
     """
-    Deep dive — asks Gemini for a comprehensive answer with context.
-    Falls back to a wider DDG fetch.
+    Deep dive — asks Gemini for a comprehensive answer with context, or reads a
+    wider DDG fetch (the conversation model makes the answer from it).
     """
     research_query = (
         f"Comprehensive, detailed explanation of: {query}. "
         "Include background context, key facts, current state, and important nuances."
     )
-    try:
-        return _gemini_search(research_query)
-    except Exception as e:
-        _log_gemini_failure("Gemini research", e)
-        results = _ddg_search(query, max_results=10)
-        return _format_ddg(query, results)
+    return (_grounded_or_ddg(research_query, lambda: _ddg_text(query, max_results=10), "Gemini research")
+            or f"No results found for: {query}")
 
 
 def _price(query: str) -> str:
     """Product price lookup — searches for current market prices."""
     price_query = f"current price of {query} — how much does it cost today"
-    try:
-        return _gemini_search(price_query)
-    except Exception as e:
-        _log_gemini_failure("Gemini price", e)
-        results = _ddg_search(f"{query} price buy", max_results=6)
-        return _format_ddg(query, results)
+    return (_grounded_or_ddg(price_query, lambda: _ddg_text(f"{query} price buy"), "Gemini price")
+            or f"No results found for: {query}")
 
 
-def _compare(items: list[str], aspect: str) -> str:
-    query = (
-        f"Compare {', '.join(items)} in terms of {aspect}. "
-        "Give specific facts and data."
-    )
-    try:
-        return _gemini_search(query)
-    except Exception as e:
-        _log_gemini_failure("Gemini compare", e)
-
+def _ddg_compare(items: list[str], aspect: str) -> str:
     all_results: dict[str, list] = {}
     for item in items:
         try:
             all_results[item] = _ddg_search(f"{item} {aspect}", max_results=3)
         except Exception:
             all_results[item] = []
+    if not any(all_results.values()):
+        return ""
 
     lines = [f"Comparison — {aspect.upper()}", "─" * 40]
     for item in items:
@@ -412,6 +501,42 @@ def _compare(items: list[str], aspect: str) -> str:
             if r.get("url"):
                 lines.append(f"    {r['url']}")
     return "\n".join(lines)
+
+
+def _compare(items: list[str], aspect: str) -> str:
+    query = (
+        f"Compare {', '.join(items)} in terms of {aspect}. "
+        "Give specific facts and data."
+    )
+    return (_grounded_or_ddg(query, lambda: _ddg_compare(items, aspect), "Gemini compare")
+            or f"No results found for: {', '.join(items)}")
+
+
+def explain(prompt: str, query: str) -> str:
+    """A few plain paragraphs on `query`, for widgets that need prose rather
+    than a list of links (a news story no outlet lets us read).
+
+    Grounded Google search on the original setup. On a machine that keeps
+    background jobs local, DuckDuckGo finds the facts and the local model
+    writes the paragraphs from them; Google is the backup only when allowed.
+    Raises when nothing could answer."""
+    from core import gemini
+
+    def local() -> str:
+        rows = _ddg_search(query, max_results=8) or _ddg_news(query, max_results=8)
+        if not rows:
+            return ""
+        facts = "\n".join(f"- {r.get('title', '')}: {r.get('snippet', '')}" for r in rows)
+        return gemini.text(
+            f"{prompt}\n\nUse only these search results; leave out anything they do not say.\n\n{facts}",
+            tier=gemini.SMART, timeout_ms=60_000)
+
+    if _local_first():
+        text = local()
+        if text:
+            return text
+        return _gemini_search(prompt)
+    return _gemini_search(prompt)
 
 
 # ── Public entry point ─────────────────────────────────────────────────────────

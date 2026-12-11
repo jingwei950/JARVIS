@@ -70,15 +70,15 @@ export function EngineTab() {
   const [key, setKey] = useState('');
   const [pipe, setPipe] = useState<Record<string, string>>({});
   const [sidecar, setSidecar] = useState('');
-  const [first, setFirst] = useState(false);
+  const [policy, setPolicy] = useState('gemini_first');
   const [coding, setCoding] = useState('');
   const [creds, setCreds] = useState<Record<string, Record<string, string>>>({});
   useEffect(() => { send({ type: 'engine.refresh' }); }, []);
   useEffect(() => {
     if (!en) return;
-    setMode(en.mode); setPipe(en.pipeline); setSidecar(en.sidecar); setFirst(en.sidecar_first); setCoding(en.coding);
+    setMode(en.mode); setPipe(en.pipeline); setSidecar(en.sidecar); setPolicy(en.sidecar_policy || (en.sidecar_first ? 'local_first' : 'gemini_first')); setCoding(en.coding);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [en?.mode, JSON.stringify(en?.pipeline), en?.sidecar, en?.sidecar_first, en?.coding]);
+  }, [en?.mode, JSON.stringify(en?.pipeline), en?.sidecar, en?.sidecar_first, en?.sidecar_policy, en?.coding]);
   const bySid = useMemo(() => {
     const m: Record<string, Service> = {};
     if (en) for (const k of ['stt', 'llm', 'tts'] as Slot[]) for (const s of en.services[k] || []) m[s.sid] = s;
@@ -97,9 +97,13 @@ export function EngineTab() {
       {(en.services[kind] || []).map((s) => <option key={s.sid} value={s.sid}>{s.label}{s.local ? ' · on this computer' : ''}{s.available ? '' : ' · needs install'}</option>)}
     </select>
   );
+  // A service's form is drawn once. The THINKS slot draws it only in MY OWN SETUP: with Gemini Live
+  // holding the conversation that section is hidden, and a background service that was also the
+  // pipeline's model lost its form (model, LIST MODELS, TEST) altogether.
+  const shownAbove = (sid: string) => mode === 'pipeline' && sid === pipe.llm;
   const save = () => send({
     type: 'engine.save', mode, gemini_key: key.trim() || undefined, pipeline: { stt: pipe.stt || '', llm: pipe.llm || '', tts: pipe.tts || '' },
-    sidecar, sidecar_first: first, coding,
+    sidecar, sidecar_policy: policy, coding,
     creds: Object.fromEntries(Object.keys(creds).filter((sid) => bySid[sid]).map((sid) => [sid, valuesOf(sid)])),
   });
 
@@ -135,20 +139,22 @@ export function EngineTab() {
         </div>
       ))}
       <div style={{ ...rowBox, gap: 8 }}>
-        <span style={small}>BACKGROUND JOBS · READING DOCUMENTS AND THE SCREEN WHEN GEMINI CAN’T</span>
-        {picker('llm', sidecar, setSidecar, 'None (Gemini only)')}
+        <span style={small}>BACKGROUND JOBS · ROUTINES, SUMMARIES, WEB SEARCH, DOCUMENTS · THIS COMPUTER ONLY</span>
+        <span style={small}>Gemini Live always listens, speaks and holds the conversation. Pick a local model (Ollama with gemma4) only on a computer that can run it.</span>
+        {picker('llm', sidecar, (v) => { if (v && !sidecar) setPolicy('local'); setSidecar(v); }, 'Gemini models (default)')}
         {sidecar && (
-          <select className="jv-input" value={first ? 'before' : 'after'} onChange={(e) => setFirst(e.target.value === 'before')}>
-            <option value="after">Use it when Gemini can’t answer</option>
-            <option value="before">Try it before Gemini (keeps it on your machine, slower)</option>
+          <select className="jv-input" value={policy} onChange={(e) => setPolicy(e.target.value)}>
+            <option value="local">Only this model. Never spend Gemini quota on background jobs</option>
+            <option value="local_first">This model first, Gemini when it can’t answer</option>
+            <option value="gemini_first">Gemini first, this model when Gemini can’t answer</option>
           </select>
         )}
-        {sidecar && bySid[sidecar] && sidecar !== pipe.llm && <ServiceForm svc={bySid[sidecar]} values={valuesOf(sidecar)} setValue={setValue(sidecar)} />}
+        {sidecar && bySid[sidecar] && !shownAbove(sidecar) && <ServiceForm svc={bySid[sidecar]} values={valuesOf(sidecar)} setValue={setValue(sidecar)} />}
       </div>
       <div style={{ ...rowBox, gap: 8 }}>
         <span style={small}>WRITING CODE</span>
         {picker('llm', coding, setCoding, 'Same as background jobs')}
-        {coding && bySid[coding] && coding !== sidecar && coding !== pipe.llm && <ServiceForm svc={bySid[coding]} values={valuesOf(coding)} setValue={setValue(coding)} />}
+        {coding && bySid[coding] && coding !== sidecar && !shownAbove(coding) && <ServiceForm svc={bySid[coding]} values={valuesOf(coding)} setValue={setValue(coding)} />}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px 14px' }}>
         <button type="button" className="jv-chip" style={{ ...mini, borderColor: 'var(--accent)' }} onClick={save}>SAVE &amp; APPLY</button>
