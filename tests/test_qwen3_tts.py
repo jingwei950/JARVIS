@@ -142,3 +142,23 @@ def test_pipeline_hands_it_the_heard_language_and_registry_lists_it(qwen) -> Non
 
     assert _accepts_language(qwen.Qwen3TTS({}))
     assert "qwen3_tts" in {d["id"] for d in registry.discover("tts")}
+
+
+def test_transformers_versions_that_break_qwen_are_named_with_the_fix(qwen) -> None:
+    assert qwen.transformers_problem("5.16.1") == ""
+    assert qwen.transformers_problem("5.15.1") == ""
+    assert qwen.transformers_problem("5.17.0")  # rope_theta clash
+    assert qwen.transformers_problem("5.20.2")
+    problem = qwen.transformers_problem("5.27.0")
+    assert "5.27.0" in problem and qwen.TRANSFORMERS_PIN in problem
+    assert qwen.transformers_problem("6.0.0")
+    assert qwen.transformers_problem("dev") == ""
+
+
+def test_a_broken_transformers_stops_before_loading(qwen, monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.metadata as md
+
+    monkeypatch.setattr(md, "version", lambda name: "5.27.0")
+    with pytest.raises(RuntimeError, match="pip install"):
+        asyncio.run(_collect(qwen.Qwen3TTS({}), "Hello."))
+    assert not FakeModel.loaded
