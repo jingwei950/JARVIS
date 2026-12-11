@@ -184,7 +184,7 @@ def _run_turn(eng, ep, result: str):
         for _ in range(40):
             try:
                 msg = await asyncio.wait_for(eng._queue.get(), 0.5)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 break
             got.append(msg)
             if msg.tool_call:

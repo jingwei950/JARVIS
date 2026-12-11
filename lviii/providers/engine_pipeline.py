@@ -479,6 +479,21 @@ class PipelineEngine:
         if jobs:
             await asyncio.gather(*jobs, return_exceptions=True)
 
+    def _fix_call(self, call: FunctionCall) -> FunctionCall:
+        """The call's arguments in the shape its declaration asks for - see
+        providers/args_fix.py. Logged, so a model's habits are visible."""
+        from .args_fix import fix_args
+
+        decl = next((d for d in self._declarations
+                     if (d.get("name") if isinstance(d, dict) else getattr(d, "name", None))
+                     == call.name), None)
+        if decl is None:
+            return call
+        args, notes = fix_args(decl, call.args)
+        if notes:
+            self._log(f"SYS: tidied {call.name} arguments ({'; '.join(notes)})")
+        return FunctionCall(id=call.id, name=call.name, args=args)
+
     def _keep_warm(self) -> None:
         """After each answer, ask the model server to keep the model loaded
         (Ollama otherwise drops it after five idle minutes). Fire and forget."""
@@ -577,6 +592,7 @@ class PipelineEngine:
 
             if calls:
                 self._rounds += 1
+                calls = [self._fix_call(c) for c in calls]
 
                 # A call this turn has already made is answered from what it
                 # returned the first time. It never reaches main.py, so the
