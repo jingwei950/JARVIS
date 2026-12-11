@@ -96,3 +96,52 @@ def test_other_settings_under_other_names(monkeypatch) -> None:
     assert cl._build_change(p)[0]["command"] == {"speed": 3}
     _, p = _run_and_capture(monkeypatch, {"kind": "ac", "power": "on"})
     assert cl._build_change(p)[0] == {"kind": "aircon", "command": {"power": True}}
+
+
+def test_the_fans_own_light(monkeypatch) -> None:
+    cl = _plugin()
+    for args, level in (
+            ({"action": "change", "kind": "fan", "light": True}, "high"),
+            ({"action": "turn_on", "device": "fan light"}, "high"),
+            ({"action": "turn_off", "kind": "fan_light", "room": "my room"}, "off"),
+            ({"kind": "fan", "fan_light": "on"}, "high"),
+            ({"action": "change", "device": "fan's light", "fan_light": "dim"}, "low"),
+            ({"action": "turn_on", "kind": "fan", "device": "fan light"}, "high")):
+        action, p = _run_and_capture(monkeypatch, args)
+        assert action == "change", args
+        body, problem = cl._build_change(p)
+        assert problem is None, (args, problem)
+        assert body["kind"] == "fan" and body["command"] == {"light": level}, (args, body)
+
+
+def test_the_ceiling_light_and_the_fan_itself_are_unchanged(monkeypatch) -> None:
+    cl = _plugin()
+    _, p = _run_and_capture(monkeypatch, {"action": "turn_on", "device": "light"})
+    assert cl._build_change(p)[0] == {"kind": "light", "command": {"power": True}}
+    _, p = _run_and_capture(monkeypatch, {"action": "turn_off", "device": "fan"})
+    assert cl._build_change(p)[0] == {"kind": "fan", "command": {"power": False}}
+
+
+def test_the_whole_request_in_action_seen_on_the_pc(monkeypatch) -> None:
+    # Every one of these came from gemma4:12b on 2026-12-11 and read the status instead.
+    cl = _plugin()
+    for args, command, kind in (
+            ({"action": "set brightness to 20%", "device": "light", "room": "my room"}, {"brightness": 20}, "light"),
+            ({"action": "brightness 20%", "device": "light", "room": "my room"}, {"brightness": 20}, "light"),
+            ({"action": "brightness 50", "device": "light", "room": "my room"}, {"brightness": 50}, "light"),
+            ({"action": "set to 50%", "device": "light", "room": "my room"}, {"brightness": 50}, "light"),
+            ({"action": "turn_on", "device": "fan_light", "room": "my room"}, {"light": "high"}, "fan"),
+            ({"action": "turn on the fan light"}, {"light": "high"}, "fan"),
+            ({"action": "set the aircon to 24 degrees cool"}, {"target": 24, "mode": "cool"}, "aircon"),
+            ({"action": "fan speed 3", "kind": "fan"}, {"speed": 3}, "fan"),
+            ({"action": "switch off the lights"}, {"power": False}, "light")):
+        action, p = _run_and_capture(monkeypatch, args)
+        assert action == "change", (args, p)
+        body, problem = cl._build_change(p)
+        assert problem is None, (args, problem)
+        assert body["kind"] == kind and body["command"] == command, (args, body)
+
+
+def test_a_status_question_in_action_stays_a_read(monkeypatch) -> None:
+    action, _ = _run_and_capture(monkeypatch, {"action": "status of the fan light", "kind": "fan"})
+    assert action == "read"

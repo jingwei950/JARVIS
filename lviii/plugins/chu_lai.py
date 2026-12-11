@@ -98,7 +98,8 @@ PLUGIN = {
     "brief": ("Read or change home aircons, purifier, fan and lights. Always set "
               "action: 'read' for status, 'change' to set things. Turn on/off = "
               "action='change' with power=true/false. Settings: light brightness "
-              "1-100, fan speed 1-9, aircon target in °C and mode. Pass room and "
+              "1-100, fan speed 1-9, the fan's own light = kind 'fan' with fan_light "
+              "off/low/medium/high, aircon target in °C and mode. Pass room and "
               "kind when said."),
 }
 
@@ -391,11 +392,68 @@ def _number_text(v):
     return m.group(1) if m else v
 
 
+_READ_WORDS = re.compile(r"^(read|status|get|check|show|list|query|state|what|is|are)\b")
+_MODES = ("cool", "dry", "heat", "auto")
+
+
+def _action_sentence(p: dict) -> dict:
+    """gemma4 often puts the whole request in `action`: 'set brightness to 20%',
+    'brightness 50', 'set to 50%', 'turn on the fan light'. Read the settings out
+    of it, so the tool changes what was asked instead of reading the status."""
+    raw = str(p.get("action") or "").strip()
+    text = raw.lower().replace("_", " ")
+    if not text or text in ("read", "change") or " " not in text and not re.search(r"\d", text):
+        return p
+    if _READ_WORDS.match(text):
+        p["action"] = "read"
+        return p
+    kind = str(p.get("kind") or p.get("device") or "").strip().lower().rstrip("s")
+    if "fan" in text and "light" in text and not kind:
+        kind = "fan light"
+        p.setdefault("device", "fan light")
+    elif not kind:
+        for k in ("aircon", "purifier", "fan", "light"):
+            if re.search(rf"\b{k}s?\b", text):
+                kind = k
+                p.setdefault("kind", k)
+                break
+    found = False
+
+    def put(key, value):
+        nonlocal found
+        if p.get(key) in (None, ""):
+            p[key] = value
+        found = True
+
+    pct = re.search(r"(\d+)\s*(%|percent)", text) or re.search(r"brightness\D{0,6}(\d+)", text)
+    deg = re.search(r"(\d+)\s*(°|degrees?|deg\b|c\b)", text) or \
+        re.search(r"(?:temperature|temp|target)\D{0,6}(\d+)", text)
+    spd = re.search(r"speed\D{0,6}(\d+)", text)
+    if pct and kind in ("light", "", "lamp", "bulb"):
+        put("brightness", int(pct.group(1)))
+    if deg:
+        put("target", int(deg.group(1)))
+    if spd:
+        put("fan_speed" if kind == "aircon" else "speed", int(spd.group(1)))
+    if re.search(r"\b(off|turn off|switch off|shut)\b", text):
+        put("power", False)
+    elif re.search(r"\b(on|turn on|switch on)\b", text):
+        put("power", True)
+    for mode in _MODES:
+        if re.search(rf"\b{mode}(ing)?\b", text) and kind in ("aircon", "ac", "air con"):
+            put("mode", mode)
+    if re.search(r"\bnight\s*mode\b", text):
+        put("night_mode", "off" not in text)
+    if found:
+        p["action"] = "change"
+    return p
+
+
 def tidy(p: dict) -> dict:
     """Fix the shapes small local models invent: action='turn_off' means
     change with power off, device='fan' means kind='fan', level='50%' means
     brightness=50."""
-    p = dict(p)
+    p = _action_sentence(dict(p))
     for alias, real in _ALIASES.items():
         if alias in p and p.get(real) in (None, ""):
             p[real] = p.pop(alias)
@@ -430,6 +488,49 @@ def tidy(p: dict) -> dict:
     if named and (not kind or kind == named):
         p["kind"] = named
         p.pop("device", None)
+    return _fan_light(p)
+
+
+_FAN_LIGHT_LEVELS = ("off", "low", "medium", "high")
+_FAN_LIGHT_NAMES = re.compile(r"^fan'?s?[ _-]*light$|^light[ _-]*(on|of)[ _-]*(the[ _-]*)?fan$")
+
+
+def _fan_light(p: dict) -> dict:
+    """The fan's own light, said the ways small models say it.
+
+    "Turn on the fan's light" came through as kind='fan' with light=true (the
+    PURIFIER's light setting, so the fan ignored it), as device/kind 'fan light'
+    (so the CEILING light or nothing was chosen), or as the fan's power. All of
+    them mean fan_light, which takes off / low / medium / high; plain "on" is high."""
+    p = dict(p)
+    kind = str(p.get("kind") or "").strip().lower()
+    device = str(p.get("device") or "").strip().lower()
+    said_fan_light = bool(_FAN_LIGHT_NAMES.match(kind) or _FAN_LIGHT_NAMES.match(device))
+    if said_fan_light:
+        p["kind"] = "fan"
+        if _FAN_LIGHT_NAMES.match(device):
+            p.pop("device", None)
+        # "turn on the fan light" made `power` the light's switch, not the fan's.
+        if p.get("fan_light") in (None, "") and isinstance(p.get("power"), bool):
+            p["fan_light"] = "high" if p.pop("power") else "off"
+    if str(p.get("kind") or "").lower() != "fan":
+        return p
+    if p.get("fan_light") in (None, "") and p.get("light") not in (None, ""):
+        p["fan_light"] = p.pop("light")
+    level = p.get("fan_light")
+    if level not in (None, ""):
+        word = str(level).strip().lower()
+        if isinstance(level, bool) or word in ("true", "on", "yes", "false", "no"):
+            on = level if isinstance(level, bool) else word in ("true", "on", "yes")
+            p["fan_light"] = "high" if on else "off"
+        elif word in ("bright", "max", "full", "100"):
+            p["fan_light"] = "high"
+        elif word in ("dim", "min", "1"):
+            p["fan_light"] = "low"
+        elif word in ("mid", "half", "2", "50"):
+            p["fan_light"] = "medium"
+        elif word in _FAN_LIGHT_LEVELS:
+            p["fan_light"] = word
     return p
 
 
