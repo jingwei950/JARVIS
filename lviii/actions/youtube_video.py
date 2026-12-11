@@ -118,6 +118,11 @@ def _is_valid_youtube_url(url: str) -> bool:
 
 
 def _ask_for_url(prompt_text: str = "YouTube video URL:") -> str | None:
+    # Tools run on worker threads, and a Tk window opened off the main thread
+    # takes the whole process down on macOS. Ask the model to get the link.
+    import threading
+    if threading.current_thread() is not threading.main_thread():
+        return None
     try:
         import tkinter as tk
         from tkinter import simpledialog
@@ -313,9 +318,9 @@ def _handle_summarize(parameters: dict, player, speak) -> str:
     if not _TRANSCRIPT_OK:
         return "youtube-transcript-api is not installed. Run: pip install youtube-transcript-api"
 
-    url = _ask_for_url("Please paste the YouTube video URL:")
+    url = (parameters.get("url") or "").strip() or _ask_for_url("Please paste the YouTube video URL:")
     if not url:
-        return "No URL provided, sir. Summary cancelled."
+        return "Which video, sir? I need its YouTube link to summarise it."
     if not _is_valid_youtube_url(url):
         return "That doesn't appear to be a valid YouTube URL, sir."
 
@@ -467,7 +472,7 @@ TOOL = {
             },
             "url": {
                 "type": "STRING",
-                "description": "Video URL for get_info action"
+                "description": "Video URL for the summarize and get_info actions"
             }
         },
         "required": []

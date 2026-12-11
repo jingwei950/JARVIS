@@ -112,7 +112,8 @@ def _build_google_flights_url(
     return (
         f"{base}"
         f"?q={trip}"
-        f"&tfs=CBwQAhoeEgoyMDI1LTAzLTE1agcIARIDSVNUcgcIARIDTEhS"   
+        # No `tfs`: a fixed one was here, encoding 15 March 2025 from Delhi to
+        # London, and it pre-filled that search instead of the one asked for.
         f"&curr=USD"
         f"&cabin={cabin_code}"
         f"&adults={passengers}"

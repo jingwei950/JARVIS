@@ -1852,6 +1852,9 @@ class JarvisLive:
                         # request" until JARVIS was restarted.
                         self._vision_busy = False
                         self._vision_cam_active = False
+                        # Nor arm the cooldown: the next ask (the camera after a
+                        # screen that failed) was refused as a "duplicate call".
+                        self._vision_last_time = 0.0
                         print(f"[Vision] ❌ {angle} capture failed: {e}")
                         raise RuntimeError(f"could not capture the {angle}: {e}") from None
                     self._pending_vision = (img_b, mime_t, user_text, angle)
