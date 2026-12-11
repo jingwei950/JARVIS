@@ -254,3 +254,29 @@ def test_injected_text_never_teaches_a_shortcut(tmp_path) -> None:
                 return
     asyncio.run(go())
     assert len(book) == 0
+
+
+def test_a_status_read_never_becomes_a_shortcut(tmp_path) -> None:
+    sc = _prov("shortcuts")
+    book = sc.ShortcutBook(tmp_path / "s.json")
+    assert not book.learn("turn the fan light on", "chu_lai", {"action": "read", "kind": "fan"})
+    assert not book.learn("what is on at home", "chu_lai", {"room": "my room"})
+    assert book.learn("turn the fan light on", "chu_lai", {"action": "turn_on", "device": "fan light"})
+
+
+def test_failures_seen_on_the_pc_are_not_learned() -> None:
+    sc = _prov("shortcuts")
+    assert not sc.result_ok("There's no device called fan_light in My Room.")
+
+
+def test_a_call_that_only_read_the_status_is_not_learned_or_kept(tmp_path) -> None:
+    sc = _prov("shortcuts")
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"version": 1, "shortcuts": {
+        "check the light please now": {"tool": "chu_lai", "args": {"action": "status", "kind": "light"}},
+        "for the light could you turn the brightness to 20": {
+            "tool": "chu_lai", "args": {"action": "set brightness to 20%", "device": "light"}}}}))
+    book = sc.ShortcutBook(path)
+    assert len(book) == 1                     # the status read was dropped on load
+    assert not book.learn("what about the fan", "chu_lai", {"action": "read", "kind": "fan"})
+    assert book.learn("dim the light to 20", "chu_lai", {"action": "brightness 20%", "device": "light"})

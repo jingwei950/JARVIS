@@ -42,7 +42,8 @@ _TRAILING = ("for", "me", "please", "now", "thanks", "thank", "you", "jarvis", "
 # A result that asks something back or reports a failure is not a success.
 _NOT_OK = re.compile(
     r"^(status=(failed|ask|error)|i don't|i do not|i couldn't|i could not|i can't|"
-    r"i can only|the home service|that device isn't|what should|which )",
+    r"i can only|the home service|that device isn't|what should|which |there's no|"
+    r"there is no|no device|nothing |sorry)",
     re.IGNORECASE)
 
 
@@ -65,6 +66,38 @@ def result_ok(result: Any) -> bool:
     return not _NOT_OK.match(text)
 
 
+_READS = {"read", "status", "get", "check", "query", "state", "list", "show"}
+_WHERE = {"action", "room", "kind", "device"}
+
+
+def _is_read(args: dict) -> bool:
+    action = str((args or {}).get("action") or "").strip().lower()
+    if action in _READS:
+        return True
+    return not action and not any(k not in _WHERE for k in (args or {}))
+
+
+def _chu_lai_changes(args: dict) -> bool:
+    """Would this call CHANGE something, read the way the tool itself reads it?
+    gemma4 put 'set brightness to 20%' in `action`; before the tool understood
+    that, the call only read the status, and must not have become a shortcut."""
+    try:
+        from plugins import chu_lai
+    except Exception:
+        return not _is_read(args)
+    p = chu_lai.tidy(dict(args or {}))
+    return chu_lai.action_of(p) == "change"
+
+
+# tool -> does this call change something (only those are worth a shortcut)
+_CHANGES = {"chu_lai": _chu_lai_changes}
+
+
+def is_command(tool: str, args: dict) -> bool:
+    check = _CHANGES.get(tool)
+    return check(args) if check else not _is_read(args)
+
+
 class ShortcutBook:
     def __init__(self, path: Path | None, tools: frozenset[str] = SHORTCUT_TOOLS):
         self.path = Path(path) if path else None
@@ -81,8 +114,11 @@ class ShortcutBook:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             book = data.get("shortcuts") if isinstance(data, dict) else None
             if isinstance(book, dict):
+                # Re-checked on every start, so a shortcut learned before the tool
+                # understood its call (a status read) is dropped, not replayed.
                 self._book = {k: v for k, v in book.items()
-                              if isinstance(v, dict) and v.get("tool") in self.tools}
+                              if isinstance(v, dict) and v.get("tool") in self.tools
+                              and is_command(str(v["tool"]), dict(v.get("args") or {}))}
         except Exception:
             self._book = {}
 
@@ -119,6 +155,11 @@ class ShortcutBook:
         # One or two words ("fan", "lights off") are too little to be sure what
         # was meant: leave those to the model.
         if not key or len(key.split()) < 3 or tool not in self.tools:
+            return False
+        # Only commands. A status read answers "is the fan on?", and the same call
+        # made for "turn the fan's light on" (a model that misread it) would
+        # otherwise become a shortcut that never changes anything.
+        if not is_command(tool, args):
             return False
         with self._lock:
             self._book[key] = {"tool": tool, "args": dict(args or {}), "uses": 0,
