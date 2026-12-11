@@ -610,7 +610,9 @@ _WIDGETS_NOTE = ("[HUD] The results are also shown on screen as numbered widgets
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "web_search",
-    "description": "Searches the web. Use for anything that changes or that you are not sure of — news, events, results, prices, schedules, anything recent — always prefer this over guessing. Not for settled general knowledge you are sure of (a country's capital, a definition, history, arithmetic, a translation): answer that directly. Modes: 'search' (default), 'news' (latest headlines on a topic), 'research' (deep comprehensive answer), 'price' (product cost lookup), 'compare' (side-by-side comparison of items).",
+    "brief": ("Searches the web for something new: news, facts, prices, anything recent. Not for "
+              "expanding or opening a widget or article already on screen: use news_widget."),
+    "description": "Searches the web. Use for anything that changes or that you are not sure of — news, events, results, prices, schedules, anything recent — always prefer this over guessing. Not for settled general knowledge you are sure of (a country's capital, a definition, history, arithmetic, a translation): answer that directly. Not for expanding, opening or telling more about a result already on screen as a NEWS // or WEB // widget ('expand the third widget', 'expand that article'): use news_widget for that. Modes: 'search' (default), 'news' (latest headlines on a topic), 'research' (deep comprehensive answer), 'price' (product cost lookup), 'compare' (side-by-side comparison of items).",
     "parameters": {
         "type": "OBJECT",
         "properties": {

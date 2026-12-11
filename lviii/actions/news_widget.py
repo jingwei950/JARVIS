@@ -16,10 +16,23 @@ def _describe(cards: list[dict]) -> str:
     return "; ".join(f"{i}. {c.get('title') or c.get('body') or c.get('label')}" for i, c in enumerate(cards, 1))
 
 
+# Names small local models use instead of `which` (gemma4 sent {'id': '3'}).
+_WHICH_ALIASES = ("which", "id", "index", "number", "n", "widget", "item", "card", "story",
+                  "article", "headline", "title", "query", "target", "position")
+
+
+def which_of(params: dict) -> str:
+    for key in _WHICH_ALIASES:
+        v = params.get(key)
+        if v is not None and str(v).strip():
+            return str(v).strip()
+    return ""
+
+
 def news_widget(parameters: dict, player=None) -> str:
     params = parameters or {}
     action = str(params.get("action") or "expand").lower().strip()
-    which = str(params.get("which") or "").strip()
+    which = which_of(params)
     if player is None or not hasattr(player, "find_card") or type(player).__name__ != "HudUI":
         return outcome.failed("news_widget", "there is no HUD with widgets to point at")
 
@@ -92,6 +105,10 @@ TOOL = {
         "in any language: call it at once and reply in a few words. which:  the number ('2'), an ordinal ('second', "
         "'last'), words from its headline, or empty for the one just discussed."
     ),
+    "brief": ("Expand, open, close or dismiss the NEWS // and WEB // widgets already on screen. "
+              "Use it for 'expand the third widget', 'tell me more about that article', 'open it': "
+              "never search again for those. action: expand (default), open, close, dismiss. "
+              "which: the widget number, e.g. '3'."),
     "parameters": {
         "type": "OBJECT",
         "properties": {
