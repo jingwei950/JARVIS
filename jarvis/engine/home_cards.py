@@ -13,7 +13,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .cards import MAX_CARDS
+# Every device in Chu Lai gets a widget, so a home can take more than a search's eight spots.
+MAX_HOME_CARDS = 14
 
 KINDS = ("aircon", "purifier", "fan", "light")
 _NAMES = {"aircon": "AIRCON", "purifier": "AIR PURIFIER", "fan": "FAN", "light": "LIGHT"}
@@ -193,12 +194,18 @@ def _picked(data: dict[str, Any], room: str = "", kind: str = "", device: str = 
 
 def home_cards(data: dict[str, Any], room: str = "", kind: str = "", device: str = "",
                outside: float | None = None, same=None) -> list[dict[str, Any]]:
-    """The widgets for one read. A read of the whole home adds a summary and a temperature chart."""
-    picked = list(_picked(data, room, kind, device, same) if same else _picked(data, room, kind, device))
-    devices = [device_card(r, d) for r, d in picked]
+    """The widgets for one read: every device in Chu Lai, so the rest of the home's statuses show
+    beside the one asked about. The devices asked about come first. A read of the whole home adds
+    a summary and a temperature chart. Nothing asked about that exists means no widgets."""
     whole = not (room or kind or device)
+    asked = list(_picked(data, room, kind, device, same) if same else _picked(data, room, kind, device))
+    if not asked:
+        return []
+    ids = {id(d) for _, d in asked}
+    picked = asked + [(r, d) for r, d in _picked(data) if id(d) not in ids]
+    devices = [device_card(r, d) for r, d in picked]
     out: list[dict[str, Any]] = []
-    if whole and picked:
+    if whole:
         temps: dict[str, float] = {}
         for r, d in picked:
             t = facts(d).get("room_temp")
@@ -221,5 +228,5 @@ def home_cards(data: dict[str, Any], room: str = "", kind: str = "", device: str
                         "peak": peak, "max": max(32.0, max(i["value"] for i in items)),
                         "w": 352, "h": 64 + 26 * len(items[:6])})
     if not out:
-        return devices[:MAX_CARDS]
-    return [out[0], *devices[: MAX_CARDS - len(out)], *out[1:]]
+        return devices[:MAX_HOME_CARDS]
+    return [out[0], *devices[: MAX_HOME_CARDS - len(out)], *out[1:]]

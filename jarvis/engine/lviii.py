@@ -634,7 +634,8 @@ class HudUI:
     def show_home(self, data: Any, room: str = "", kind: str = "", device: str = "",
                   same: Any = None, whole: bool = False) -> None:
         """Smart home widgets from the Chu Lai plugin. A whole-home read is a new report with the
-        outside temperature beside the rooms; anything narrower updates or adds just those cards."""
+        outside temperature beside the rooms; anything narrower updates or adds every device's card,
+        the ones asked about first, so the rest of Chu Lai shows beside them."""
         data = dict(data or {})
 
         def build() -> None:
