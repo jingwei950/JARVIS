@@ -101,6 +101,8 @@ class WhisperSTT:
         return "float16" if self.device.startswith("cuda") else "int8"
 
     def _load_blocking(self):
+        if self.device.startswith("cuda"):
+            _load_cuda_libraries()
         from faster_whisper import WhisperModel
         t0 = time.monotonic()
         model = WhisperModel(
@@ -271,10 +273,24 @@ class WhisperSTT:
         if self.backend != "local":
             return
         try:
-            await self._ensure_model(log)
             t0 = time.monotonic()
-            silence = audio.to_float32(b"\x00" * 3200)   # 0.1s at 16 kHz
-            await asyncio.to_thread(self._transcribe_blocking, silence)
+            try:
+                await self._ensure_model(log)
+                t0 = time.monotonic()
+                await asyncio.to_thread(self._transcribe_blocking, _silence())
+            except Exception as e:
+                if not self.device.startswith("cuda"):
+                    raise
+                # The graphics card was asked for and could not be used (most
+                # often missing cuBLAS/cuDNN files). Hearing on the CPU beats not
+                # hearing at all, so fall back and say why.
+                if log:
+                    log(f"SYS: speech model could not use the graphics card "
+                        f"({type(e).__name__}: {str(e)[:120]}) - using the CPU instead")
+                self._model, self.device = None, "cpu"
+                await self._ensure_model(log)
+                t0 = time.monotonic()
+                await asyncio.to_thread(self._transcribe_blocking, _silence())
             if log:
                 log(f"SYS: speech recognition warm "
                     f"({time.monotonic() - t0:.1f}s, paid once)")
@@ -292,6 +308,24 @@ class WhisperSTT:
             return False, "faster-whisper is not installed."
         return True, (f"{self.model_name} on {self.device} "
                       f"({self._compute_type()}, {_threads()} threads)")
+
+
+def _silence():
+    return audio.to_float32(b"\x00" * 3200)   # 0.1s at 16 kHz
+
+
+def _load_cuda_libraries() -> None:
+    """Make the CUDA libraries findable before ctranslate2 needs them.
+
+    On Windows, faster-whisper on the GPU needs cuBLAS and cuDNN DLLs. The CUDA
+    build of PyTorch (installed for the Qwen3 voice) ships both, and importing
+    torch adds its folder to the DLL search path, so importing it first is
+    usually all it takes. Without torch nothing changes: ctranslate2 then looks
+    in the usual places and the warm-up falls back to the CPU if it fails."""
+    try:
+        import torch  # noqa: F401
+    except Exception:
+        pass
 
 
 def _make(cfg: dict) -> WhisperSTT:
@@ -333,7 +367,9 @@ PROVIDER = {
               hint="base is the fast default; small is more accurate and slower"),
         Field("device", "Processor", kind="choice", choices=("cpu", "cuda"),
               default="cpu", required=False, advanced=True,
-              hint="CPU is the default and needs no graphics card"),
+              hint="CPU is the default and needs no graphics card. cuda = NVIDIA "
+                   "graphics card (much faster; pair it with the small model); "
+                   "falls back to the CPU if the card can't be used"),
         Field("language", "Language", default="", required=False, advanced=True,
               hint="Leave empty to detect it every time — the right setting "
                    "unless you only ever speak one language"),

@@ -102,13 +102,31 @@ _VAD_ABSOLUTE_MIN = 0.006  # ...and never below this, so a silent room's own
 # and told to answer with what it has.
 _MAX_TOOL_ROUNDS = 4
 
+# Added to the system prompt in this engine. Every spoken second costs about
+# half a second of voice generation, and on the PC the 30-50 s turns were long
+# spoken answers and a second search for something already on screen.
+SPOKEN_RULE = (
+    "\n\nYOU ARE HEARD, NOT READ: answer in one to three short sentences. The "
+    "details are already on screen in the widgets, so do not read them out. Do not "
+    "search again for something that is already on screen; to expand or open a "
+    "widget or article, call news_widget."
+)
+
 
 class PipelineEngine:
     """STT -> LLM -> TTS, wearing the Live session's interface."""
 
     def __init__(self, llm, stt=None, tts=None, *, config=None,
-                 log=None, history_chars: int = _DEFAULT_HISTORY_CHARS):
+                 log=None, history_chars: int = _DEFAULT_HISTORY_CHARS,
+                 shortcuts=None):
         self._llm = llm
+        # Learned shortcuts (providers/shortcuts.py): None turns them off.
+        self._shortcuts = shortcuts
+        self._heard_text = ""      # the sentence that is about to become a turn
+        self._turn_heard = ""      # the sentence the current turn answers, if spoken
+        self._to_learn: dict[str, tuple[str, str, dict]] = {}
+        self._shortcut_ids: set[str] = set()
+        self._shortcut_n = 0
         self._stt = stt
         self._tts = tts
         self._log = log or (lambda m: None)
@@ -141,6 +159,7 @@ class PipelineEngine:
             self._read_config(config)
 
         self._history: list[dict] = []
+        self._bg: set = set()   # fire-and-forget tasks, kept so they are not collected
         self._queue: asyncio.Queue = asyncio.Queue()
         self._gen: Optional[asyncio.Task] = None
         self._closed = False
@@ -175,6 +194,8 @@ class PipelineEngine:
         si = getattr(config, "system_instruction", None)
         if si:
             self._system = si if isinstance(si, str) else str(si)
+        if self._system and SPOKEN_RULE not in self._system:
+            self._system += SPOKEN_RULE
 
         decls: list = []
         for group in (getattr(config, "tools", None) or []):
@@ -337,6 +358,9 @@ class PipelineEngine:
         self._history.append({"role": "user", "content": content})
         self._done_calls.clear()
         self._rounds = 0
+        # Only a sentence the microphone heard can teach a shortcut; injected
+        # alerts and briefings never do.
+        self._turn_heard, self._heard_text = self._heard_text, ""
         self._queue_generation()
 
     async def send_tool_response(self, *, function_responses) -> None:
@@ -357,6 +381,11 @@ class PipelineEngine:
             sig = getattr(self, "_pending_sigs", {}).pop(call_id, "")
             if sig:
                 self._done_calls[sig] = _stringify(payload)
+            learn = self._to_learn.pop(call_id, None)
+            if learn and self._shortcuts is not None and _shortcut_ok(payload):
+                if self._shortcuts.learn(*learn):
+                    self._log(f"SYS: learned a shortcut - next time \"{learn[0]}\" "
+                              f"runs {learn[1]} without waiting for the model.")
             self._history.append({
                 "role": "tool",
                 "tool_call_id": call_id or name,
@@ -365,9 +394,50 @@ class PipelineEngine:
             })
             self._awaiting.pop(call_id, None)
 
+        # A shortcut's result is spoken as it is, with no model at all - unless
+        # it asks something back or failed, which the model then deals with.
+        shortcut = [fr for fr in (function_responses or [])
+                    if str(getattr(fr, "id", "") or "") in self._shortcut_ids]
+        if shortcut and not self._awaiting:
+            for fr in shortcut:
+                self._shortcut_ids.discard(str(getattr(fr, "id", "") or ""))
+            said = " ".join(_stringify(_result_of(fr)) for fr in shortcut).strip()
+            if all(_shortcut_ok(_result_of(fr)) for fr in shortcut) and said:
+                await self._finish_shortcut(said)
+                return
+
         # Only ask the model again once every call it made has an answer.
         if not self._awaiting:
             self._start_generation()
+
+    # ── learned shortcuts ────────────────────────────────────────────────────
+    async def _run_shortcut(self, text: str, tool: str, args: dict) -> None:
+        """Make the call a sentence made last time, with no model round trip."""
+        self._shortcut_n += 1
+        call = FunctionCall(id=f"shortcut-{self._shortcut_n}", name=tool, args=dict(args))
+        self._history.append({"role": "user", "content": text})
+        self._done_calls.clear()
+        self._rounds = 1
+        self._turn_heard = ""
+        self._history.append({"role": "assistant", "content": None, "tool_calls": [
+            {"id": call.id, "type": "function",
+             "function": {"name": call.name, "arguments": json.dumps(call.args)}}]})
+        self._awaiting = {call.id: call.name}
+        self._pending_sigs = {call.id: _signature(call)}
+        self._done_calls.setdefault(_signature(call), "")
+        self._shortcut_ids.add(call.id)
+        self._timing["shortcut"] = tool
+        self._timing["tool_at"] = time.monotonic()
+        self._log(f"SYS: shortcut - {tool} straight away, no model needed.")
+        await self._emit(Msg.calls([call]))
+
+    async def _finish_shortcut(self, said: str) -> None:
+        self._history.append({"role": "assistant", "content": said})
+        await self._emit(Msg.said(said))
+        await self._speak(said)
+        self._log("SYS: replied by shortcut.")
+        self._print_timing()
+        await self._emit(Msg.turn_end())
 
     async def receive(self) -> AsyncIterator[Msg]:
         while True:
@@ -399,8 +469,40 @@ class PipelineEngine:
             warm = getattr(part, "warmup", None)
             if warm is not None:
                 jobs.append(warm(self._log))
+        # The thinking model too: loading it and reading the system prompt and
+        # tools is the 10-15 s the first question used to wait for.
+        warm_llm = getattr(self._llm, "warmup", None)
+        if warm_llm is not None:
+            hello = [{"role": "user", "content": "Hello."}]
+            jobs.append(warm_llm(self._messages()[:1] + hello if self._system else hello,
+                                 self._tools, self._log))
         if jobs:
             await asyncio.gather(*jobs, return_exceptions=True)
+
+    def _fix_call(self, call: FunctionCall) -> FunctionCall:
+        """The call's arguments in the shape its declaration asks for - see
+        providers/args_fix.py. Logged, so a model's habits are visible."""
+        from .args_fix import fix_args
+
+        decl = next((d for d in self._declarations
+                     if (d.get("name") if isinstance(d, dict) else getattr(d, "name", None))
+                     == call.name), None)
+        if decl is None:
+            return call
+        args, notes = fix_args(decl, call.args)
+        if notes:
+            self._log(f"SYS: tidied {call.name} arguments ({'; '.join(notes)})")
+        return FunctionCall(id=call.id, name=call.name, args=args)
+
+    def _keep_warm(self) -> None:
+        """After each answer, ask the model server to keep the model loaded
+        (Ollama otherwise drops it after five idle minutes). Fire and forget."""
+        keep = getattr(self._llm, "keep_warm", None)
+        if keep is None:
+            return
+        task = asyncio.create_task(keep())
+        self._bg.add(task)
+        task.add_done_callback(self._bg.discard)
 
     # ── interruption ─────────────────────────────────────────────────────────
     def interrupt(self) -> None:
@@ -490,6 +592,7 @@ class PipelineEngine:
 
             if calls:
                 self._rounds += 1
+                calls = [self._fix_call(c) for c in calls]
 
                 # A call this turn has already made is answered from what it
                 # returned the first time. It never reaches main.py, so the
@@ -538,6 +641,10 @@ class PipelineEngine:
                 calls = fresh
                 for c in calls:
                     self._done_calls.setdefault(_signature(c), "")
+                if (self._shortcuts is not None and self._rounds == 1 and len(calls) == 1
+                        and self._turn_heard and self._shortcuts.can_learn(calls[0].name)):
+                    c = calls[0]
+                    self._to_learn[c.id] = (self._turn_heard, c.name, dict(c.args or {}))
 
                 entry: dict[str, Any] = {"role": "assistant", "content": text or None,
                                          "tool_calls": [
@@ -575,6 +682,7 @@ class PipelineEngine:
             self._log(f"SYS: replied in {time.monotonic() - t0:.1f}s")
             self._print_timing()
             await self._emit(Msg.turn_end())
+            self._keep_warm()
             if self._followup:
                 # Something was injected while this answer was being produced.
                 self._followup = False
@@ -781,6 +889,11 @@ class PipelineEngine:
             # It also clears main.py's stall watchdog immediately, so a local
             # model taking its time never looks like a dead connection.
             await self._emit(Msg.heard(text))
+            hit = self._shortcuts.match(text) if self._shortcuts is not None else None
+            if hit:
+                await self._run_shortcut(text, *hit)
+                return text
+            self._heard_text = text
             await self.send_client_content(
                 turns={"role": "user", "parts": [{"text": text}]})
         return text
@@ -926,6 +1039,18 @@ _UNSPEAKABLE = re.compile(
     "‍"                 # zero-width joiner, which welds them together
     "™ℹ⁉‼"   # tm, info, !?, !!
     "]+", flags=re.UNICODE)
+
+
+def _result_of(fr) -> Any:
+    payload = getattr(fr, "response", None)
+    if isinstance(payload, dict) and "result" in payload:
+        payload = payload["result"]
+    return payload
+
+
+def _shortcut_ok(result) -> bool:
+    from .shortcuts import result_ok
+    return result_ok(_stringify(result))
 
 
 def _signature(call) -> str:

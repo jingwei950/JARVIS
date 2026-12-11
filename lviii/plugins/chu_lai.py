@@ -97,7 +97,9 @@ PLUGIN = {
     # `action` and `power` with the bare one-liner, so it spells both out.
     "brief": ("Read or change home aircons, purifier, fan and lights. Always set "
               "action: 'read' for status, 'change' to set things. Turn on/off = "
-              "action='change' with power=true/false. Pass room and kind when said."),
+              "action='change' with power=true/false. Settings: light brightness "
+              "1-100, fan speed 1-9, aircon target in °C and mode. Pass room and "
+              "kind when said."),
 }
 
 PLUGIN_SETTINGS = {
@@ -357,10 +359,57 @@ _OFF_WORDS = {"turn_off", "switch_off", "power_off", "off", "turnoff", "stop"}
 _ON_WORDS = {"turn_on", "switch_on", "power_on", "on", "turnon", "start"}
 
 
+# Other names small models give the settings, by the kind they belong to.
+_ALIASES = {
+    "level": "brightness", "value": "brightness", "percent": "brightness",
+    "percentage": "brightness", "dim": "brightness", "dim_level": "brightness",
+    "brightness_level": "brightness", "brightness_percent": "brightness",
+    "temperature": "target", "temp": "target", "set_point": "target",
+    "setpoint": "target", "target_temperature": "target",
+    "color": "colour", "colour_name": "colour", "color_name": "colour",
+    "kelvin": "white", "white_tone": "white", "colour_temperature": "white",
+    "color_temperature": "white", "tone": "white",
+    "state": "power", "on": "power", "switch": "power",
+}
+_NUMERIC = ("brightness", "speed", "target")
+_TRUE = {"true", "on", "yes", "1", "start", "open"}
+_FALSE = {"false", "off", "no", "0", "stop", "close"}
+
+
+def _bool_of(v):
+    if isinstance(v, bool) or v is None:
+        return v
+    t = str(v).strip().lower()
+    return True if t in _TRUE else False if t in _FALSE else v
+
+
+def _number_text(v):
+    """'50%' -> '50', '24°C' -> '24', 'speed 3' -> '3'; other values unchanged."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v
+    m = re.fullmatch(r"\D*?(\d+(?:\.\d+)?)\s*(%|percent|°?\s*c|degrees?)?\s*", str(v).strip().lower())
+    return m.group(1) if m else v
+
+
 def tidy(p: dict) -> dict:
     """Fix the shapes small local models invent: action='turn_off' means
-    change with power off, and device='fan' means kind='fan'."""
+    change with power off, device='fan' means kind='fan', level='50%' means
+    brightness=50."""
     p = dict(p)
+    for alias, real in _ALIASES.items():
+        if alias in p and p.get(real) in (None, ""):
+            p[real] = p.pop(alias)
+    kind_said = str(p.get("kind") or p.get("device") or "").strip().lower()
+    # "fan speed 3" on the fan is the fan's own speed, not an aircon setting.
+    if kind_said.rstrip("s") == "fan" and p.get("fan_speed") not in (None, "") \
+            and p.get("speed") in (None, ""):
+        p["speed"] = p.pop("fan_speed")
+    for key in _NUMERIC:
+        if p.get(key) not in (None, ""):
+            p[key] = _number_text(p[key])
+    for key in ("power", "night_mode", "light", "yuragi"):
+        if key in p:
+            p[key] = _bool_of(p[key])
     action = str(p.get("action") or "").strip().lower().replace(" ", "_").replace("-", "_")
     if action in _OFF_WORDS or action in _ON_WORDS:
         p["action"] = "change"
@@ -368,6 +417,14 @@ def tidy(p: dict) -> dict:
             p["power"] = action in _ON_WORDS
     device = str(p.get("device") or "").strip().lower()
     kind = str(p.get("kind") or "").strip().lower()
+    if kind not in KINDS and kind.rstrip("s") in KINDS:
+        kind = p["kind"] = kind.rstrip("s")
+    for word, real in (("air con", "aircon"), ("air conditioner", "aircon"), ("ac", "aircon"),
+                       ("air purifier", "purifier"), ("lamp", "light"), ("bulb", "light")):
+        if kind == word:
+            kind = p["kind"] = real
+        if device == word:
+            device = real
     plural = device[:-1] if device.endswith("s") else device
     named = device if device in KINDS else plural if plural in KINDS else ""
     if named and (not kind or kind == named):
