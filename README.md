@@ -163,6 +163,24 @@ ruff check .
 cd hud && npm run typecheck
 ```
 
+`pytest` also runs the module sweep (`scripts/sweep/`): it builds the real voice loop in a
+throwaway copy of the repo, with no network, no programs started and fake audio, then
+
+- calls every tool, and every action each tool lists, through the same dispatch a Gemini
+  function call takes (`python scripts/sweep/run.py` prints one line per case);
+- drives the Live connection against a scripted fake server: expired and already-connected
+  sessions, quota, a retired model, Wi-Fi down then the Mac waking, a slow audio device,
+  a bad key (`python scripts/sweep/run.py --live`).
+
+A new tool or action fails the suite until it has a case in `scripts/sweep/cases.py`.
+
+With the HUD running (`python main.py --no-window --port 7411`), `node scripts/hud_tour.cjs
+http://127.0.0.1:7411 /tmp/hud-tour` opens every panel and tab, screenshots each and fails on
+any console error.
+
+The real microphone, speaker, Gemini Live, Ollama, the Claude CLI, the wake word and the
+camera only exist on the Mac: `python scripts/verify_air.py [--camera]` checks those there.
+
 ## Never commit
 
 `config/` (settings and API keys), `memory/`, `*.session` and certificates are git-ignored.

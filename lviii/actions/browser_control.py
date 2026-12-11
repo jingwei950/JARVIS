@@ -608,6 +608,7 @@ class _BrowserSession:
         self._loop:    asyncio.AbstractEventLoop | None = None
         self._thread:  threading.Thread | None          = None
         self._ready    = threading.Event()
+        self._failed:  BaseException | None = None
 
         self._pw:      Playwright     | None = None
         self._context: BrowserContext | None = None
@@ -628,11 +629,25 @@ class _BrowserSession:
         )
         self._thread.start()
         self._ready.wait(timeout=20)
+        # Playwright that cannot start used to leave a loop that never ran: every
+        # browser command then waited out its full timeout (60 s each) and the
+        # broken session stayed cached, so the next one did too. Say it now.
+        if self._failed is not None:
+            raise RuntimeError(f"the browser could not start: {self._failed}")
+        if not self._ready.is_set():
+            raise RuntimeError("the browser did not start within 20 seconds")
 
     def _run_loop(self):
-        self._loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(self._loop)
-        self._loop.run_until_complete(self._async_init())
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(self._async_init())
+        except BaseException as e:  # noqa: BLE001
+            self._failed = e
+            self._ready.set()
+            loop.close()
+            return
+        self._loop = loop
         self._ready.set()
         self._loop.run_forever()
 
@@ -1084,7 +1099,7 @@ class _SessionRegistry:
         with self._lock:
             if browser_name not in self._sessions:
                 sess = _BrowserSession(browser_name)
-                sess.start()
+                sess.start()   # raises when it cannot start: nothing broken is kept
                 self._sessions[browser_name] = sess
                 print(f"[Registry] New session: {browser_name}")
             return self._sessions[browser_name]
@@ -1188,7 +1203,10 @@ def browser_control(
 
     if action == "switch":
         target = browser or params.get("target", "").lower().strip()
-        result = _registry.switch(target) if target else "Please specify a browser."
+        try:
+            result = _registry.switch(target) if target else "Please specify a browser."
+        except Exception as e:
+            result = f"Could not start browser session: {e}"
         _log(player, result)
         return result
 

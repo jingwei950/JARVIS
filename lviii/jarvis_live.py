@@ -603,6 +603,34 @@ class _ReconnectSignal(Exception):
         self.keep_context = keep_context
 
 
+async def _close_stream(stream, label: str, wait: float = 2.0) -> None:
+    """Stop and close an audio stream without holding up the event loop.
+
+    Closing used to run on the loop itself, during the session teardown of every
+    reconnect. A Core Audio device that went away while the Mac slept can take
+    seconds to close, or never return, and for that long nothing ran: no
+    reconnect, no HUD, no tools. The close now happens on its own thread; the
+    loop waits for it a little (so the next session normally opens on a device
+    that is properly shut) and then carries on without it."""
+    def close():
+        for step in ("stop", "close"):
+            try:
+                getattr(stream, step)()
+            except Exception:
+                pass
+
+    t = threading.Thread(target=close, name=f"close-{label}", daemon=True)
+    t.start()
+    deadline = time.monotonic() + wait
+    try:
+        while t.is_alive() and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+    except BaseException:
+        return      # cancelled again while waiting: the thread finishes on its own
+    if t.is_alive():
+        print(f"[JARVIS] ⚠️  The {label} is slow to close — carrying on without waiting for it")
+
+
 def _is_reconnect_signal(exc: BaseException) -> bool:
     """True if `exc` is a _ReconnectSignal, or a(n) (Base)ExceptionGroup that
     wraps one — TaskGroup bundles child exceptions into a group."""
@@ -1849,6 +1877,9 @@ class JarvisLive:
                         # request" until JARVIS was restarted.
                         self._vision_busy = False
                         self._vision_cam_active = False
+                        # Nor arm the cooldown: the next ask (the camera after a
+                        # screen that failed) was refused as a "duplicate call".
+                        self._vision_last_time = 0.0
                         print(f"[Vision] ❌ {angle} capture failed: {e}")
                         raise RuntimeError(f"could not capture the {angle}: {e}") from None
                     self._pending_vision = (img_b, mime_t, user_text, angle)
@@ -2165,10 +2196,13 @@ class JarvisLive:
                 )
                 _mic_stream = _open_mic(None)
 
-            with _mic_stream:
+            _mic_stream.start()
+            try:
                 print("[JARVIS] 🎤 Mic stream open")
                 while True:
                     await asyncio.sleep(0.1)
+            finally:
+                await _close_stream(_mic_stream, "microphone")
         except Exception as e:
             print(f"[JARVIS] ❌ Mic: {e}")
             raise
@@ -2487,8 +2521,7 @@ class JarvisLive:
             raise
         finally:
             self.set_speaking(False)
-            stream.stop()
-            stream.close()
+            await _close_stream(stream, "speaker")
 
     # ── Morning briefing ────────────────────────────────────────────────────────
 
