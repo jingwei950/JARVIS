@@ -66,3 +66,33 @@ def test_turn_on_verb_means_power_on(monkeypatch) -> None:
 def test_a_real_device_name_is_kept(monkeypatch) -> None:
     _, p = _run_and_capture(monkeypatch, {"action": "read", "kind": "aircon", "device": "Daikin left"})
     assert p["device"] == "Daikin left" and p["kind"] == "aircon"
+
+
+def test_brightness_under_other_names_and_with_a_percent_sign(monkeypatch) -> None:
+    cl = _plugin()
+    for args in ({"action": "set_brightness", "kind": "light", "level": "50%"},
+                 {"device": "light", "brightness": "50%"},
+                 {"action": "change", "kind": "lights", "percentage": 50},
+                 {"action": "dim", "device": "lamp", "value": "50 percent"}):
+        action, p = _run_and_capture(monkeypatch, args)
+        assert action == "change", args
+        body, problem = cl._build_change(p)
+        assert problem is None, (args, problem)
+        assert body["kind"] == "light" and body["command"] == {"brightness": 50}, args
+
+
+def test_power_given_as_a_word_is_not_always_true(monkeypatch) -> None:
+    cl = _plugin()
+    _, p = _run_and_capture(monkeypatch, {"action": "change", "kind": "fan", "power": "off"})
+    body, _ = cl._build_change(p)
+    assert body["command"] == {"power": False}
+
+
+def test_other_settings_under_other_names(monkeypatch) -> None:
+    cl = _plugin()
+    _, p = _run_and_capture(monkeypatch, {"kind": "aircon", "temperature": "24°C"})
+    assert cl._build_change(p)[0]["command"] == {"target": 24}
+    _, p = _run_and_capture(monkeypatch, {"device": "fan", "fan_speed": "3"})
+    assert cl._build_change(p)[0]["command"] == {"speed": 3}
+    _, p = _run_and_capture(monkeypatch, {"kind": "ac", "power": "on"})
+    assert cl._build_change(p)[0] == {"kind": "aircon", "command": {"power": True}}
