@@ -94,11 +94,27 @@ version. Claude gets read-only tools (reading the camera picture, web search, re
 
 ## Status
 
-Done: step 1 (plugin SDK, server, HUD, demo engine) and step 2 (the Gemini Live voice loop:
-model failover, the six mic gates, echo guard, wake word and sleep, push-to-talk, tool calls,
-reconnects, session summary). Next: memory and settings import, the built-in tools, the four
-plugins, routines, report cards, the phone dashboard, and pipeline mode. The full
-plan and the feature parity checklist live in the project's plan doc.
+JARVIS-LVIII runs in full with this HUD as its window. Instead of porting the old app piece by
+piece, the `lviii` engine (what `engine: "auto"` picks once `config/api_keys.json` exists) runs
+the old voice loop unchanged and turns its window calls into HUD events. That brings all of its
+tools, the four plugins, memory, routines, report cards, the phone dashboard and pipeline mode.
+The HUD has panels for each of them: routines, plugins, memory, tasks, the engine (including
+background jobs on a local model), voice and phone pairing.
+
+New since the move: the live camera view (choose a camera, highlight and zoom into things on the
+desk), news and search widgets you can talk to, thinking with Claude, and a startup check that
+shows missing packages on the HUD.
+
+Still open:
+
+- An old window call with no HUD equivalent does nothing. JARVIS logs each one once, as a
+  warning: `ui.<name> called, but the HUD has no equivalent; it did nothing`.
+- The new Gemini Live engine (`engine: "gemini"`) has the voice loop (model failover, the six
+  mic gates, echo guard, wake word and sleep, push-to-talk, reconnects, session summary) but only
+  the plugin SDK's tools: the built-in system status and anything in `plugins/`. It has no memory
+  yet and none of LVIII's tools.
+
+The full plan and the feature parity checklist live in the project's plan doc.
 
 ## Layout
 
@@ -108,7 +124,7 @@ jarvis/
   sdk/             Plugin, @tool, Setting, Ctx, Result: the plugin interface
   core/            assistant runtime, event bus, plugin loader, settings, system stats
   audio/           microphone, speaker, mic gates, echo guard, visemes, wake word, hotkeys
-  engine/          voice engines (Gemini Live, demo; pipeline next)
+  engine/          voice engines (the LVIII bridge, Gemini Live, demo)
   server/          FastAPI app: /ws, /api/*, serves hud/dist
   builtin/         built-in tools, written as plugins
 plugins/           your plugins (files starting with _ are skipped; see _example.py)
