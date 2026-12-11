@@ -84,6 +84,7 @@ from core                      import confirm as confirm_gate
 from core                      import audio_devices
 from core.action_loader        import discover_actions
 from core.echo                 import EchoGuard
+from core.kept_stream          import KeptStream
 from core.system_sleep         import SleepDetector, TICK_SECONDS, retry_delay
 from core.viseme               import VisemeStream
 from core.wake_word            import (
@@ -603,34 +604,6 @@ class _ReconnectSignal(Exception):
         self.keep_context = keep_context
 
 
-async def _close_stream(stream, label: str, wait: float = 2.0) -> None:
-    """Stop and close an audio stream without holding up the event loop.
-
-    Closing used to run on the loop itself, during the session teardown of every
-    reconnect. A Core Audio device that went away while the Mac slept can take
-    seconds to close, or never return, and for that long nothing ran: no
-    reconnect, no HUD, no tools. The close now happens on its own thread; the
-    loop waits for it a little (so the next session normally opens on a device
-    that is properly shut) and then carries on without it."""
-    def close():
-        for step in ("stop", "close"):
-            try:
-                getattr(stream, step)()
-            except Exception:
-                pass
-
-    t = threading.Thread(target=close, name=f"close-{label}", daemon=True)
-    t.start()
-    deadline = time.monotonic() + wait
-    try:
-        while t.is_alive() and time.monotonic() < deadline:
-            await asyncio.sleep(0.02)
-    except BaseException:
-        return      # cancelled again while waiting: the thread finishes on its own
-    if t.is_alive():
-        print(f"[JARVIS] ⚠️  The {label} is slow to close — carrying on without waiting for it")
-
-
 def _is_reconnect_signal(exc: BaseException) -> bool:
     """True if `exc` is a _ReconnectSignal, or a(n) (Base)ExceptionGroup that
     wraps one — TaskGroup bundles child exceptions into a group."""
@@ -677,6 +650,8 @@ class JarvisLive:
         self._last_reply_audio_at  = 0.0     # monotonic time the model's last audio arrived
         self._spoke_this_turn      = False   # the model has sent audio since the last turn_complete
         self._hush_until           = 0.0     # drop the model's audio until this turn ends (or then)
+        self._mic_kept             = KeptStream("mic")   # audio streams outlive a session
+        self._spk_kept             = KeptStream("spk")
         # Which engine is holding the conversation, and what it can do.
         # None means Gemini Live — the default and, unless somebody has gone to
         # the providers settings and chosen otherwise, always the case. Every
@@ -2080,6 +2055,14 @@ class JarvisLive:
                 )
             )
 
+    def _queue_mic(self, item: dict) -> None:
+        """Hand a mic block to the session. The mic stays open between sessions,
+        so a full queue (no session draining it) drops the block."""
+        try:
+            self.out_queue.put_nowait(item)
+        except asyncio.QueueFull:
+            pass
+
     async def _listen_audio(self):
         print("[JARVIS] 🎤 Mic started")
         loop = asyncio.get_event_loop()
@@ -2151,9 +2134,7 @@ class JarvisLive:
             if not self.ui.muted and not self._phone_active:
                 data = indata.tobytes()
                 loop.call_soon_threadsafe(
-                    self.out_queue.put_nowait,
-                    {"data": data, "mime_type": "audio/pcm"}
-                )
+                    self._queue_mic, {"data": data, "mime_type": "audio/pcm"})
                 # Feed the live mic level to the HUD so the waveform reacts to
                 # the user's actual voice while listening. Purely cosmetic — any
                 # failure here must never disturb the mic.
@@ -2164,7 +2145,7 @@ class JarvisLive:
 
         try:
             def _open_mic(dev):
-                return sd.InputStream(
+                st = sd.InputStream(
                     samplerate=SEND_SAMPLE_RATE,
                     channels=CHANNELS,
                     dtype="int16",
@@ -2172,6 +2153,8 @@ class JarvisLive:
                     device=dev,
                     callback=callback,
                 )
+                st.start()
+                return st
 
             # Which microphone. resolve() returns None for "system default" and
             # for a saved device that is no longer present — so a headset
@@ -2181,28 +2164,28 @@ class JarvisLive:
             _mic_dev  = audio_devices.resolve(_mic_name, "input")
             if _mic_dev is not None:
                 print(f"[JARVIS] 🎤 Input device: {_mic_name}")
-            try:
-                _mic_stream = _open_mic(_mic_dev)
-            except Exception as _e:
-                # A device the picker listed but the driver will not open right
-                # now — exclusive mode, a webcam already in use, a virtual mic
-                # whose source went away. Chosen hardware failing must never
-                # mean the assistant cannot hear at all.
-                if _mic_dev is None:
-                    raise
-                print(f"[JARVIS] ⚠️  Mic '{_mic_name}' failed: {_e} — using default")
-                self.ui.write_log(
-                    f"SYS: Microphone '{_mic_name}' unavailable — using system default."
-                )
-                _mic_stream = _open_mic(None)
+            def _open_chosen_mic():
+                try:
+                    return _open_mic(_mic_dev)
+                except Exception as _e:
+                    # A device the picker listed but the driver will not open right
+                    # now — exclusive mode, a webcam already in use, a virtual mic
+                    # whose source went away. Chosen hardware failing must never
+                    # mean the assistant cannot hear at all.
+                    if _mic_dev is None:
+                        raise
+                    print(f"[JARVIS] ⚠️  Mic '{_mic_name}' failed: {_e} — using default")
+                    self.ui.write_log(
+                        f"SYS: Microphone '{_mic_name}' unavailable — using system default."
+                    )
+                    return _open_mic(None)
 
-            _mic_stream.start()
-            try:
-                print("[JARVIS] 🎤 Mic stream open")
-                while True:
-                    await asyncio.sleep(0.1)
-            finally:
-                await _close_stream(_mic_stream, "microphone")
+            # Kept open across reconnects and never stopped on this thread:
+            # stopping a stream can deadlock in CoreAudio (core/kept_stream.py).
+            self._mic_kept.get(_mic_name, _open_chosen_mic)
+            print("[JARVIS] 🎤 Mic stream open")
+            while True:
+                await asyncio.sleep(0.1)
         except Exception as e:
             print(f"[JARVIS] ❌ Mic: {e}")
             raise
@@ -2408,17 +2391,22 @@ class JarvisLive:
             st.start()
             return st
 
-        try:
-            stream = _open_spk(_spk_dev)
-        except Exception as _e:
-            # A chosen output that the host API accepts by name but refuses to
-            # open (exclusive mode, wrong sample rate, device asleep) must not
-            # cost the user their voice. Fall back to the default and say so.
-            if _spk_dev is None:
-                raise
-            print(f"[JARVIS] ⚠️  Output device '{_spk_name}' failed: {_e} — using default")
-            self.ui.write_log(f"SYS: Speaker '{_spk_name}' unavailable — using system default.")
-            stream = _open_spk(None)
+        def _open_chosen_spk():
+            try:
+                return _open_spk(_spk_dev)
+            except Exception as _e:
+                # A chosen output that the host API accepts by name but refuses to
+                # open (exclusive mode, wrong sample rate, device asleep) must not
+                # cost the user their voice. Fall back to the default and say so.
+                if _spk_dev is None:
+                    raise
+                print(f"[JARVIS] ⚠️  Output device '{_spk_name}' failed: {_e} — using default")
+                self.ui.write_log(f"SYS: Speaker '{_spk_name}' unavailable — using system default.")
+                return _open_spk(None)
+
+        # Kept open across reconnects and never stopped on this thread:
+        # stopping a stream can deadlock in CoreAudio (core/kept_stream.py).
+        stream = self._spk_kept.get(_spk_name, _open_chosen_spk)
 
         # Ask the device how far behind the speakers actually are, rather than
         # assuming. This is what the echo tail is sized from, so a machine with a
@@ -2521,7 +2509,6 @@ class JarvisLive:
             raise
         finally:
             self.set_speaking(False)
-            await _close_stream(stream, "speaker")
 
     # ── Morning briefing ────────────────────────────────────────────────────────
 
