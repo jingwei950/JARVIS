@@ -353,6 +353,29 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
     return text
 
 
+_OFF_WORDS = {"turn_off", "switch_off", "power_off", "off", "turnoff", "stop"}
+_ON_WORDS = {"turn_on", "switch_on", "power_on", "on", "turnon", "start"}
+
+
+def tidy(p: dict) -> dict:
+    """Fix the shapes small local models invent: action='turn_off' means
+    change with power off, and device='fan' means kind='fan'."""
+    p = dict(p)
+    action = str(p.get("action") or "").strip().lower().replace(" ", "_").replace("-", "_")
+    if action in _OFF_WORDS or action in _ON_WORDS:
+        p["action"] = "change"
+        if p.get("power") is None or p.get("power") == "":
+            p["power"] = action in _ON_WORDS
+    device = str(p.get("device") or "").strip().lower()
+    kind = str(p.get("kind") or "").strip().lower()
+    plural = device[:-1] if device.endswith("s") else device
+    named = device if device in KINDS else plural if plural in KINDS else ""
+    if named and (not kind or kind == named):
+        p["kind"] = named
+        p.pop("device", None)
+    return p
+
+
 def action_of(p: dict) -> str:
     """'read' or 'change'. A model that leaves `action` out (small local ones
     do) still meant something: any setting given means change, none means read."""
@@ -364,6 +387,7 @@ def action_of(p: dict) -> str:
 
 
 def _run(p: dict, player=None) -> str:
+    p = tidy(p)
     action = action_of(p)
     address, key = _settings()
     if not address:
