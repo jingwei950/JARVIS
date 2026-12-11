@@ -1,4 +1,4 @@
-"""Smart home widgets: Chu Lai's GET /devices answer becomes one card per device."""
+"""Smart home widgets: Chu Lai's GET /devices answer becomes one card per device, for every device."""
 
 from __future__ import annotations
 
@@ -58,9 +58,23 @@ def test_each_device_kind() -> None:
     assert bad["state"] == "problem" and bad["note"] == "Device not answering." and bad["power"] is None
 
 
-def test_a_narrow_read_is_just_those_devices() -> None:
+def test_a_narrow_read_shows_every_device_asked_about_first() -> None:
     cs = H.home_cards(DEVICES, room="jw's room", kind="aircon")
-    assert [c["id"] for c in cs] == ["home-r1-d1"]
+    assert [c["id"] for c in cs] == ["home-r1-d1", "home-r1-d2", "home-r1-d5", "home-r2-d3", "home-r2-d4"]
+    assert not any(c["id"] in ("home-summary", "home-temp") for c in cs)
+    cs = H.home_cards(DEVICES, kind="aircon")
+    assert [c["id"] for c in cs][:2] == ["home-r1-d1", "home-r2-d3"] and len(cs) == 5
+
+
+def test_nothing_matching_shows_no_widgets() -> None:
+    assert H.home_cards(DEVICES, room="Kitchen") == []
+
+
+def test_a_big_home_shows_more_than_eight_devices() -> None:
+    big = {"rooms": [{"id": "r", "name": "Room", "devices": [
+        {"id": f"d{i}", "name": f"Light {i}", "kind": "light", "line": "on, 50%"} for i in range(10)]}]}
+    assert len(H.home_cards(big, kind="light")) == 10
+    assert len(H.home_cards(big)) == 11  # the summary and every device
 
 
 def test_hud_shows_home_widgets(tmp_path, monkeypatch) -> None:
@@ -70,7 +84,8 @@ def test_hud_shows_home_widgets(tmp_path, monkeypatch) -> None:
     ui = L.HudUI(a)
     ui.show_home(DEVICES, room="Living room", kind="aircon")
     rep = [e for e in ev if e["type"] == "hud.report"][-1]
-    assert rep["append"] is True and [c["id"] for c in rep["cards"]] == ["home-r2-d3"]
+    assert rep["append"] is True and [c["id"] for c in rep["cards"]] == [
+        "home-r2-d3", "home-r1-d1", "home-r1-d2", "home-r1-d5", "home-r2-d4"]
     monkeypatch.setattr(L, "_outside_temp", lambda: 27.0)
     monkeypatch.setattr(L.threading, "Thread", lambda target, **k: type("T", (), {"start": staticmethod(target)})())
     ui.show_home(DEVICES, whole=True)
