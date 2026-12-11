@@ -93,7 +93,11 @@ PLUGIN = {
         "required": ["action"],
     },
     "tier": "extra",
-    "brief": "Read or change home aircons, purifier, fan and lights.",
+    # Small local models get this instead of the description. They skipped
+    # `action` and `power` with the bare one-liner, so it spells both out.
+    "brief": ("Read or change home aircons, purifier, fan and lights. Always set "
+              "action: 'read' for status, 'change' to set things. Turn on/off = "
+              "action='change' with power=true/false. Pass room and kind when said."),
 }
 
 PLUGIN_SETTINGS = {
@@ -349,10 +353,18 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
     return text
 
 
-def _run(p: dict, player=None) -> str:
+def action_of(p: dict) -> str:
+    """'read' or 'change'. A model that leaves `action` out (small local ones
+    do) still meant something: any setting given means change, none means read."""
     action = str(p.get("action") or "").strip().lower()
-    if action not in ("read", "change"):
-        return "Should I read the home devices or change one?"
+    if action in ("read", "change"):
+        return action
+    given = any(p.get(k) is not None and p.get(k) != "" for k in ("power", *_SETTING_KEYS))
+    return "change" if given else "read"
+
+
+def _run(p: dict, player=None) -> str:
+    action = action_of(p)
     address, key = _settings()
     if not address:
         return SAY_NO_ADDRESS
