@@ -30,6 +30,7 @@ WHAT IS DELIBERATELY NOT HERE
 from __future__ import annotations
 
 import json
+import time
 from importlib.util import find_spec
 from typing import Any, AsyncIterator, Optional
 
@@ -220,6 +221,22 @@ def _is_own_hardware(url: str) -> bool:
     return False
 
 
+# How long Ollama keeps the model in memory after a request. Its own default is
+# five minutes, so a question asked after a coffee break paid a 10-15 s reload.
+# The OpenAI-compatible endpoint ignores `keep_alive`, so it is set through
+# Ollama's own /api/generate after each answer.
+KEEP_ALIVE = "60m"
+OLLAMA_PORT = ":11434"
+
+
+def ollama_root(base: str) -> str:
+    """Ollama's own API root for this base URL, or "" if it is not Ollama."""
+    host = base.partition("://")[2].partition("/")[0]
+    if not host.endswith(OLLAMA_PORT):
+        return ""
+    return base.partition("://")[0] + "://" + host
+
+
 def _is_loopback(url: str) -> bool:
     host = url.partition("://")[2].partition("/")[0].partition(":")[0].lower()
     return host in ("127.0.0.1", "::1", "localhost") or host.startswith("127.")
@@ -349,6 +366,7 @@ class OpenAICompatLLM:
         self.model = (cfg.get("model") or "").strip()
         self.key = (cfg.get("api_key") or "").strip()
         self.timeout = float(cfg.get("timeout") or 60.0)
+        self.keep_alive = str(cfg.get("keep_alive") or KEEP_ALIVE).strip()
 
         # A budget on a model running on your own hardware, unless the user
         # chose one themselves.
@@ -501,6 +519,48 @@ class OpenAICompatLLM:
             calls = buf.drain()
             if calls:
                 yield {"tool_calls": calls}
+
+    # -- staying warm (Ollama) ----------------------------------------------
+    async def keep_warm(self) -> bool:
+        """Ask Ollama to keep the model loaded for `keep_alive`. Cheap: no prompt,
+        so nothing is generated. False when this is not Ollama or it failed."""
+        root = ollama_root(self.base)
+        if not root or not self.model:
+            return False
+        try:
+            async with self._httpx.AsyncClient(timeout=self.timeout,
+                                               trust_env=self._trust_env) as cl:
+                r = await cl.post(f"{root}/api/generate",
+                                  json={"model": self.model, "keep_alive": self.keep_alive})
+                return r.status_code < 400
+        except Exception:
+            return False
+
+    async def warmup(self, messages: list[dict], tools: list[dict] | None = None,
+                     log=None) -> None:
+        """Load the model and read the system prompt and tools once, before the
+        user speaks. Ollama keeps that prefix cached, so the first real question
+        no longer pays for it (measured on the PC: first word 14.7 s cold,
+        0.4-3 s warm)."""
+        if not _is_own_hardware(self.base) or not self.model:
+            return
+        t0 = time.monotonic()
+        try:
+            body = self._body(messages, tools, False, None)
+            body["max_tokens"] = 1
+            async with self._httpx.AsyncClient(timeout=max(self.timeout, 180.0),
+                                               trust_env=self._trust_env) as cl:
+                r = await cl.post(f"{self.base}/chat/completions",
+                                  headers=self._headers(), json=body)
+                if r.status_code >= 400:
+                    raise RuntimeError(f"{r.status_code} {_terse(r.text)}")
+            await self.keep_warm()
+            if log:
+                log(f"SYS: thinking model warm ({self.model}, "
+                    f"{time.monotonic() - t0:.1f}s, paid once)")
+        except Exception as e:
+            if log:
+                log(f"SYS: thinking model not warmed - {type(e).__name__}: {str(e)[:100]}")
 
     # -- for the settings panel ---------------------------------------------
     def models(self, timeout: float = 8.0) -> list[str]:

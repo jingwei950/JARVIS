@@ -2974,8 +2974,11 @@ class JarvisLive:
             cfg["log"] = self.ui.write_log
             return registry.build(pid, cfg)
 
+        from providers.shortcuts import ShortcutBook
+        from core.paths import memory_dir
         engine = PipelineEngine(part("llm"), part("stt"), part("tts"),
-                                config=config, log=self.ui.write_log)
+                                config=config, log=self.ui.write_log,
+                                shortcuts=ShortcutBook(memory_dir() / "shortcuts.json"))
         # Without push-to-talk nothing else knows when a sentence ended, so the
         # engine finds it in the audio. With push-to-talk the key release is the
         # signal and the detector stays out of the way.
