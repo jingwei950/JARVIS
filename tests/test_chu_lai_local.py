@@ -145,3 +145,49 @@ def test_the_whole_request_in_action_seen_on_the_pc(monkeypatch) -> None:
 def test_a_status_question_in_action_stays_a_read(monkeypatch) -> None:
     action, _ = _run_and_capture(monkeypatch, {"action": "status of the fan light", "kind": "fan"})
     assert action == "read"
+
+
+# Every way a small model might split up "turn on the fan's light". Before the
+# fix, 9 of these reached the ceiling light, the fan's power or nothing.
+FAN_LIGHT_SHAPES = (
+    {"action": "turn_on", "kind": "light", "device": "fan"},
+    {"action": "turn_on", "kind": "fan", "device": "light"},
+    {"action": "turn_on", "device": "fan light", "kind": "light"},
+    {"action": "change", "kind": "light", "device": "fan's light", "power": True},
+    {"action": "change", "kind": "light", "device": "fan", "power": True},
+    {"action": "turn on the fan light", "device": "light"},
+    {"action": "turn on the fan's light", "kind": "light", "room": "my room"},
+    {"action": "turn_on", "device": "fan_light", "room": "my room"},
+    {"action": "change", "kind": "fan", "light": "on"},
+    {"action": "turn_on", "kind": "fan", "light": True},
+    {"action": "change", "kind": "light", "fan_light": "high"},
+    {"action": "turn_on", "kind": "light", "room": "my room", "device": "Fan"},
+    {"action": "turn_on", "device": "light on the fan"},
+    {"action": "turn_on", "device": "ceiling fan light"},
+)
+
+
+def test_every_way_of_naming_the_fans_light(monkeypatch) -> None:
+    cl = _plugin()
+    for args in FAN_LIGHT_SHAPES:
+        action, p = _run_and_capture(monkeypatch, args)
+        assert action == "change", args
+        body, problem = cl._build_change(p)
+        assert problem is None, (args, problem)
+        assert body["kind"] == "fan" and body["command"] == {"light": "high"}, (args, body)
+        assert "device" not in body, (args, body)
+
+
+def test_the_ceiling_light_the_fan_and_named_devices_stay_as_they_were(monkeypatch) -> None:
+    cl = _plugin()
+    for args, want in (
+            ({"action": "turn_on", "kind": "light", "room": "my room"},
+             {"room": "my room", "kind": "light", "command": {"power": True}}),
+            ({"action": "turn_off", "kind": "fan"}, {"kind": "fan", "command": {"power": False}}),
+            ({"action": "change", "kind": "fan", "speed": 3}, {"kind": "fan", "command": {"speed": 3}}),
+            ({"action": "set brightness to 20%", "device": "light"},
+             {"kind": "light", "command": {"brightness": 20}}),
+            ({"action": "turn_on", "kind": "aircon", "device": "Daikin left"},
+             {"kind": "aircon", "device": "Daikin left", "command": {"power": True}})):
+        _, p = _run_and_capture(monkeypatch, args)
+        assert cl._build_change(p)[0] == want, args

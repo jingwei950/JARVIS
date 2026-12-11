@@ -453,6 +453,8 @@ def tidy(p: dict) -> dict:
     """Fix the shapes small local models invent: action='turn_off' means
     change with power off, device='fan' means kind='fan', level='50%' means
     brightness=50."""
+    said = " ".join(str(p.get(k) or "") for k in ("action", "kind", "device")).lower()
+    power_given = p.get("power") not in (None, "")
     p = _action_sentence(dict(p))
     for alias, real in _ALIASES.items():
         if alias in p and p.get(real) in (None, ""):
@@ -488,49 +490,69 @@ def tidy(p: dict) -> dict:
     if named and (not kind or kind == named):
         p["kind"] = named
         p.pop("device", None)
-    return _fan_light(p)
+    return _fan_light(p, said, power_given)
 
 
 _FAN_LIGHT_LEVELS = ("off", "low", "medium", "high")
-_FAN_LIGHT_NAMES = re.compile(r"^fan'?s?[ _-]*light$|^light[ _-]*(on|of)[ _-]*(the[ _-]*)?fan$")
 
 
-def _fan_light(p: dict) -> dict:
-    """The fan's own light, said the ways small models say it.
+_FAN_WORD = re.compile(r"\bfan(s|'s|s')?\b|fan[ _-]?light")
+_LIGHT_WORD = re.compile(r"\blights?\b|fan[ _-]?light")
+# Words a model puts in `device` when it means "the fan's light", not a real name.
+_FAN_LIGHT_FILLER = {"fan", "fans", "fan's", "fans'", "light", "lights", "the", "on", "of",
+                     "ceiling", "s", "its", "fan_light", "fanlight", "built", "in"}
 
-    "Turn on the fan's light" came through as kind='fan' with light=true (the
-    PURIFIER's light setting, so the fan ignored it), as device/kind 'fan light'
-    (so the CEILING light or nothing was chosen), or as the fan's power. All of
-    them mean fan_light, which takes off / low / medium / high; plain "on" is high."""
+
+def _fan_light(p: dict, said: str = "", power_given: bool = True) -> dict:
+    """The fan's own light, however a small model splits it up.
+
+    gemma4 named it in pieces: kind='light' with device='fan', kind='fan' with
+    device='light', 'fan light' in device, the whole sentence in `action`, or
+    kind='fan' with light=true (the PURIFIER's light setting). Each of those
+    reached the ceiling light or the fan's power. If the request mentions both
+    the fan and a light anywhere, it is the fan's light: fan_light takes
+    off / low / medium / high, and plain "on" is high.
+
+    `said` is the model's original action, kind and device; `power_given` is
+    False when `power` only came from a verb like turn_on, so it switches the
+    light rather than the fan."""
     p = dict(p)
-    kind = str(p.get("kind") or "").strip().lower()
-    device = str(p.get("device") or "").strip().lower()
-    said_fan_light = bool(_FAN_LIGHT_NAMES.match(kind) or _FAN_LIGHT_NAMES.match(device))
-    if said_fan_light:
+    said = said.replace("_", " ") + " " + " ".join(
+        str(p.get(k) or "") for k in ("kind", "device")).lower().replace("_", " ")
+    mentions = (bool(_FAN_WORD.search(said)) and bool(_LIGHT_WORD.search(said))) \
+        or p.get("fan_light") not in (None, "")
+    if mentions:
         p["kind"] = "fan"
-        if _FAN_LIGHT_NAMES.match(device):
+        device_words = set(re.sub(r"[^\w' ]", " ", str(p.get("device") or "").lower()).split())
+        if device_words and device_words <= _FAN_LIGHT_FILLER:
             p.pop("device", None)
-        # "turn on the fan light" made `power` the light's switch, not the fan's.
-        if p.get("fan_light") in (None, "") and isinstance(p.get("power"), bool):
-            p["fan_light"] = "high" if p.pop("power") else "off"
+        if p.get("fan_light") in (None, ""):
+            if p.get("light") not in (None, ""):
+                p["fan_light"] = p.pop("light")
+            elif isinstance(p.get("power"), bool):
+                p["fan_light"] = "high" if p.pop("power") else "off"
     if str(p.get("kind") or "").lower() != "fan":
         return p
     if p.get("fan_light") in (None, "") and p.get("light") not in (None, ""):
         p["fan_light"] = p.pop("light")
     level = p.get("fan_light")
-    if level not in (None, ""):
-        word = str(level).strip().lower()
-        if isinstance(level, bool) or word in ("true", "on", "yes", "false", "no"):
-            on = level if isinstance(level, bool) else word in ("true", "on", "yes")
-            p["fan_light"] = "high" if on else "off"
-        elif word in ("bright", "max", "full", "100"):
-            p["fan_light"] = "high"
-        elif word in ("dim", "min", "1"):
-            p["fan_light"] = "low"
-        elif word in ("mid", "half", "2", "50"):
-            p["fan_light"] = "medium"
-        elif word in _FAN_LIGHT_LEVELS:
-            p["fan_light"] = word
+    if level in (None, ""):
+        return p
+    # "Turn on" was about the light: it must not also switch the fan on.
+    if not power_given:
+        p.pop("power", None)
+    word = str(level).strip().lower()
+    if isinstance(level, bool) or word in ("true", "on", "yes", "false", "no"):
+        on = level if isinstance(level, bool) else word in ("true", "on", "yes")
+        p["fan_light"] = "high" if on else "off"
+    elif word in ("bright", "max", "full", "100"):
+        p["fan_light"] = "high"
+    elif word in ("dim", "min", "1"):
+        p["fan_light"] = "low"
+    elif word in ("mid", "half", "2", "50"):
+        p["fan_light"] = "medium"
+    elif word in _FAN_LIGHT_LEVELS:
+        p["fan_light"] = word
     return p
 
 
