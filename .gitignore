@@ -26,3 +26,5 @@ Thumbs.db
 .idea/
 .vscode/
 *.tsbuildinfo
+/scripts/gemma_bench.json
+/scripts/gemma_bench.md
