@@ -175,7 +175,7 @@ class _FR:
         self.id, self.name, self.response = id, name, {"result": result}
 
 
-def _run_turn(eng, ep, result: str):
+def _run_turn(eng, ep, result: str, run=asyncio.run):
     """Say something, answer every tool call with `result`, collect messages."""
     async def go():
         got = []
@@ -193,7 +193,7 @@ def _run_turn(eng, ep, result: str):
             if msg.server_content and msg.server_content.turn_complete:
                 break
         return got
-    return asyncio.run(go())
+    return run(go())
 
 
 def _said(msgs) -> str:
@@ -215,11 +215,12 @@ def test_a_command_that_worked_runs_without_the_model_next_time(tmp_path) -> Non
                                              "parameters": {"type": "OBJECT", "properties": {}}}]}]
 
     eng = ep.PipelineEngine(llm, _STT("Hey Jarvis, turn off the fan."), config=Cfg(), shortcuts=book)
-    first = _run_turn(eng, ep, "Fan in My Room: Off.")
-    assert llm.calls == 2 and "fan is off" in _said(first)
-    assert book.match("turn off the fan") is not None
+    with asyncio.Runner() as loop:              # one event loop per engine, as in the app
+        first = _run_turn(eng, ep, "Fan in My Room: Off.", loop.run)
+        assert llm.calls == 2 and "fan is off" in _said(first)
+        assert book.match("turn off the fan") is not None
 
-    second = _run_turn(eng, ep, "Fan in My Room: Off.")
+        second = _run_turn(eng, ep, "Fan in My Room: Off.", loop.run)
     assert llm.calls == 2                       # the model was not asked again
     assert _said(second) == "Fan in My Room: Off."
     calls = [c for m in second if m.tool_call for c in m.tool_call.function_calls]
