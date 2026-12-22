@@ -208,6 +208,12 @@ class Msg:
         return Msg(server_content=ServerContent(turn_complete=True))
 
     @staticmethod
+    def cut(heard: str) -> "Msg":
+        """The reply was interrupted; `heard` is what the user heard of it."""
+        return Msg(server_content=ServerContent(
+            output_transcription=Transcription(heard), interrupted=True))
+
+    @staticmethod
     def calls(items: Sequence[FunctionCall]) -> "Msg":
         return Msg(tool_call=ToolCall(list(items)))
 

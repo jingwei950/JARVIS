@@ -646,7 +646,9 @@ class JarvisLive:
         self._vision_close_pending = False   # True after vision injected; next turn_complete closes camera
         self._vision_last_time     = 0.0     # monotonic time of last screen_process call (cooldown guard)
         self._vision_busy          = False   # True while a vision capture/inject cycle is in flight
-        self._interrupted          = False   # True while draining audio after user interrupt
+        self._interrupted          = False   # True while draining audio after user interrupt (Live only)
+        self._cuts                 = 0       # interrupts of the local engine, so playback drops what it holds
+        self._call                 = threading.local()   # .id: the tool call this worker thread is running
         self._last_reply_audio_at  = 0.0     # monotonic time the model's last audio arrived
         self._spoke_this_turn      = False   # the model has sent audio since the last turn_complete
         self._hush_until           = 0.0     # drop the model's audio until this turn ends (or then)
@@ -1223,7 +1225,11 @@ class JarvisLive:
         if not loop or not self.session:
             return
 
+        call = getattr(self._call, "id", None)
+
         async def _say():
+            if self._is_quiet(call):
+                return
             try:
                 await self.session.send_client_content(
                     turns={"role": "user", "parts": [{"text": instruction}]},
@@ -1265,6 +1271,11 @@ class JarvisLive:
             await asyncio.sleep(2)
             deadline = self._rx_deadline
             if deadline is None or time.monotonic() < deadline:
+                continue
+            if self._engine is not None and self._engine.still_working():
+                # A local model slow to its first word is not a dead connection,
+                # and rebuilding a local engine forgets the conversation.
+                self._rx_deadline = time.monotonic() + _STALL_LIMIT
                 continue
             self._clear_stall()
             print(f"[JARVIS] ⚠️  No response for {_STALL_LIMIT:.0f}s — "
@@ -1515,8 +1526,71 @@ class JarvisLive:
         except Exception:
             pass
 
+    def _is_quiet(self, call_id) -> bool:
+        """Whether this tool call belongs to a local reply that was interrupted:
+        it finishes, and says nothing."""
+        return (call_id is not None and self._engine is not None
+                and self._engine.is_quiet([call_id]))
+
+    def _in_call(self, call_id: str, run):
+        """Run a tool on a worker thread that knows which call it is running, so
+        that what it says on the way can be told apart from everything else."""
+        self._call.id = call_id
+        try:
+            return run()
+        finally:
+            self._call.id = None
+
     def interrupt(self) -> None:
-        """Stop JARVIS mid-speech: drain queued audio and open mic immediately."""
+        """Stop JARVIS mid-speech. Safe from any thread (HUD, hotkey)."""
+        if self._engine is None and self._engine_caps is None:
+            self._interrupt_live()
+            return
+        loop = self._loop
+        try:
+            here = asyncio.get_running_loop()
+        except RuntimeError:
+            here = None
+        if here is not None and here is loop:
+            self._interrupt_local()
+        elif loop is not None:
+            try:
+                loop.call_soon_threadsafe(self._interrupt_local)
+            except RuntimeError:
+                pass            # the loop is closed: nothing is being said
+
+    def _interrupt_local(self) -> None:
+        """Interrupt the local engine, on the event loop's thread: the model, the
+        voice and all queued sound stop in one step that nothing can get between.
+
+        `_interrupted` is not used. It waits for the turn_complete with which the
+        Live server closes the stopped reply; a cancelled local reply has none,
+        and the flag then discarded the whole next one."""
+        engine, q = self._engine, self.audio_in_queue
+        if engine is None:
+            return
+        with self._speaking_lock:
+            speaking = self._is_speaking
+        if not (speaking or engine.replying() or (q is not None and not q.empty())):
+            return
+        self._cuts += 1
+        while q is not None and not q.empty():
+            q.get_nowait()
+        engine.interrupt()
+        self._clear_stall()
+        self._hush_until = 0.0
+        self._spoke_this_turn = False
+        self.set_speaking(False)
+        # Said even when muted, which set_speaking leaves alone.
+        self.ui.set_state("LISTENING")
+        self._visemes.reset()
+        self._play_cursor = 0.0
+        if self._turn_done_event:
+            self._turn_done_event.set()     # whoever waits for this reply to end
+        self.ui.write_log("SYS: Interrupted — listening...")
+
+    def _interrupt_live(self) -> None:
+        """Gemini Live: drain queued audio and open the mic immediately."""
         self._interrupted = True
         q = self.audio_in_queue
         if q:
@@ -1535,26 +1609,22 @@ class JarvisLive:
         self._play_cursor = 0.0     # next batch starts a fresh timeline
         if self._turn_done_event:
             self._turn_done_event.clear()
-        # Draining the queue stops the speakers, but a local engine is still
-        # generating the rest of the answer and would keep filling it back up.
-        # Live has nothing to cancel here — the server stops on its own.
-        if self._engine is not None:
-            try:
-                self._engine.interrupt()
-            except Exception:
-                pass
+        # Nothing to cancel here — the server stops on its own.
         self.ui.write_log("SYS: Interrupted — listening...")
 
     def speak(self, text: str):
         if not self._loop or not self.session:
             return
-        asyncio.run_coroutine_threadsafe(
-            self.session.send_client_content(
-                turns={"role": "user", "parts": [{"text": text}]},
-                turn_complete=True
-            ),
-            self._loop
-        )
+        call, session = getattr(self._call, "id", None), self.session
+
+        async def _say():
+            if not self._is_quiet(call):
+                await session.send_client_content(
+                    turns={"role": "user", "parts": [{"text": text}]},
+                    turn_complete=True
+                )
+
+        asyncio.run_coroutine_threadsafe(_say(), self._loop)
 
     def speak_error(self, tool_name: str, error: str):
         short = str(error)[:120]
@@ -1980,7 +2050,8 @@ class JarvisLive:
                 if name == "web_search":
                     self.ui.search_started(args.get("mode", "search"),
                                            args.get("query") or ", ".join(args.get("items", [])))
-                r = await loop.run_in_executor(None, lambda: self._action_registry.run(name, args, _ctx))
+                r = await loop.run_in_executor(None, self._in_call, fc.id,
+                                               lambda: self._action_registry.run(name, args, _ctx))
                 result = r or "Done."
                 if name == "web_search" and (not r or r.startswith(("No results", "Search failed"))):
                     self.ui.search_failed(args.get("query") or ", ".join(args.get("items", [])))
@@ -2004,7 +2075,7 @@ class JarvisLive:
             else:
                 if self._plugin_registry.has(name):
                     r = await loop.run_in_executor(
-                        None,
+                        None, self._in_call, fc.id,
                         lambda: self._plugin_registry.run(name, args, player=self.ui, session_memory=None)
                     )
                     result = r or "Done."
@@ -2014,7 +2085,8 @@ class JarvisLive:
         except Exception as e:
             result = f"Tool '{name}' failed: {e}"
             traceback.print_exc()
-            self.speak_error(name, e)
+            if not self._is_quiet(fc.id):
+                self.speak_error(name, e)
 
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
@@ -2190,7 +2262,28 @@ class JarvisLive:
             print(f"[JARVIS] ❌ Mic: {e}")
             raise
 
-    async def _flush_pending_vision(self) -> bool:
+    async def _answer_local_calls(self, engine, calls) -> None:
+        """Run a local reply's tool calls beside the receive loop.
+
+        The loop used to wait for them. After an interrupt the action goes on,
+        and the user's next question was then not answered until it had
+        finished. Live's calls still run in the loop, as they always have."""
+        fn_responses = []
+        for fc in calls:
+            print(f"[JARVIS] 📞 {fc.name}")
+            try:
+                fn_responses.append(await self._execute_tool(fc))
+            except Exception as e:
+                # Every call gets an answer, or the reply waits for it for ever.
+                traceback.print_exc()
+                fn_responses.append(types.FunctionResponse(
+                    id=fc.id, name=fc.name,
+                    response={"result": f"Tool '{fc.name}' failed: {e}"}))
+        quiet = engine.is_quiet([fc.id for fc in calls])
+        await engine.send_tool_response(function_responses=fn_responses)
+        await self._flush_pending_vision(quiet)
+
+    async def _flush_pending_vision(self, quiet: bool = False) -> bool:
         """Send a captured frame immediately after its tool response.
 
         The frame is already in hand by the time `screen_process` returns — the
@@ -2221,10 +2314,14 @@ class JarvisLive:
                 {"inline_data": {"mime_type": mime_t, "data": b64}},
                 {"text": f"{src}\n\n{question}"},
             ]},
-            turn_complete=True,
+            turn_complete=not quiet,
         )
 
-        if self._vision_cam_active:
+        if quiet:
+            # Its reply was interrupted: kept in the conversation, not answered.
+            self._vision_cam_active = False
+            self._vision_busy = False
+        elif self._vision_cam_active:
             # Camera: stay busy until JARVIS has finished speaking the answer,
             # then close the preview.
             self._vision_cam_active    = False
@@ -2236,6 +2333,7 @@ class JarvisLive:
     async def _receive_audio(self):
         print("[JARVIS] 👂 Recv started")
         out_buf, in_buf = [], []
+        local_calls: set[asyncio.Task] = set()
 
         try:
             while True:
@@ -2263,7 +2361,9 @@ class JarvisLive:
                         if self._interrupted:
                             pass  # discard: interrupted
                         elif time.monotonic() < self._hush_until:
-                            pass  # discard: a line that has already been said (go_to_sleep)
+                            # discard: a line that has already been said (go_to_sleep)
+                            if self._engine is not None:
+                                self._engine.note_sound(len(response.data), played=False)
                         else:
                             self._last_reply_audio_at = time.monotonic()
                             self._spoke_this_turn = True
@@ -2278,6 +2378,19 @@ class JarvisLive:
 
                     if response.server_content:
                         sc = response.server_content
+
+                        if self._engine is not None and sc.interrupted:
+                            # A local reply was interrupted. No turn_complete will
+                            # come for it, so its lines are logged here, or they
+                            # would run into the next turn's.
+                            said = _clean_transcript(sc.output_transcription.text)
+                            self._log_turn(" ".join(in_buf).strip(),
+                                           f"{said} (interrupted)" if said else "")
+                            in_buf, out_buf = [], []
+                            if self._vision_close_pending:
+                                self._vision_close_pending = False
+                                self._vision_busy = False
+                            continue
 
                         if (sc.output_transcription and sc.output_transcription.text
                                 and time.monotonic() >= self._hush_until):
@@ -2319,16 +2432,7 @@ class JarvisLive:
                                 continue
 
                             full_in = " ".join(in_buf).strip()
-                            if full_in:
-                                self._last_out_logged = ""   # new exchange
-                                self.ui.write_log(f"You: {full_in}")
-                                self._session_log.append(f"User: {full_in}")
-                                if self._dashboard:
-                                    asyncio.create_task(self._dashboard.broadcast({
-                                        "type": "log", "speaker": "user",
-                                        "text": full_in,
-                                        "ts": datetime.now().isoformat(),
-                                    }))
+                            self._log_turn(full_in, "")
                             in_buf = []
 
                             full_out = " ".join(out_buf).strip()
@@ -2338,16 +2442,7 @@ class JarvisLive:
                             if full_out and len(full_out) >= _REPEAT_MIN and self._last_out_logged:
                                 if full_out in self._last_out_logged:
                                     full_out = ""
-                            if full_out:
-                                self._last_out_logged = full_out
-                                self.ui.write_log(f"{self._asst_name}: {full_out}")
-                                self._session_log.append(f"{self._asst_name}: {full_out}")
-                                if self._dashboard:
-                                    asyncio.create_task(self._dashboard.broadcast({
-                                        "type": "log", "speaker": "jarvis",
-                                        "text": full_out,
-                                        "ts": datetime.now().isoformat(),
-                                    }))
+                            self._log_turn("", full_out)
                             out_buf = []
 
                             if self._vision_close_pending:
@@ -2357,7 +2452,12 @@ class JarvisLive:
                                 self._vision_close_pending = False
                                 self._vision_busy = False
 
-                    if response.tool_call:
+                    if response.tool_call and self._engine is not None:
+                        task = asyncio.create_task(self._answer_local_calls(
+                            self._engine, response.tool_call.function_calls))
+                        local_calls.add(task)
+                        task.add_done_callback(local_calls.discard)
+                    elif response.tool_call:
                         fn_responses = []
                         for fc in response.tool_call.function_calls:
                             print(f"[JARVIS] 📞 {fc.name}")
@@ -2371,6 +2471,29 @@ class JarvisLive:
             print(f"[JARVIS] ❌ Recv: {e}")
             traceback.print_exc()
             raise
+        finally:
+            for task in local_calls:
+                task.cancel()
+
+    def _log_turn(self, heard: str, said: str) -> None:
+        """What the user said and what JARVIS answered, in the activity log, the
+        session summary and on the phone."""
+        if heard:
+            self._last_out_logged = ""   # new exchange
+            self.ui.write_log(f"You: {heard}")
+            self._session_log.append(f"User: {heard}")
+        if said:
+            self._last_out_logged = said
+            self.ui.write_log(f"{self._asst_name}: {said}")
+            self._session_log.append(f"{self._asst_name}: {said}")
+        if self._dashboard:
+            for speaker, text in (("user", heard), ("jarvis", said)):
+                if text:
+                    asyncio.create_task(self._dashboard.broadcast({
+                        "type": "log", "speaker": speaker,
+                        "text": text,
+                        "ts": datetime.now().isoformat(),
+                    }))
 
     async def _play_audio(self):
         print("[JARVIS] 🔊 Play started")
@@ -2423,6 +2546,7 @@ class JarvisLive:
 
         try:
             while True:
+                cuts = self._cuts
                 try:
                     chunk = await asyncio.wait_for(
                         self.audio_in_queue.get(),
@@ -2437,6 +2561,9 @@ class JarvisLive:
                         self.set_speaking(False)
                         self._turn_done_event.clear()
                     continue
+
+                if cuts != self._cuts:
+                    continue    # interrupted between leaving the queue and here
 
                 self.set_speaking(True)
 
@@ -2500,6 +2627,8 @@ class JarvisLive:
                 except Exception:
                     pass
 
+                if self._engine is not None:
+                    self._engine.note_sound(len(batch))
                 try:
                     await asyncio.to_thread(stream.write, bytes(batch))
                 except (RuntimeError, asyncio.CancelledError):
@@ -3083,7 +3212,8 @@ class JarvisLive:
 
                     async def _send_and_arm(*a, **kw):
                         result = await _orig_send(*a, **kw)
-                        self._arm_stall()
+                        if kw.get("turn_complete", True):   # else no answer is due
+                            self._arm_stall()
                         return result
 
                     session.send_client_content = _send_and_arm
