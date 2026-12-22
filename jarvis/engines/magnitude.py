@@ -128,6 +128,12 @@ def _speed(assessment: dict[str, Any]) -> float | None:
     return round(float(samples[0]["estimatedTokensPerSecond"]), 1) if _tag(perf) == "Estimated" and samples else None
 
 
+def _smart(explore: dict[str, Any]) -> float | None:
+    """A plain percentage in Magnitude 0.3.45; other shapes wrap it in {"percent": n}."""
+    score = explore.get("intelligence")
+    return score.get("percent") if isinstance(score, dict) else score
+
+
 def _failure(f: dict[str, Any]) -> str:
     known = {
         "Interrupted": "the download was interrupted", "NetworkUnavailable": "there was no network",
@@ -154,7 +160,7 @@ def row(model: dict[str, Any]) -> dict[str, Any]:
     out = {
         "id": str(model.get("modelId") or ""), "name": str(look.get("displayName") or model.get("modelId") or ""),
         "quant": str(look.get("variantLabel") or ""), "license": str(look.get("license") or ""),
-        "size": int(model.get("storageBytes") or 0), "smart": (explore.get("intelligence") or {}).get("percent"),
+        "size": int(model.get("storageBytes") or 0), "smart": _smart(explore),
         "fits": fits, "checking": _tag(serving) == "Assessing", "where": where,
         "tps": _speed(assessment) if fits else None,
         "context": int((assessment.get("served") or {}).get("contextLength") or 0),

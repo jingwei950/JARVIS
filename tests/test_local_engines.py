@@ -160,6 +160,11 @@ def test_models_say_where_they_run_and_the_quick_clever_one_is_best(fake) -> Non
     assert rows["nospace"]["room"] is False and rows["quick"]["context"] == 65536 and rows["quick"]["tps"] == 70
 
 
+@pytest.mark.parametrize("score", [29, {"percent": 29}])
+def test_a_models_score_is_read_plain_or_wrapped(score: Any) -> None:
+    assert magnitude.row({"modelId": "m", "explore": {"intelligence": score}})["smart"] == 29
+
+
 @posix_only
 def test_the_clis_own_error_message_reaches_the_user(fake) -> None:
     with pytest.raises(process.EngineError, match="Magnitude: You need to accept the licence"):
