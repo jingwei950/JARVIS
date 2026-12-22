@@ -92,6 +92,27 @@ version. Claude gets read-only tools (reading the camera picture, web search, re
 - `JARVIS_CLAUDE_BIN` points at the CLI if it isn't found on PATH; `JARVIS_CLAUDE_MODEL` picks a model.
 - Runs are kept in `~/.jarvis/claude/`.
 
+### Local engines: Magnitude and Hermes (Windows PC)
+
+HUD > SETUP > ENGINE > LOCAL ENGINES sets up two programs that JARVIS then starts, checks and stops by
+itself. Press **SET UP**, then choose a model. Nothing else needs installing.
+
+- **Magnitude** ([magnitude.dev](https://magnitude.dev)) runs the model, like Ollama, but spreads a
+  model that is too big for the graphics card over memory and the SSD. JARVIS leaves 5 GB of the card
+  for the voice. The list shows what fits this computer and how fast; **BEST FOR TALKING** is the
+  cleverest one that keeps up with speech. Models Ollama already downloaded are used where they are.
+- Choosing a model moves every job that was on Ollama to Magnitude. Ollama stays in the lists to go
+  back to. To talk with the model too, choose **MY OWN SETUP**.
+- **Hermes** ([Hermes Agent](https://github.com/NousResearch/hermes-agent)) does long jobs with that
+  model: "ask Hermes to sort my downloads folder". It can search the web, run commands and change files. A
+  command it rates as dangerous waits on the board for **ALLOW ONCE** or **DENY**; saying yes aloud does not
+  count. Its own messaging, schedules and voice are off. It never sees the keys JARVIS has saved.
+- "What is Hermes doing?", "stop Hermes" and "ask Hermes to also..." work like they do for Claude.
+- Hermes lives in `~/.jarvis/hermes/` (files it makes go to `work/`), logs in `~/.jarvis/engines/`.
+  Hermes needs [Git for Windows](https://git-scm.com/download/win) to run commands.
+- `JARVIS_LOCAL_ENGINES=1` shows the card on another computer (untested), `0` hides it.
+  `JARVIS_MAGNITUDE_BIN` points at a Magnitude you installed yourself.
+
 ## Status
 
 Done: step 1 (plugin SDK, server, HUD, demo engine) and step 2 (the Gemini Live voice loop:
@@ -107,6 +128,7 @@ main.py            start everything
 jarvis/
   sdk/             Plugin, @tool, Setting, Ctx, Result: the plugin interface
   core/            assistant runtime, event bus, plugin loader, settings, system stats
+  engines/         Magnitude and Hermes, run as JARVIS's own helpers
   audio/           microphone, speaker, mic gates, echo guard, visemes, wake word, hotkeys
   engine/          voice engines (Gemini Live, demo; pipeline next)
   server/          FastAPI app: /ws, /api/*, serves hud/dist

@@ -18,7 +18,7 @@ Listener = Callable[[dict[str, Any]], None]
 Handler = Callable[[dict[str, Any]], Awaitable[None] | None]
 
 # Events whose latest value is part of the snapshot a new client receives.
-STICKY = {"file", "state", "system", "hud.task", "settings", "plugins", "routines", "tasks", "mic"}
+STICKY = {"file", "state", "system", "hud.task", "settings", "plugins", "routines", "tasks", "mic", "engines"}
 # Events kept as a short history for the snapshot.
 HISTORY = {"transcript": 50, "log": 100}
 

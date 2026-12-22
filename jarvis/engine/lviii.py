@@ -1657,6 +1657,13 @@ class LegacyEngine(Engine):
             if mod is not None:
                 await asyncio.to_thread(mod.cancel)
             return
+        if kind in ("hermes.cancel", "hermes.approve"):
+            mod = sys.modules.get("actions.ask_hermes")
+            if mod is not None and kind == "hermes.cancel":
+                await asyncio.to_thread(mod.cancel)
+            elif mod is not None:
+                await asyncio.to_thread(mod.answer, m.get("yes") is True)
+            return
         if kind == "file.pick":
             from jarvis.core import window
 

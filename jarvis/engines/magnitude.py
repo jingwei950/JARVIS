@@ -1,0 +1,218 @@
+"""Magnitude: the local model server (magnitude.dev). It splits models too big for the graphics card
+across GPU, RAM and SSD, and answers on an OpenAI-style address like Ollama does.
+
+JARVIS runs the official installer (no administrator rights), starts `magnitude serve` as its own
+helper, and asks everything else through the CLI's `--json` output.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from pathlib import Path
+from typing import Any
+
+from .process import WINDOWS, EngineError, Helper, run
+
+ROOT_URL = "http://127.0.0.1:10100"
+BASE_URL = f"{ROOT_URL}/inference/v1"
+DATA = Path.home() / ".magnitude"
+
+# What Whisper and the Qwen3-TTS voice need on the same graphics card.
+VRAM_FOR_VOICE = "5G"
+# A voice reply waits on the model, so an idle one stays loaded longer than Magnitude's default hour.
+IDLE_MINUTES = 240
+# Never fill the disk to the brim: Windows and the page file need room.
+DISK_HEADROOM = 15_000_000_000
+# Below this many tokens a second, speech runs out of text to say.
+VOICE_TOKENS_PER_S = 20.0
+
+helper = Helper("Magnitude", f"{ROOT_URL}/health")
+
+
+def find() -> str | None:
+    env = os.environ.get("JARVIS_MAGNITUDE_BIN", "").strip()
+    if env:
+        return env if Path(env).is_file() else None
+    if WINDOWS:
+        local = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        installed = local / "Programs" / "Magnitude CLI" / "magnitude.exe"
+    else:
+        installed = DATA / "bin" / "magnitude"
+    # The installer changes PATH only for programs started after it, so its own folder comes first.
+    return str(installed) if installed.is_file() else shutil.which("magnitude")
+
+
+def require() -> str:
+    exe = find()
+    if not exe:
+        raise EngineError("Magnitude is not installed yet.")
+    return exe
+
+
+def version() -> str:
+    exe = find()
+    return run([exe, "--version"], 30).strip() if exe else ""
+
+
+def install() -> None:
+    """The official CLI-only installer: it checks the download's signature and needs no admin rights."""
+    if WINDOWS:
+        ps = shutil.which("powershell") or "powershell"
+        cmd = [ps, "-NoProfile", "-NonInteractive", "-Command",
+               "$ErrorActionPreference='Stop'; irm https://magnitude.dev/install.ps1 | iex"]
+    else:
+        cmd = ["sh", "-c", "curl -fsSL https://magnitude.dev/install.sh | sh"]
+    run(cmd, 30 * 60)
+    require()
+
+
+def configure() -> None:
+    """Keep a voice model loaded between questions, unless the user chose their own time."""
+    path = DATA / "config.json"
+    try:
+        conf = json.loads(path.read_text("utf-8")) if path.exists() else {}
+    except (OSError, ValueError):
+        return  # not ours to repair
+    if not isinstance(conf, dict) or "modelIdleTimeoutMinutes" in conf:
+        return
+    conf["modelIdleTimeoutMinutes"] = IDLE_MINUTES
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name("config.json.jarvis-tmp")
+    tmp.write_text(json.dumps(conf, indent=2), "utf-8")
+    os.replace(tmp, path)
+
+
+def start(cancelled=lambda: False) -> None:
+    configure()
+    helper.start([require(), "serve"], env={**os.environ, "MAGNITUDE_PORT": "10100"}, timeout=120,
+                 cancelled=cancelled)
+
+
+def pin() -> None:
+    """Stay on the installed release: an update restarts the server, which would cut JARVIS off."""
+    run([require(), "update", "pin"], 60)
+
+
+def cli(*args: str, timeout: float = 60) -> dict[str, Any]:
+    """A CLI command's JSON answer. Its errors are JSON too, with a message written for people."""
+    try:
+        return json.loads(run([require(), *args, "--json"], timeout))
+    except ValueError as e:
+        raise EngineError(f"Magnitude's answer to '{args[0]}' could not be read") from e
+    except EngineError as e:
+        try:
+            message = json.loads(e.output[e.output.index("{"):])["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            raise
+        raise EngineError(f"Magnitude: {message}") from e
+
+
+def reserve_vram() -> None:
+    """Leave the voice its share of the graphics card, unless the user set limits of their own."""
+    if cli("memory", "show").get("mode") != "custom":
+        cli("memory", "set", "--vram-reserve", VRAM_FOR_VOICE)
+
+
+# --- models ------------------------------------------------------------------------------------
+
+
+def _tag(d: Any) -> str:
+    return str(d.get("_tag") or "") if isinstance(d, dict) else ""
+
+
+def _speed(assessment: dict[str, Any]) -> float | None:
+    perf = (assessment.get("residency") or {}).get("performance") or {}
+    samples = perf.get("samples") or []
+    return round(float(samples[0]["estimatedTokensPerSecond"]), 1) if _tag(perf) == "Estimated" and samples else None
+
+
+def _failure(f: dict[str, Any]) -> str:
+    known = {
+        "Interrupted": "the download was interrupted", "NetworkUnavailable": "there was no network",
+        "InsufficientDiskSpace": "there is not enough disk space", "CorruptDownload": "the download was damaged",
+        "HuggingFaceAccessRequired": "Hugging Face needs you to sign in for this model",
+        "MemoryShortage": "there is not enough free memory",
+    }
+    return known.get(_tag(f)) or str(f.get("message") or _tag(f) or "unknown reason")
+
+
+def row(model: dict[str, Any]) -> dict[str, Any]:
+    """One model, as the HUD shows it, from Magnitude's own description."""
+    look, explore = model.get("presentation") or {}, model.get("explore") or {}
+    serving, state = model.get("servingState") or {}, model.get("acquisitionState") or {}
+    assessment = serving.get("assessment") or {}
+    place = assessment.get("placement") or {}
+    fits = _tag(assessment) == "Fits"
+    if not fits:
+        where = ""
+    elif place.get("diskBytes") or place.get("lookupDiskBytes"):
+        where = "ssd"
+    else:
+        where = "ram" if place.get("hostBytes") else "gpu"
+    out = {
+        "id": str(model.get("modelId") or ""), "name": str(look.get("displayName") or model.get("modelId") or ""),
+        "quant": str(look.get("variantLabel") or ""), "license": str(look.get("license") or ""),
+        "size": int(model.get("storageBytes") or 0), "smart": (explore.get("intelligence") or {}).get("percent"),
+        "fits": fits, "checking": _tag(serving) == "Assessing", "where": where,
+        "tps": _speed(assessment) if fits else None,
+        "context": int((assessment.get("served") or {}).get("contextLength") or 0),
+        "installed": "installation" in state and _tag(state) != "Unavailable",
+        "loaded": _tag(state.get("residencyState")) == "Ready", "progress": None, "error": "", "load_error": "",
+        "from_ollama": _tag((model.get("origin") or {}).get("source")) == "Ollama",
+    }
+    if _tag(state) in ("Installing", "Updating"):
+        p = state.get("progress") or {}
+        out["progress"] = {"done": int(p.get("completedBytes") or 0), "total": int(p.get("totalBytes") or 0),
+                           "speed": int(p.get("bytesPerSecond") or 0)}
+    if _tag(state.get("residencyState")) == "Failed":
+        out["load_error"] = _failure(state["residencyState"].get("failure") or {})
+    if _tag(state) in ("InstallFailed", "UpdateFailed"):
+        out["error"] = _failure(state.get("failure") or {})
+    return out
+
+
+def on_disk() -> list[dict[str, Any]]:
+    """Models already here, or on their way (Ollama's own files included)."""
+    return [row(m) for m in cli("models", "list").get("models") or []]
+
+
+def models(limit: int = 6) -> list[dict[str, Any]]:
+    """What is on this computer first, then what Magnitude suggests for it. One is marked `best`."""
+    here = [m for m in on_disk() if m["installed"] or m["progress"] or m["error"]]
+    known = {m["id"] for m in here}
+    suggested = [row(r["model"]) for r in cli("models", "recommend", "--limit", str(limit)).get("models") or []]
+    rows = here + [m for m in suggested if m["id"] not in known]
+    free = free_disk()
+    for m in rows:
+        m["room"] = m["installed"] or m["size"] <= free - DISK_HEADROOM
+    # The voice model must be quick, so nothing read from the SSD; of those, the cleverest.
+    quick = [m for m in rows if m["fits"] and m["room"] and m["where"] != "ssd"
+             and (m["tps"] or 0) >= VOICE_TOKENS_PER_S]
+    best = max(quick, key=lambda m: (m["smart"] or 0, m["tps"]), default=None)
+    for m in rows:
+        m["best"] = m is best
+    return rows
+
+
+def free_disk() -> int:
+    DATA.mkdir(parents=True, exist_ok=True)
+    return shutil.disk_usage(DATA).free
+
+
+def find_model(model_id: str) -> dict[str, Any] | None:
+    return next((m for m in on_disk() if m["id"] == model_id), None)
+
+
+def pull(model_id: str) -> None:
+    """Start the download. It runs inside the server; `find_model` shows how far it is."""
+    cli("models", "pull", model_id, timeout=180)
+
+
+def cancel_pull(model_id: str) -> None:
+    cli("models", "cancel", model_id)
+
+
+def load(model_id: str) -> None:
+    cli("models", "load", model_id, timeout=300)

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { send } from '../api/socket';
 import type { ProviderField, Service } from '../api/types';
 import { useHud } from '../store';
+import { LocalEngines } from './LocalEngines';
 import { mini, rowBox, small } from './SetupPanel';
 
 // ENGINE: what holds the conversation. Gemini Live (needs a Gemini key), or your own stack:
@@ -124,6 +125,7 @@ export function EngineTab() {
           {card('pipeline', 'MY OWN SETUP', 'Your own speech, model and voice. Can run fully on this computer.')}
         </div>
       </div>
+      <LocalEngines talksWithGemini={mode === 'gemini'} />
       {mode === 'gemini' && (
         <div style={{ ...rowBox, gap: 6 }}>
           <span style={small}>GEMINI API KEY{en.gemini_key ? ' · SAVED' : ' · MISSING'}</span>

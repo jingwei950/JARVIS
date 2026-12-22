@@ -11,6 +11,7 @@ import logging
 import uuid
 from typing import Any, Literal
 
+from jarvis.engines.local import LocalEngines
 from jarvis.sdk import Ctx
 
 from . import deps, system
@@ -39,6 +40,8 @@ class Assistant:
         self._tasks: list[asyncio.Task[Any]] = []
         # Cards about missing packages, shown to every HUD that connects (see core/deps.py).
         self.startup_notice: list[dict[str, Any]] = []
+        # Magnitude and Hermes, set up and kept running by JARVIS (see jarvis/engines).
+        self.engines = LocalEngines(self)
         self._wire_commands()
 
     # --- state -----------------------------------------------------------------------
@@ -125,12 +128,16 @@ class Assistant:
         on("quiz.next", self._to_engine)
         on("quiz.close", self._to_engine)
         on("claude.cancel", self._to_engine)
+        on("hermes.cancel", self._to_engine)
+        on("hermes.approve", self._to_engine)
         on("file.clear", self._to_engine)
         on("home.change", self._to_engine)
         on("hud.shown", self._to_engine)
         on("hud.open", self._to_engine)
         on("hud.collapse", self._to_engine)
         on("window.maximise", self._on_maximise)
+        for cmd in ("engines.refresh", "engines.setup", "engines.use", "engines.cancel", "engines.off"):
+            on(cmd, self.engines.handle)
         # The ROUTINES and PLUGINS panels: the engine that owns them answers.
         for cmd in ("tasks.refresh", "task.open", "task.cancel", "memory.refresh", "memory.forget",
                     "prefs.refresh", "pref.set", "voice.refresh", "voice.set", "voice.test", "voice.volume",
@@ -209,6 +216,7 @@ class Assistant:
         self._tasks.append(asyncio.create_task(system.run(self.bus), name="system-stats"))
         self.engine = make_engine(self.settings.get("engine", "demo"), self)
         self._tasks.append(asyncio.create_task(self.engine.run(), name="engine"))
+        self.engines.autostart(asyncio.get_running_loop())
 
     async def stop(self) -> None:
         if self.engine is not None:
@@ -217,6 +225,7 @@ class Assistant:
             t.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
         await self.registry.stop_all()
+        await asyncio.to_thread(self.engines.shutdown)
 
 
 def _summary(args: dict[str, Any], limit: int = 120) -> str:

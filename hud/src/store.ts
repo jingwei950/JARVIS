@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Board, EngineInfo, MemoryItem, Prefs, VoiceInfo, TaskItem, JarvisState, PlayerCmd, PlayerInfo, PluginInfo, ReportCard, RoutineInfo, ServerEvent, Settings, TaskInfo } from './api/types';
+import type { Board, EngineInfo, LocalEnginesInfo, MemoryItem, Prefs, VoiceInfo, TaskItem, JarvisState, PlayerCmd, PlayerInfo, PluginInfo, ReportCard, RoutineInfo, ServerEvent, Settings, TaskInfo } from './api/types';
 
 export interface FocusBox { label: string; box: [number, number, number, number] }  // x0 y0 x1 y1, 0..1 of the frame
 export interface CameraFocus { boxes: FocusBox[]; zoom: [number, number, number, number] | null }
@@ -28,6 +28,7 @@ export interface HudStore {
   maximised: boolean;
   clipboard: { preview: string; chars: number };
   engine: EngineInfo | null;
+  engines: LocalEnginesInfo | null; // Magnitude and Hermes, run by JARVIS
   phone: { ready: boolean; url?: string; key?: string; qr?: string; expires?: number; note?: string; connected?: boolean } | null;
   memory: { items: MemoryItem[]; shared: string; note: string; ready: boolean };
   tasks: { ready: boolean; items: TaskItem[]; open: string };
@@ -80,6 +81,7 @@ export const useHud = create<HudStore>((set, get) => ({
   maximised: false,
   clipboard: { preview: '', chars: 0 },
   engine: null,
+  engines: null,
   file: { name: '', kind: '', detail: '', hint: '' },
   playerCmd: null,
   confirm: null,
@@ -212,6 +214,7 @@ export const useHud = create<HudStore>((set, get) => ({
         if (e.kind === 'quiz' && e.quiz) set({ board: { kind: 'quiz', quiz: e.quiz } });
         if (e.kind === 'review' && e.review) set({ board: { kind: 'review', review: e.review } });
         if (e.kind === 'claude' && e.claude) set({ board: { kind: 'claude', claude: e.claude } });
+        if (e.kind === 'hermes' && e.hermes) set({ board: { kind: 'hermes', hermes: e.hermes } });
         return;
       }
       case 'prefs': {
@@ -236,6 +239,12 @@ export const useHud = create<HudStore>((set, get) => ({
         const { type: _e, ...en } = e;
         void _e;
         set({ engine: en });
+        return;
+      }
+      case 'engines': {
+        const { type: _l, ...en } = e;
+        void _l;
+        set({ engines: en });
         return;
       }
       case 'clipboard':

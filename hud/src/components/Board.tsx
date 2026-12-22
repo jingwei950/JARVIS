@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import type { ClaudeJob, CodeJob, QuizInfo, ReviewInfo } from '../api/types';
+import type { ClaudeJob, CodeJob, HermesJob, QuizInfo, ReviewInfo } from '../api/types';
 import { send } from '../api/socket';
 import { useHud } from '../store';
 import { CloseIcon, iconBtn } from './Panels';
 
-// The board on the left: the coding agent's live job, Claude thinking a job through, a quiz, or a
-// document review.
+// The board on the left: the coding agent's live job, Claude or Hermes working through a job, a quiz,
+// or a document review.
 // One at a time; the newest replaces the last. Closed with ✕ (a quiz hands its result back first).
 
 const box: CSSProperties = {
@@ -79,9 +79,9 @@ function Code({ job, close }: { job: CodeJob; close: () => void }) {
   );
 }
 
-const CLAUDE_PHASES = ['thinking', 'working', 'writing'];
+const JOB_PHASES = ['thinking', 'working', 'writing'];
 
-/** Claude's answer as it streams: headings, bullets and paragraphs, without the markdown marks. */
+/** The answer as it streams: headings, bullets and paragraphs, without the markdown marks. */
 function Answer({ text }: { text: string }) {
   const lines = text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').split('\n');
   return (
@@ -106,9 +106,24 @@ function Answer({ text }: { text: string }) {
   );
 }
 
-function Claude({ job, close }: { job: ClaudeJob; close: () => void }) {
+/** Hermes stopped before a command that could do harm. Nothing runs until one of these is pressed. */
+function Approval({ ask }: { ask: NonNullable<HermesJob['approval']> }) {
+  return (
+    <div role="alert" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 12, border: `1px solid ${WARN}` }}>
+      <span style={{ ...label, color: WARN }}>HERMES WANTS TO RUN THIS{ask.why ? ` · ${ask.why.toUpperCase()}` : ''}</span>
+      <code style={{ ...ink, fontFamily: 'var(--font-mono, monospace)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 160, overflowY: 'auto' }}>{ask.command}</code>
+      <div style={{ display: 'flex', gap: 8 }}>
+        <button type="button" className="jv-chip" onClick={() => send({ type: 'hermes.approve', yes: true })}>ALLOW ONCE</button>
+        <button type="button" className="jv-chip" onClick={() => send({ type: 'hermes.approve', yes: false })}>DENY</button>
+        <span style={{ ...label, alignSelf: 'center', fontWeight: 400 }}>Denied after 5 minutes</span>
+      </div>
+    </div>
+  );
+}
+
+function Job({ job, stop, approval, close }: { job: ClaudeJob; stop: 'claude.cancel' | 'hermes.cancel'; approval?: HermesJob['approval']; close: () => void }) {
   const scroller = useRef<HTMLDivElement>(null);
-  const here = CLAUDE_PHASES.indexOf(job.status);
+  const here = JOB_PHASES.indexOf(job.status);
   const fin = job.status === 'done' ? GOOD : job.status === 'failed' ? BAD : WARN;
   // Follow the answer as it is written, unless the user has scrolled up to read.
   useEffect(() => {
@@ -122,17 +137,18 @@ function Claude({ job, close }: { job: ClaudeJob; close: () => void }) {
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 14px', ...label }}>
           {job.finished
             ? <span style={{ color: fin }}>● {job.status.toUpperCase()}</span>
-            : CLAUDE_PHASES.map((p, i) => (
+            : JOB_PHASES.map((p, i) => (
               <span key={p} style={{ color: i === here ? 'var(--accent)' : 'var(--ink-muted)', animation: i === here ? 'blink 1.4s ease-in-out infinite' : undefined }}>
                 {i === here ? '●' : '○'} {p.toUpperCase()}
               </span>
             ))}
           {job.camera && <span style={{ color: 'var(--ink-label)' }}>◉ CAMERA</span>}
           {!job.finished && (
-            <button type="button" className="jv-chip" onClick={() => send({ type: 'claude.cancel' })} style={{ marginLeft: 'auto', height: 26 }}>STOP</button>
+            <button type="button" className="jv-chip" onClick={() => send({ type: stop })} style={{ marginLeft: 'auto', height: 26 }}>STOP</button>
           )}
         </div>
         <div><span style={label}>BRIEF </span><span style={ink}>{job.brief}</span></div>
+        {approval && <Approval ask={approval} />}
         {job.text && (
           <div style={{ borderLeft: `2px solid ${job.status === 'failed' ? BAD : 'var(--accent)'}`, paddingLeft: 10 }}>
             {job.status === 'failed' ? <span style={{ ...ink, color: BAD }}>{job.text}</span> : <Answer text={job.text} />}
@@ -239,7 +255,8 @@ export function BoardPanel() {
   return (
     <div className="in" data-card="board" style={box}>
       {board.kind === 'code' && <Code job={board.code} close={close} />}
-      {board.kind === 'claude' && <Claude job={board.claude} close={close} />}
+      {board.kind === 'claude' && <Job job={board.claude} stop="claude.cancel" close={close} />}
+      {board.kind === 'hermes' && <Job job={board.hermes} stop="hermes.cancel" approval={board.hermes.approval} close={close} />}
       {board.kind === 'quiz' && <Quiz quiz={board.quiz} close={close} />}
       {board.kind === 'review' && <Review review={board.review} close={close} />}
     </div>

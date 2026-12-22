@@ -48,6 +48,7 @@ from .base import DEFAULT_CAPS, Field, FunctionCall
 # on the developer's machine.
 PRESETS: dict[str, str] = {
     "Ollama":               "http://127.0.0.1:11434/v1",
+    "Magnitude":            "http://127.0.0.1:10100/inference/v1",
     "LM Studio":            "http://127.0.0.1:1234/v1",
     "llama.cpp server":     "http://127.0.0.1:8080/v1",
     "vLLM":                 "http://127.0.0.1:8000/v1",
@@ -106,12 +107,18 @@ _LOCAL_BUDGET = {"max_tools": "14", "max_tool_chars": "12000"}
 # "qwen3:8b" sent to OpenAI is a 404 — and Ollama's tool budget followed the
 # user to a cloud model that has no use for it.
 _LOCAL = {"model": "", **_LOCAL_BUDGET}
+# Magnitude is set up with a model that answers at speaking pace, and keeps the
+# prompt it has read, so it gets more tools: enough for ask_hermes to be there.
+_MAGNITUDE = {"model": "", "max_tools": "20", "max_tool_chars": "16000"}
 _CLOUD = {"model": "", "max_tools": "", "max_tool_chars": ""}
 
 CATALOG = (
     {"id": "ollama",     "label": "Ollama",
      "note": "on this computer · free", "local": True,
      "values": {"base_url": PRESETS["Ollama"], **_LOCAL}},
+    {"id": "magnitude",  "label": "Magnitude",
+     "note": "on this computer · free · set up under LOCAL ENGINES", "local": True,
+     "values": {"base_url": PRESETS["Magnitude"], **_MAGNITUDE}},
     {"id": "lmstudio",   "label": "LM Studio",
      "note": "on this computer · free", "local": True,
      "values": {"base_url": PRESETS["LM Studio"], **_LOCAL}},
@@ -235,6 +242,12 @@ def ollama_root(base: str) -> str:
     if not host.endswith(OLLAMA_PORT):
         return ""
     return base.partition("://")[0] + "://" + host
+
+
+def is_magnitude(base: str) -> bool:
+    """JARVIS's own Magnitude (jarvis/engines/magnitude.py), which can switch a
+    model's thinking off per request."""
+    return base == PRESETS["Magnitude"]
 
 
 def _is_loopback(url: str) -> bool:
@@ -366,6 +379,9 @@ class OpenAICompatLLM:
         self.model = (cfg.get("model") or "").strip()
         self.key = (cfg.get("api_key") or "").strip()
         self.timeout = float(cfg.get("timeout") or 60.0)
+        # Off for spoken answers: silent thinking is dead air. Cleared for a model
+        # that turns out not to allow it.
+        self._skip_thinking = is_magnitude(self.base)
         self.keep_alive = str(cfg.get("keep_alive") or KEEP_ALIVE).strip()
 
         # A budget on a model running on your own hardware, unless the user
@@ -435,6 +451,22 @@ class OpenAICompatLLM:
             body["reasoning_split"] = True
         return body
 
+    def _spoken_body(self, messages: list[dict], tools: list[dict] | None,
+                     stream: bool, temperature: float | None) -> dict:
+        """The request for an answer that will be said aloud."""
+        body = self._body(messages, tools, stream, temperature)
+        if self._skip_thinking:
+            body["reasoning_effort"] = "none"
+        return body
+
+    def _must_think(self, status: int, body: dict) -> bool:
+        """The server refused, and the request asked a model not to think: some
+        models can't stop. Take that out, once and for the rest of the session."""
+        if status not in (400, 422) or body.pop("reasoning_effort", None) is None:
+            return False
+        self._skip_thinking = False
+        return True
+
     # -- one-shot, synchronous: this is what core/gemini.py's ladder uses ----
     def complete(self, messages: list[dict], tools: list[dict] | None = None,
                  *, timeout: float | None = None,
@@ -469,7 +501,7 @@ class OpenAICompatLLM:
         the end. Streaming is what lets speech start before the sentence is
         finished; a server that cannot stream still works, it just answers all
         at once."""
-        body = self._body(messages, tools, stream, temperature)
+        body = self._spoken_body(messages, tools, stream, temperature)
 
         # Not wrapped with the address here: the streaming path is only used by
         # the pipeline engine, which names the provider and its target itself —
@@ -480,6 +512,9 @@ class OpenAICompatLLM:
             if not stream:
                 r = await cl.post(f"{self.base}/chat/completions",
                                   headers=self._headers(), json=body)
+                if self._must_think(r.status_code, body):
+                    r = await cl.post(f"{self.base}/chat/completions",
+                                      headers=self._headers(), json=body)
                 if r.status_code >= 400:
                     raise RuntimeError(f"{r.status_code} {_terse(r.text)}")
                 msg = ((r.json().get("choices") or [{}])[0].get("message") or {})
@@ -495,6 +530,10 @@ class OpenAICompatLLM:
             buf = _ToolCallBuffer()
             async with cl.stream("POST", f"{self.base}/chat/completions",
                                  headers=self._headers(), json=body) as r:
+                if self._must_think(r.status_code, body):
+                    async for part in self.chat(messages, tools, temperature=temperature):
+                        yield part
+                    return
                 if r.status_code >= 400:
                     detail = _terse((await r.aread()).decode("utf-8", "replace"))
                     raise RuntimeError(f"{r.status_code} {detail}")
@@ -546,12 +585,16 @@ class OpenAICompatLLM:
             return
         t0 = time.monotonic()
         try:
-            body = self._body(messages, tools, False, None)
+            # The same request a spoken question makes, or the cached prefix is no use.
+            body = self._spoken_body(messages, tools, False, None)
             body["max_tokens"] = 1
             async with self._httpx.AsyncClient(timeout=max(self.timeout, 180.0),
                                                trust_env=self._trust_env) as cl:
                 r = await cl.post(f"{self.base}/chat/completions",
                                   headers=self._headers(), json=body)
+                if self._must_think(r.status_code, body):
+                    r = await cl.post(f"{self.base}/chat/completions",
+                                      headers=self._headers(), json=body)
                 if r.status_code >= 400:
                     raise RuntimeError(f"{r.status_code} {_terse(r.text)}")
             await self.keep_warm()
@@ -722,7 +765,7 @@ PROVIDER = {
     "id": "openai_compat",
     "kind": "llm",
     "label": "OpenAI-compatible",
-    "hint": "Ollama · LM Studio · llama.cpp · vLLM · Groq · DeepSeek · OpenRouter · OpenAI · MiniMax",
+    "hint": "Ollama · Magnitude · LM Studio · llama.cpp · vLLM · Groq · DeepSeek · OpenRouter · OpenAI · MiniMax",
     # httpx ships with google-genai, so this is always true — checked anyway,
     # because a provider must never raise during discovery.
     "requires": ("httpx",),

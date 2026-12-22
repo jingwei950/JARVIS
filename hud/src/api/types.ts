@@ -86,12 +86,13 @@ export type ServerEvent =
   | { type: 'hud.task'; title: string; step?: string; progress: number; sources?: number; source?: string; elapsed?: number; done?: boolean }
   | { type: 'hud.media'; kind: string; open?: boolean; source?: string; [k: string]: unknown }
   | { type: 'hud.clear' }
-  | { type: 'hud.board'; kind: '' | 'code' | 'quiz' | 'review' | 'claude'; closed?: string; code?: CodeJob; quiz?: QuizInfo; review?: ReviewInfo; claude?: ClaudeJob }
+  | { type: 'hud.board'; kind: '' | 'code' | 'quiz' | 'review' | 'claude' | 'hermes'; closed?: string; code?: CodeJob; quiz?: QuizInfo; review?: ReviewInfo; claude?: ClaudeJob; hermes?: HermesJob }
   | { type: 'prefs' } & Prefs
   | { type: 'voice' } & VoiceInfo
   | { type: 'phone'; ready: boolean; url?: string; key?: string; qr?: string; expires?: number; note?: string }
   | { type: 'phone.connected' }
   | { type: 'engine' } & EngineInfo
+  | { type: 'engines' } & LocalEnginesInfo
   | { type: 'clipboard'; preview: string; chars: number }
   | { type: 'window'; native: boolean; maximised: boolean }
   | { type: 'memory'; items: MemoryItem[]; shared: string; note: string }
@@ -144,6 +145,8 @@ export type Command =
   | { type: 'memory.refresh' } | { type: 'memory.forget'; category: string; key: string }
   | { type: 'tasks.refresh' } | { type: 'task.open' | 'task.cancel'; id: string }
   | { type: 'quiz.answer'; given: string } | { type: 'quiz.next' } | { type: 'quiz.close' } | { type: 'claude.cancel' }
+  | { type: 'hermes.cancel' } | { type: 'hermes.approve'; yes: boolean }
+  | { type: 'engines.refresh' | 'engines.setup' | 'engines.cancel' | 'engines.off' } | { type: 'engines.use'; id: string }
   | { type: 'file.pick'; folder: boolean } | { type: 'file.clear' }
   | { type: 'confirm.answer'; id: string; yes: boolean }
   | { type: 'settings.update'; patch: Partial<Settings> }
@@ -174,7 +177,9 @@ export interface ClaudeJob {
   title: string; status: string; finished: boolean; seconds: number; brief: string; camera: boolean; text: string;
   steps: { t: number; msg: string }[];
 }
-export type Board = { kind: 'code'; code: CodeJob } | { kind: 'quiz'; quiz: QuizInfo } | { kind: 'review'; review: ReviewInfo } | { kind: 'claude'; claude: ClaudeJob };
+/** Hermes doing a long job (lviii/actions/ask_hermes.py). A command it rates as risky waits in `approval`. */
+export interface HermesJob extends ClaudeJob { approval: { command: string; why: string } | null }
+export type Board = { kind: 'code'; code: CodeJob } | { kind: 'quiz'; quiz: QuizInfo } | { kind: 'review'; review: ReviewInfo } | { kind: 'claude'; claude: ClaudeJob } | { kind: 'hermes'; hermes: HermesJob };
 export interface TaskItem {
   id: string; title: string; status: string; agent: string; created: number; minutes: number; budget: number; rounds: number; active: boolean;
   result?: string; report?: string; error?: string; events?: string[];
@@ -191,6 +196,15 @@ export interface VoiceInfo {
 }
 export interface ProviderField { key: string; label: string; kind: string; choices: string[]; required: boolean; hint: string; advanced: boolean; value?: string; set?: boolean }
 export interface Service { sid: string; label: string; note: string; local: boolean | null; available: boolean; requires: string[]; install: string; fields: ProviderField[] }
+/** Magnitude and Hermes, run by JARVIS (jarvis/engines/local.py). */
+export interface LocalStep { id: string; name: string; what: string; state: 'todo' | 'doing' | 'done' | 'failed'; detail: string; pct: number | null }
+export interface LocalModel {
+  id: string; name: string; quant: string; license: string; size: number; smart: number | null; fits: boolean; checking: boolean;
+  where: '' | 'gpu' | 'ram' | 'ssd'; tps: number | null; context: number; installed: boolean; loaded: boolean; from_ollama: boolean; room: boolean; best: boolean;
+}
+export interface LocalEnginesInfo {
+  supported: boolean; enabled: boolean; busy: boolean; model: string; models: LocalModel[]; note: string; steps: LocalStep[];
+}
 export interface EngineInfo {
   mode: string; gemini_key: boolean; pipeline: Record<string, string>; sidecar: string; sidecar_first: boolean; sidecar_policy?: string; coding: string;
   services: Record<'stt' | 'llm' | 'tts', Service[]>; note: string; test: { sid: string; ok: boolean; msg: string; items?: string[] } | null;
