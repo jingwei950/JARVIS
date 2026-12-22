@@ -85,6 +85,8 @@ def configure() -> None:
 
 
 def start(cancelled=lambda: False) -> None:
+    if helper.healthy():
+        return      # the user's own, or already ours: its settings are not touched
     configure()
     helper.start([require(), "serve"], env={**os.environ, "MAGNITUDE_PORT": "10100"}, timeout=120,
                  cancelled=cancelled)

@@ -29,7 +29,7 @@ state["calls"].append(" ".join(args))
 def model(id, size, smart, tps, disk=0, host=0):
     s = state["models"].get(id, {{"_tag": "NotInstalled"}})
     return {{"modelId": id, "presentation": {{"displayName": id.upper(), "variantLabel": "Q4", "license": "MIT"}},
-            "explore": {{"intelligence": {{"percent": smart}}}}, "storageBytes": size, "acquisitionState": s,
+            "explore": {{"intelligence": smart}}, "storageBytes": size, "acquisitionState": s,
             "servingState": {{"_tag": "Assessed", "assessment": {{"_tag": "Fits", "served": {{"contextLength": 65536}},
                 "placement": {{"deviceBytes": 1, "hostBytes": host, "diskBytes": disk}},
                 "residency": {{"performance": {{"_tag": "Estimated",
@@ -222,6 +222,8 @@ def test_quitting_stops_only_what_jarvis_started(card) -> None:
     assert not magnitude.helper.healthy() and card.asked[-1] == "stop"
 
     import subprocess
+    config = magnitude.DATA / "config.json"
+    config.unlink(missing_ok=True)
     users_own = subprocess.Popen([os.environ["JARVIS_MAGNITUDE_BIN"], "serve"])
     try:
         end = time.monotonic() + 10
@@ -229,6 +231,7 @@ def test_quitting_stops_only_what_jarvis_started(card) -> None:
             time.sleep(0.1)
         magnitude.start()
         assert not magnitude.helper.ours
+        assert not config.exists()
         magnitude.helper.stop()
         assert magnitude.helper.healthy()
     finally:
