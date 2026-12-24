@@ -14,17 +14,29 @@ from typing import Any
 import pytest
 
 from jarvis.core.bus import Bus
-from jarvis.engines import hermes, local, magnitude, process
+from jarvis.engines import hermes, local, magnitude, process, route
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="the fake CLI is a shebang script")
 
 # A stand-in for the magnitude program. Its state is one JSON file, and every call moves a download on.
+# Like the real one it holds a single model: loading one puts the other out. "slow" makes a load take that
+# many looks, and a model named in "short" doesn't get its memory.
 FAKE = """#!{python}
 import http.server, json, os, sys
 here = {state!r}
 state = json.load(open(here))
 args = [a for a in sys.argv[1:] if a != "--json"]
-state["calls"].append(" ".join(args))
+if args[0] != "serve":
+    state["calls"].append(" ".join(args))
+
+def think(*efforts):
+    return {{"supported_efforts": list(efforts), "default_effort": "high", "mandatory": False}}
+
+SERVED = [{{"id": "quick", "reasoning": think("none", "high"),
+            "architecture": {{"input_modalities": ["text", "image"]}}}},
+          {{"id": "clever", "reasoning": think("none", "low", "high", "max"),
+            "architecture": {{"input_modalities": ["text"]}}}},
+          {{"id": "huge", "architecture": {{"input_modalities": ["text"]}}}}]
 
 def model(id, size, smart, tps, disk=0, host=0):
     s = state["models"].get(id, {{"_tag": "NotInstalled"}})
@@ -43,8 +55,18 @@ if args[0] == "serve":
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_response(200); self.end_headers()
+            self.wfile.write(json.dumps({{"data": SERVED}}).encode())
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            said = body["model"] + "/" + body.get("reasoning_effort", "-")
+            self.send_response(200); self.end_headers()
+            if body["stream"]:
+                event = json.dumps({{"choices": [{{"delta": {{"content": said}}}}]}})
+                self.wfile.write(b"data: " + event.encode() + b"\\n\\n")
+            else:
+                self.wfile.write(json.dumps({{"choices": [{{"message": {{"content": said}}}}]}}).encode())
         def log_message(self, *a): pass
-    http.server.HTTPServer(("127.0.0.1", {port}), H).serve_forever()
+    http.server.ThreadingHTTPServer(("127.0.0.1", {port}), H).serve_forever()
 elif args[0] == "--version":
     print("1.2.3"); sys.exit()
 elif args[:2] == ["memory", "show"]:
@@ -54,6 +76,11 @@ elif args[:2] == ["models", "recommend"]:
 elif args[:2] == ["models", "list"]:
     out = {{"models": ALL}}
     for s in state["models"].values():
+        home = s.get("residencyState") or {{}}
+        if home.get("_tag") == "Loading":
+            home["left"] -= 1
+            if home["left"] < 0:
+                s["residencyState"] = {{"_tag": "Ready"}}
         p = s.get("progress")
         if p:
             p["completedBytes"] += 4_000_000
@@ -68,7 +95,15 @@ elif args[:2] == ["models", "pull"]:
     state["models"][args[2]] = {{"_tag": "Installing",
         "progress": {{"stage": "x", "completedBytes": 0, "totalBytes": 9_000_000, "bytesPerSecond": 5}}}}
 elif args[:2] == ["models", "load"]:
-    state["models"][args[2]]["residencyState"] = {{"_tag": "Ready"}}
+    for s in state["models"].values():
+        if "residencyState" in s:
+            s["residencyState"] = {{"_tag": "Unloaded"}}
+    state["models"][args[2]]["residencyState"] = (
+        {{"_tag": "Failed", "failure": {{"_tag": "MemoryShortage", "message": "Not enough system memory right now.",
+          "shortage": {{"requiredBytes": 61_000_000_000, "availableBytes": 20_500_000_000}}}}}}
+        if args[2] in state.get("short", []) else {{"_tag": "Loading", "left": state.get("slow", 0)}})
+elif args[:2] == ["models", "stop"]:
+    state["models"][args[2]]["residencyState"] = {{"_tag": "Unloaded"}}
 elif args[:2] == ["models", "cancel"]:
     state["models"].pop(args[2], None)
 json.dump(state, open(here, "w"))
@@ -100,6 +135,11 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unused_port: int):
     monkeypatch.setattr(magnitude, "DATA", tmp_path / "data")
     monkeypatch.setattr(magnitude, "DISK_HEADROOM", 0)
     monkeypatch.setattr(process, "HOME", tmp_path / "home")
+    base = f"http://127.0.0.1:{unused_port}/inference/v1"
+    monkeypatch.setattr(magnitude, "BASE_URL", base)    # never the Magnitude this computer may be running
+    monkeypatch.setattr(route, "BASE_URL", base)
+    for name, value in (("stand_in", ""), ("effort", ""), ("known", {}), ("on_ignored", None), ("_loading", 0)):
+        monkeypatch.setattr(route, name, value)
     monkeypatch.setattr(magnitude, "helper", process.Helper("Magnitude", f"http://127.0.0.1:{unused_port}/health"))
     yield SimpleNamespace(read=lambda: json.loads(state.read_text()), dir=tmp_path,
                           write=lambda **p: state.write_text(json.dumps({**json.loads(state.read_text()), **p})))
@@ -116,17 +156,33 @@ def unused_port() -> int:
 
 
 @pytest.fixture
-def card(fake, monkeypatch: pytest.MonkeyPatch):
+def providers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from jarvis import compat
+
+    compat.activate()
+    import memory.config_manager as cm
+
+    monkeypatch.setattr(cm, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(cm, "CONFIG_FILE", tmp_path / "api_keys.json")
+    return cm
+
+
+@pytest.fixture
+def card(fake, providers, monkeypatch: pytest.MonkeyPatch):
     """The card with Magnitude faked by the CLI above and Hermes by a list of what was asked of it."""
     asked: list[Any] = []
     monkeypatch.setattr(hermes, "installed", lambda: "install" in asked)
     monkeypatch.setattr(hermes, "install", lambda: asked.append("install"))
-    monkeypatch.setattr(hermes, "configure", lambda model, context=0: asked.append((model, context)) or True)
+    monkeypatch.setattr(hermes, "configure", lambda model, context=0, effort="":
+                        asked.append((model, context, effort)) or True)
     monkeypatch.setattr(hermes, "start", lambda cancelled=None: asked.append("start"))
     monkeypatch.setattr(hermes, "lacks_shell", lambda: False)
     monkeypatch.setattr(hermes, "ready", lambda: "start" in asked)
     monkeypatch.setattr(hermes, "helper", SimpleNamespace(stop=lambda: asked.append("stop"), ours=True))
     monkeypatch.setattr(local.LocalEngines, "_unload_ollama", lambda self: asked.append("ollama unloaded"))
+    monkeypatch.setattr(local.LocalEngines, "_load_ollama", lambda self: asked.append("ollama loaded"))
+    monkeypatch.setattr(local, "LOAD_GRACE_S", 0.0)
+    monkeypatch.setattr(local, "current", None)
     bus, seen = Bus(), []
     bus.subscribe(lambda e: seen.append(e) if e["type"] == "engines" else None)
     engines = local.LocalEngines(SimpleNamespace(bus=bus, settings=Settings(), engine=None))
@@ -197,7 +253,7 @@ def test_set_up_then_choose_a_model(card) -> None:
     end = card.press(type="engines.use", id="clever")
     assert states(end) == {"magnitude": "done", "model": "done", "hermes": "done"}, end
     assert end["model"] == "clever" and card.wired == ["clever"]
-    assert ("clever", 65536) in card.asked and card.asked[-1] == "start"
+    assert ("clever", 65536, "") in card.asked and card.asked[-1] == "start"
     downloads = [s["pct"] for e in card.seen for s in e["steps"] if s["id"] == "model" and s["pct"] is not None]
     assert downloads and downloads == sorted(downloads)
     # Pressing SET UP again repeats nothing.
@@ -243,18 +299,6 @@ def test_other_computers_get_a_note_and_nothing_runs(card, monkeypatch: pytest.M
     monkeypatch.setenv("JARVIS_LOCAL_ENGINES", "0")
     end = card.press(type="engines.setup")
     assert end["supported"] is False and "Windows PC" in end["note"] and card.asked == []
-
-
-@pytest.fixture
-def providers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from jarvis import compat
-
-    compat.activate()
-    import memory.config_manager as cm
-
-    monkeypatch.setattr(cm, "CONFIG_DIR", tmp_path)
-    monkeypatch.setattr(cm, "CONFIG_FILE", tmp_path / "api_keys.json")
-    return cm
 
 
 def test_magnitude_takes_over_from_ollama_and_leaves_other_choices(card, providers) -> None:
@@ -303,7 +347,10 @@ def test_spoken_answers_skip_thinking_until_a_model_cannot(monkeypatch: pytest.M
     server = http.server.HTTPServer(("127.0.0.1", 0), Server)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_port}/inference/v1"
-    monkeypatch.setitem(llm_openai.PRESETS, "Magnitude", base)
+    monkeypatch.setattr(route, "BASE_URL", base)
+    monkeypatch.setattr(route, "known", {})
+    ignored: list[Any] = []
+    monkeypatch.setattr(route, "on_ignored", lambda *pair: ignored.append(pair))
 
     async def say(llm: Any) -> str:
         return "".join([part.get("text", "") async for part in llm.chat([{"role": "user", "content": "hi"}])])
@@ -313,7 +360,8 @@ def test_spoken_answers_skip_thinking_until_a_model_cannot(monkeypatch: pytest.M
         assert asyncio.run(say(llm)) == "Good evening." and asked == ["none", None]
         assert asyncio.run(say(llm)) == "Good evening." and asked == ["none", None, None]
         # Ollama and the others are asked exactly as before.
-        monkeypatch.setitem(llm_openai.PRESETS, "Magnitude", "http://127.0.0.1:1/v1")
+        assert ignored == [("m", "none")]
+        monkeypatch.setattr(route, "BASE_URL", "http://127.0.0.1:1/v1")
         assert asyncio.run(say(llm_openai.OpenAICompatLLM({"base_url": base, "model": "m"}))) == "Good evening."
         assert asked[-1] is None and len(asked) == 4
     finally:
@@ -326,7 +374,7 @@ def test_the_preset_and_the_engine_agree_on_the_address() -> None:
     compat.activate()
     from providers import llm_openai, registry
 
-    assert llm_openai.PRESETS["Magnitude"] == magnitude.BASE_URL
+    assert llm_openai.PRESETS["Magnitude"] == magnitude.BASE_URL == route.BASE_URL
     assert registry.catalog_entry(local.SERVICE)["label"] == "Magnitude"
 
 

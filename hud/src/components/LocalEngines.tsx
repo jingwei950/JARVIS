@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { send } from '../api/socket';
-import type { LocalModel, LocalStep } from '../api/types';
+import type { LocalEnginesInfo, LocalModel, LocalRole, LocalStep } from '../api/types';
 import { useHud } from '../store';
 import { mini, rowBox, small } from './SetupPanel';
 
@@ -44,7 +44,11 @@ function facts(m: LocalModel): string {
   ].filter(Boolean).join(' · ');
 }
 
-function Model({ m, inUse, busy }: { m: LocalModel; inUse: boolean; busy: boolean }) {
+const ROLES: [LocalRole, string][] = [['talking', 'TALKING'], ['brain', 'BRAIN']];
+
+function Model({ m, en }: { m: LocalModel; en: LocalEnginesInfo }) {
+  const cannot = en.busy || !m.fits || !m.room;
+  const has = (role: LocalRole) => m.installed && m.id === (role === 'talking' ? en.model : en.brain);
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
@@ -52,10 +56,34 @@ function Model({ m, inUse, busy }: { m: LocalModel; inUse: boolean; busy: boolea
           {m.best && <span style={{ ...small, color: GOOD }}> · BEST FOR TALKING</span>}</span>
         <span style={small}>{facts(m)}</span>
       </div>
-      {inUse ? <span style={{ ...small, color: GOOD }}>IN USE</span> : (
-        <button type="button" className="jv-chip" style={{ ...mini, flex: 'none', opacity: busy || !m.fits || !m.room ? 0.45 : 1 }} disabled={busy || !m.fits || !m.room}
-          aria-label={`Use ${m.name} ${m.quant}`} onClick={() => send({ type: 'engines.use', id: m.id })}>{m.installed ? 'USE' : 'GET & USE'}</button>
-      )}
+      {ROLES.map(([role, label]) => (
+        <button key={role} type="button" className="jv-chip" aria-pressed={has(role)} disabled={cannot || has(role)}
+          style={{ ...mini, flex: 'none', color: has(role) ? GOOD : undefined, borderColor: has(role) ? GOOD : undefined, opacity: cannot && !has(role) ? 0.45 : 1 }}
+          aria-label={`${m.installed ? '' : 'Download and '}use ${m.name} ${m.quant} for ${label.toLowerCase()}`}
+          onClick={() => send({ type: 'engines.use', id: m.id, role })}>{has(role) ? `✓ ${label}` : label}</button>
+      ))}
+    </div>
+  );
+}
+
+/** THINKING for one role: only what its model offers, with the model's own default marked. */
+function Thinking({ role, label, en }: { role: LocalRole; label: string; en: LocalEnginesInfo }) {
+  const t = en.thinking[role];
+  const model = en.models.find((m) => m.id === (role === 'talking' ? en.model : en.brain));
+  if (!model || (!t.options.length && !t.note)) return null;
+  const busy = role === 'brain' && en.busy;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <div role="group" aria-label={`Thinking for ${label.toLowerCase()}`} style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+        <span style={{ ...text, flex: '1 1 100%', minWidth: 0 }}><span style={{ color: 'var(--ink)' }}>{label}</span> {model.name}</span>
+        <span style={small}>THINKING</span>
+        {t.options.map((o) => (
+          <button key={o} type="button" className="jv-chip" aria-pressed={o === t.using} disabled={busy}
+            style={{ ...mini, flex: 'none', color: o === t.using ? GOOD : undefined, borderColor: o === t.using ? GOOD : undefined, opacity: busy ? 0.45 : 1 }}
+            onClick={() => send({ type: 'engines.effort', role, effort: o })}>{o === 'none' ? 'OFF' : o.toUpperCase()}{o === t.default ? ' · DEFAULT' : ''}</button>
+        ))}
+      </div>
+      {t.note && <span role="status" style={{ ...small, color: WARN }}>{t.note}</span>}
     </div>
   );
 }
@@ -71,10 +99,14 @@ export function LocalEngines({ talksWithGemini }: { talksWithGemini: boolean }) 
       <span style={small}>LOCAL ENGINES · RUN BY JARVIS ON THIS COMPUTER</span>
       <span style={text}>Magnitude runs the model, across the graphics card, memory and SSD. Hermes does long jobs with it: say “ask Hermes to…”.</span>
       {en.steps.map((s) => <Step key={s.id} s={s} />)}
+      {ROLES.map(([role, label]) => <Thinking key={role} role={role} label={label} en={en} />)}
       {en.models.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 4 }}>
           <span style={small}>MODELS</span>
-          {en.models.map((m) => <Model key={m.id} m={m} inUse={m.id === en.model && m.installed} busy={en.busy} />)}
+          {en.models.map((m) => <Model key={m.id} m={m} en={en} />)}
+          <span style={small}>{en.model && en.model !== en.brain
+            ? 'One model is in memory at a time. The brain loads when Hermes starts a job and answers you meanwhile; then the talking model comes back.'
+            : 'TALKING answers you. BRAIN does Hermes’s long jobs. One model can do both.'}</span>
         </div>
       )}
       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
@@ -85,7 +117,7 @@ export function LocalEngines({ talksWithGemini }: { talksWithGemini: boolean }) 
         {!en.busy && en.enabled && <button type="button" className="jv-chip" style={mini} onClick={() => send({ type: 'engines.off' })}>TURN OFF</button>}
         {en.note && <span style={{ ...small, flex: 1 }}>{en.note}</span>}
       </div>
-      {en.model && talksWithGemini && <span style={small}>Hermes uses this model now. To talk with it too, choose MY OWN SETUP above.</span>}
+      {en.model && talksWithGemini && <span style={small}>Hermes uses the BRAIN model now. To talk with the TALKING model, choose MY OWN SETUP above.</span>}
     </div>
   );
 }

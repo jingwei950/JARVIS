@@ -34,6 +34,8 @@ import time
 from importlib.util import find_spec
 from typing import Any, AsyncIterator, Optional
 
+from jarvis.engines import route
+
 from .base import DEFAULT_CAPS, Field, FunctionCall
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -244,12 +246,6 @@ def ollama_root(base: str) -> str:
     return base.partition("://")[0] + "://" + host
 
 
-def is_magnitude(base: str) -> bool:
-    """JARVIS's own Magnitude (jarvis/engines/magnitude.py), which can switch a
-    model's thinking off per request."""
-    return base == PRESETS["Magnitude"]
-
-
 def _is_loopback(url: str) -> bool:
     host = url.partition("://")[2].partition("/")[0].partition(":")[0].lower()
     return host in ("127.0.0.1", "::1", "localhost") or host.startswith("127.")
@@ -310,6 +306,19 @@ def parts_to_openai(parts: list) -> Any:
     if len(out) == len(texts):
         return "\n".join(texts)
     return out
+
+
+def _has_picture(message: dict) -> bool:
+    content = message.get("content")
+    return isinstance(content, list) and any(p.get("type") == "image_url" for p in content)
+
+
+def _without_pictures(message: dict) -> dict:
+    """The words of a message, for a model that cannot see."""
+    if not _has_picture(message):
+        return message
+    words = [p["text"] for p in message["content"] if p.get("type") == "text"]
+    return {**message, "content": "\n".join([*words, "[a picture was attached; the model answering now cannot see it]"])}
 
 
 class _ToolCallBuffer:
@@ -379,9 +388,8 @@ class OpenAICompatLLM:
         self.model = (cfg.get("model") or "").strip()
         self.key = (cfg.get("api_key") or "").strip()
         self.timeout = float(cfg.get("timeout") or 60.0)
-        # Off for spoken answers: silent thinking is dead air. Cleared for a model
-        # that turns out not to allow it.
-        self._skip_thinking = is_magnitude(self.base)
+        # (model, effort) pairs the server refused: not asked for again.
+        self._refused: set[tuple[str, str]] = set()
         self.keep_alive = str(cfg.get("keep_alive") or KEEP_ALIVE).strip()
 
         # A budget on a model running on your own hardware, unless the user
@@ -434,10 +442,14 @@ class OpenAICompatLLM:
             h["Authorization"] = f"Bearer {self.key}"
         return h
 
-    def _body(self, messages: list[dict], tools: list[dict] | None,
+    def _body(self, to: route.Target, messages: list[dict], tools: list[dict] | None,
               stream: bool, temperature: float | None) -> dict:
-        body: dict[str, Any] = {"model": self.model, "messages": messages,
+        if to.stand_in and not to.sees:
+            messages = [_without_pictures(m) for m in messages]
+        body: dict[str, Any] = {"model": to.model, "messages": messages,
                                 "stream": stream}
+        if to.effort and (to.model, to.effort) not in self._refused:
+            body["reasoning_effort"] = to.effort
         if tools and self.caps["tools"]:
             body["tools"] = tools
             body["tool_choice"] = "auto"
@@ -451,21 +463,18 @@ class OpenAICompatLLM:
             body["reasoning_split"] = True
         return body
 
-    def _spoken_body(self, messages: list[dict], tools: list[dict] | None,
-                     stream: bool, temperature: float | None) -> dict:
-        """The request for an answer that will be said aloud."""
-        body = self._body(messages, tools, stream, temperature)
-        if self._skip_thinking:
-            body["reasoning_effort"] = "none"
-        return body
+    @staticmethod
+    def _refuses_effort(status: int, body: dict) -> str:
+        """The server said no to a request that chose how hard to think: some
+        models can't be told. Takes that out for one more try and returns it."""
+        return (body.pop("reasoning_effort", None) or "") if status in (400, 422) else ""
 
-    def _must_think(self, status: int, body: dict) -> bool:
-        """The server refused, and the request asked a model not to think: some
-        models can't stop. Take that out, once and for the rest of the session."""
-        if status not in (400, 422) or body.pop("reasoning_effort", None) is None:
-            return False
-        self._skip_thinking = False
-        return True
+    def _effort_ignored(self, model: str, effort: str) -> None:
+        """The same request worked without the effort, so that was the trouble."""
+        if effort:
+            self._refused.add((model, effort))
+            if route.on_ignored is not None:
+                route.on_ignored(model, effort)
 
     # -- one-shot, synchronous: this is what core/gemini.py's ladder uses ----
     def complete(self, messages: list[dict], tools: list[dict] | None = None,
@@ -473,17 +482,24 @@ class OpenAICompatLLM:
                  temperature: float | None = None) -> tuple[str, list[FunctionCall]]:
         """Text and any tool calls. Raises on failure so the ladder can read the
         error, classify it and rest this rung exactly as it rests a Gemini one."""
+        route.ready_sync(self.base, timeout or self.timeout)
+        to = route.target(self.base, self.model, spoken=False)
+        if to.stand_in and not to.sees and any(_has_picture(m) for m in messages):
+            raise RuntimeError(f"{to.model} is working for Hermes and cannot see pictures")
         try:
+            body = self._body(to, messages, tools, False, temperature)
             with self._httpx.Client(timeout=timeout or self.timeout,
                                     trust_env=self._trust_env) as cl:
-                r = cl.post(f"{self.base}/chat/completions",
-                            headers=self._headers(),
-                            json=self._body(messages, tools, False, temperature))
+                r = cl.post(f"{to.base}/chat/completions", headers=self._headers(), json=body)
+                refused = self._refuses_effort(r.status_code, body)
+                if refused:
+                    r = cl.post(f"{to.base}/chat/completions", headers=self._headers(), json=body)
                 if r.status_code >= 400:
                     raise RuntimeError(f"{r.status_code} {_terse(r.text)}")
+                self._effort_ignored(to.model, refused)
                 data = r.json()
         except Exception as e:
-            raise _with_address(e, self.base) from None
+            raise _with_address(e, to.base) from None
 
         choice = (data.get("choices") or [{}])[0]
         msg = choice.get("message") or {}
@@ -501,22 +517,20 @@ class OpenAICompatLLM:
         the end. Streaming is what lets speech start before the sentence is
         finished; a server that cannot stream still works, it just answers all
         at once."""
-        body = self._spoken_body(messages, tools, stream, temperature)
+        await route.ready(self.base)
+        to = route.target(self.base, self.model, spoken=True)
+        body = self._body(to, messages, tools, stream, temperature)
+        # A big model can read for minutes before its first word.
+        timeout = max(self.timeout, 300.0) if route.patient(self.base) else self.timeout
 
         # Not wrapped with the address here: the streaming path is only used by
         # the pipeline engine, which names the provider and its target itself —
         # see providers/engine_pipeline._report. `complete()` IS wrapped, because
         # its caller is core/gemini.py's ladder, which has no such context.
-        async with self._httpx.AsyncClient(timeout=self.timeout,
+        async with self._httpx.AsyncClient(timeout=timeout,
                                            trust_env=self._trust_env) as cl:
             if not stream:
-                r = await cl.post(f"{self.base}/chat/completions",
-                                  headers=self._headers(), json=body)
-                if self._must_think(r.status_code, body):
-                    r = await cl.post(f"{self.base}/chat/completions",
-                                      headers=self._headers(), json=body)
-                if r.status_code >= 400:
-                    raise RuntimeError(f"{r.status_code} {_terse(r.text)}")
+                r = await self._post(cl, to, body)
                 msg = ((r.json().get("choices") or [{}])[0].get("message") or {})
                 if msg.get("content"):
                     yield {"text": msg["content"]}
@@ -528,15 +542,20 @@ class OpenAICompatLLM:
                 return
 
             buf = _ToolCallBuffer()
-            async with cl.stream("POST", f"{self.base}/chat/completions",
-                                 headers=self._headers(), json=body) as r:
-                if self._must_think(r.status_code, body):
-                    async for part in self.chat(messages, tools, temperature=temperature):
-                        yield part
-                    return
+            request = cl.build_request("POST", f"{to.base}/chat/completions",
+                                       headers=self._headers(), json=body)
+            r = await cl.send(request, stream=True)
+            try:
+                refused = self._refuses_effort(r.status_code, body)
+                if refused:
+                    await r.aclose()
+                    r = await cl.send(cl.build_request(
+                        "POST", f"{to.base}/chat/completions",
+                        headers=self._headers(), json=body), stream=True)
                 if r.status_code >= 400:
                     detail = _terse((await r.aread()).decode("utf-8", "replace"))
                     raise RuntimeError(f"{r.status_code} {detail}")
+                self._effort_ignored(to.model, refused)
                 async for line in r.aiter_lines():
                     if not line or not line.startswith("data:"):
                         continue
@@ -554,18 +573,36 @@ class OpenAICompatLLM:
                         yield {"text": delta["content"]}
                     if delta.get("tool_calls"):
                         buf.feed(delta["tool_calls"])
+            finally:
+                await r.aclose()
 
             calls = buf.drain()
             if calls:
                 yield {"tool_calls": calls}
+
+    async def _post(self, cl, to: route.Target, body: dict):
+        """One request for a whole answer, tried again without an effort the model refuses."""
+        r = await cl.post(f"{to.base}/chat/completions", headers=self._headers(), json=body)
+        refused = self._refuses_effort(r.status_code, body)
+        if refused:
+            r = await cl.post(f"{to.base}/chat/completions", headers=self._headers(), json=body)
+        if r.status_code >= 400:
+            raise RuntimeError(f"{r.status_code} {_terse(r.text)}")
+        self._effort_ignored(to.model, refused)
+        return r
+
+    @property
+    def patient(self) -> bool:
+        """This service may be silent for long and still be at work (see the engine's _stay_alive)."""
+        return route.patient(self.base)
 
     # -- staying warm (Ollama) ----------------------------------------------
     async def keep_warm(self) -> bool:
         """Ask Ollama to keep the model loaded for `keep_alive`. Cheap: no prompt,
         so nothing is generated. False when this is not Ollama or it failed."""
         root = ollama_root(self.base)
-        if not root or not self.model:
-            return False
+        if not root or not self.model or route.stand_in:
+            return False                 # Hermes's model has the memory for now
         try:
             async with self._httpx.AsyncClient(timeout=self.timeout,
                                                trust_env=self._trust_env) as cl:
@@ -586,20 +623,16 @@ class OpenAICompatLLM:
         t0 = time.monotonic()
         try:
             # The same request a spoken question makes, or the cached prefix is no use.
-            body = self._spoken_body(messages, tools, False, None)
+            await route.ready(self.base)
+            to = route.target(self.base, self.model, spoken=True)
+            body = self._body(to, messages, tools, False, None)
             body["max_tokens"] = 1
             async with self._httpx.AsyncClient(timeout=max(self.timeout, 180.0),
                                                trust_env=self._trust_env) as cl:
-                r = await cl.post(f"{self.base}/chat/completions",
-                                  headers=self._headers(), json=body)
-                if self._must_think(r.status_code, body):
-                    r = await cl.post(f"{self.base}/chat/completions",
-                                      headers=self._headers(), json=body)
-                if r.status_code >= 400:
-                    raise RuntimeError(f"{r.status_code} {_terse(r.text)}")
+                await self._post(cl, to, body)
             await self.keep_warm()
             if log:
-                log(f"SYS: thinking model warm ({self.model}, "
+                log(f"SYS: thinking model warm ({to.model}, "
                     f"{time.monotonic() - t0:.1f}s, paid once)")
         except Exception as e:
             if log:
@@ -671,7 +704,7 @@ class OpenAICompatLLM:
         model in Ollama from qwen3 to llava changes the answer, and a cached
         "no" would quietly disable vision for a model that has it.
         """
-        if self._vision_known == self.model:
+        if self._vision_known == self.model or route.stand_in:   # a stand-in's eyes say nothing about this one
             return bool(self.caps.get("vision"))
         seen = self.can_see()
         self.caps["vision"] = seen

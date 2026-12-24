@@ -103,6 +103,11 @@ itself. Press **SET UP**, then choose a model. Nothing else needs installing.
   cleverest one that keeps up with speech. Models Ollama already downloaded are used where they are.
 - Choosing a model moves every job that was on Ollama to Magnitude. Ollama stays in the lists to go
   back to. To talk with the model too, choose **MY OWN SETUP**.
+- Each model has two buttons. **TALKING** answers the voice and small side work, **BRAIN** does Hermes's long
+  jobs. The first model you choose does both. With two different ones, only one is in memory at a time: the
+  brain loads when Hermes starts a job and answers you too while it works, then the talking model comes back.
+- **THINKING** sets how hard each of them thinks, from what the model offers. Talking starts with it off.
+- Moving the voice to Ollama takes Magnitude's model out of memory first, and the other way round.
 - **Hermes** ([Hermes Agent](https://github.com/NousResearch/hermes-agent)) does long jobs with that
   model: "ask Hermes to sort my downloads folder". It can search the web, run commands and change files. A
   command it rates as dangerous waits on the board for **ALLOW ONCE** or **DENY**; saying yes aloud does not

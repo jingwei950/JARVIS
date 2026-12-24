@@ -14,7 +14,7 @@ from typing import Any
 
 from core import outcome
 
-from jarvis.engines import hermes
+from jarvis.engines import hermes, local
 from jarvis.engines.local import supported
 
 NAME = "ask_hermes"
@@ -58,7 +58,7 @@ class Run:
         self.id = ""
         self.started = time.time()
         self.ended = 0.0
-        self.status = "starting"       # starting, thinking, working, writing, done, failed, cancelled
+        self.status = "starting"       # starting, loading, thinking, working, writing, done, failed, cancelled
         self.steps: list[tuple[float, str]] = []
         self.text = ""
         self.error = ""
@@ -107,7 +107,7 @@ class Run:
         elif kind == "run.failed":
             self.end("failed", str(ev.get("error") or "Hermes stopped with an error"))
         elif kind == "run.cancelled":
-            self.end("cancelled")
+            self.end("cancelled", self.error)
 
     def board(self) -> dict[str, Any]:
         return {
@@ -147,12 +147,30 @@ def _report(player, speak, run: Run) -> None:
 
 
 def _drive(run: Run, history: list[dict[str, str]], player, speak) -> None:
+    """The whole job. However it ends, the model the user talks with comes back."""
+    engines = local.current
+    try:
+        _work(run, history, player, speak, engines)
+    finally:
+        if engines is not None:
+            engines.end_job()
+
+
+def _work(run: Run, history: list[dict[str, str]], player, speak, engines) -> None:
     global _history
+
+    def loading(model: str) -> None:
+        run.status = "loading"
+        run.step(f"Loading the brain model, {model}")
+        _emit(player, run)
+
     timer = threading.Timer(TIMEOUT_S, lambda: _stop(run, "it took longer than 45 minutes"))
     timer.daemon = True
     timer.start()
     last = 0.0
     try:
+        if engines is not None:
+            engines.start_job(lambda: run.cancelled, loading)
         run.id = hermes.start_run(run.brief, SYSTEM, history)
         if run.cancelled:                # STOP was pressed before Hermes had given the job an id
             hermes.stop_run(run.id)
@@ -172,18 +190,32 @@ def _drive(run: Run, history: list[dict[str, str]], player, speak) -> None:
                 _emit(player, run)
     except Exception as e:  # noqa: BLE001
         if not run.finished:
-            run.end("failed", run.error or _short(e, 300) or type(e).__name__)
+            _abandon(run)
+            if run.cancelled:
+                run.end("cancelled", run.error)
+            else:
+                run.end("failed", _short(e, 300) or type(e).__name__)
     finally:
         timer.cancel()
     if run.error and run.status == "cancelled":      # stopped by the time limit, not by the user
         run.end("failed", run.error)
     if not run.finished:
+        _abandon(run)
         run.end("failed", "Hermes stopped answering")
     if run.status == "done":
         _history = [*history, {"role": "user", "content": run.brief}, {"role": "assistant", "content": run.text}][-6:]
     _emit(player, run)
     if run.status != "cancelled":
         _report(player, speak, run)
+
+
+def _abandon(run: Run) -> None:
+    """JARVIS lost track of a job: make sure Hermes doesn't go on with it, asking for the brain model."""
+    if run.id:
+        try:
+            hermes.stop_run(run.id)
+        except Exception as e:  # noqa: BLE001  - it may be gone altogether
+            print(f"[Hermes] could not stop the run: {e}")
 
 
 def _stop(run: Run, why: str = "") -> None:

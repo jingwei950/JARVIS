@@ -10,8 +10,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 from .process import WINDOWS, EngineError, Helper, run
 
@@ -141,9 +144,20 @@ def _failure(f: dict[str, Any]) -> str:
         "Interrupted": "the download was interrupted", "NetworkUnavailable": "there was no network",
         "InsufficientDiskSpace": "there is not enough disk space", "CorruptDownload": "the download was damaged",
         "HuggingFaceAccessRequired": "Hugging Face needs you to sign in for this model",
-        "MemoryShortage": "there is not enough free memory",
     }
+    if _tag(f) == "MemoryShortage":
+        return _shortage(f)
     return known.get(_tag(f)) or str(f.get("message") or _tag(f) or "unknown reason")
+
+
+def _shortage(f: dict[str, Any]) -> str:
+    """Magnitude's own words, with its numbers: some versions keep those apart from the sentence."""
+    said = str(f.get("message") or "Not enough memory right now.").strip()
+    lack = f.get("shortage") or {}
+    if any(c.isdigit() for c in said) or not lack.get("requiredBytes"):
+        return said
+    return (f"{said} This model needs {lack['requiredBytes'] / 1e9:.1f} GB and "
+            f"{(lack.get('availableBytes') or 0) / 1e9:.1f} GB is available.")
 
 
 def row(model: dict[str, Any]) -> dict[str, Any]:
@@ -167,7 +181,9 @@ def row(model: dict[str, Any]) -> dict[str, Any]:
         "tps": _speed(assessment) if fits else None,
         "context": int((assessment.get("served") or {}).get("contextLength") or 0),
         "installed": "installation" in state and _tag(state) != "Unavailable",
-        "loaded": _tag(state.get("residencyState")) == "Ready", "progress": None, "error": "", "load_error": "",
+        "loaded": _tag(state.get("residencyState")) == "Ready",
+        "in_memory": _tag(state.get("residencyState")) in ("Requested", "Loading", "Ready", "Stopping"),
+        "progress": None, "error": "", "load_error": "",
         "from_ollama": _tag((model.get("origin") or {}).get("source")) == "Ollama",
     }
     if _tag(state) in ("Installing", "Updating"):
@@ -176,6 +192,8 @@ def row(model: dict[str, Any]) -> dict[str, Any]:
                            "speed": int(p.get("bytesPerSecond") or 0)}
     if _tag(state.get("residencyState")) == "Failed":
         out["load_error"] = _failure(state["residencyState"].get("failure") or {})
+    elif (state.get("residencyState") or {}).get("reason") == "memory_pressure":
+        out["load_error"] = "it was stopped because the computer ran low on memory"
     if _tag(state) in ("InstallFailed", "UpdateFailed"):
         out["error"] = _failure(state.get("failure") or {})
     return out
@@ -224,3 +242,35 @@ def cancel_pull(model_id: str) -> None:
 
 def load(model_id: str) -> None:
     cli("models", "load", model_id, timeout=300)
+
+
+def unload(*model_ids: str) -> None:
+    """Take these models out of memory, and return once the memory is free. Magnitude itself keeps running."""
+    here = {m["id"] for m in on_disk() if m["in_memory"]}
+    ours = here.intersection(model_ids)
+    for model_id in ours:
+        cli("models", "stop", model_id, timeout=120)
+    end = time.monotonic() + 30
+    while ours and time.monotonic() < end and any(m["in_memory"] for m in on_disk() if m["id"] in ours):
+        time.sleep(0.5)
+
+
+def abilities() -> dict[str, dict[str, Any]]:
+    """What each model can do, from the server: the thinking efforts it takes, its default, and pictures."""
+    try:
+        with httpx.Client(trust_env=False, timeout=10) as c:
+            r = c.get(f"{BASE_URL}/models")
+            r.raise_for_status()
+            rows = r.json().get("data") or []
+    except (httpx.HTTPError, ValueError, AttributeError) as e:
+        raise EngineError(f"Magnitude's model list could not be read: {e}") from e
+    out = {}
+    for m in rows:
+        think = m.get("reasoning") or {}
+        efforts = [str(e) for e in think.get("supported_efforts") or []]
+        if think.get("mandatory"):
+            efforts = [e for e in efforts if e != "none"]
+        out[str(m.get("id") or "")] = {
+            "efforts": efforts, "default": str(think.get("default_effort") or ""),
+            "sees": "image" in ((m.get("architecture") or {}).get("input_modalities") or [])}
+    return out

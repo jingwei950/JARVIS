@@ -94,8 +94,9 @@ def key() -> str:
     return made
 
 
-def configure(model_id: str, context: int = 0) -> bool:
-    """Point Hermes at the model. Keeps settings JARVIS doesn't manage. True when something changed."""
+def configure(model_id: str, context: int = 0, effort: str = "") -> bool:
+    """Point Hermes at the model. An empty effort leaves the thinking to the model's own default.
+    Keeps settings JARVIS doesn't manage. True when something changed."""
     path = DATA / "config.yaml"
     try:
         old = yaml.safe_load(path.read_text("utf-8")) or {}
@@ -107,6 +108,9 @@ def configure(model_id: str, context: int = 0) -> bool:
         "name": "Magnitude", "base_url": magnitude.BASE_URL, "api_key": "local", "transport": "chat_completions"}
     conf["model"] = {"provider": "custom:magnitude", "default": model_id,
                      "context_length": max(context, MIN_CONTEXT)}
+    conf.get("agent", {}).pop("reasoning_effort", None)
+    if effort:
+        conf.setdefault("agent", {})["reasoning_effort"] = effort
     conf.setdefault("platform_toolsets", {})["api_server"] = list(TOOLSETS)
     conf.setdefault("approvals", {}).update({"mode": "manual", "timeout": APPROVAL_SECONDS})
     conf.setdefault("terminal", {})["cwd"] = str(WORK)

@@ -1204,6 +1204,8 @@ class Panels:
         from memory import config_manager as cm
         from providers import registry
 
+        from jarvis.engines import local
+
         kind = m.get("type")
         if kind == "engine.save":
             before = self._fingerprint()
@@ -1218,6 +1220,8 @@ class Panels:
                 registry.reset()
             except Exception:  # noqa: BLE001
                 pass
+            if local.current is not None:
+                local.current.voice_moved()     # before the reconnect: the new model needs the old one's memory
             note = "Saved."
             ui = getattr(self.live, "ui", None)
             if self._fingerprint() != before and ui is not None:

@@ -146,7 +146,8 @@ export type Command =
   | { type: 'tasks.refresh' } | { type: 'task.open' | 'task.cancel'; id: string }
   | { type: 'quiz.answer'; given: string } | { type: 'quiz.next' } | { type: 'quiz.close' } | { type: 'claude.cancel' }
   | { type: 'hermes.cancel' } | { type: 'hermes.approve'; yes: boolean }
-  | { type: 'engines.refresh' | 'engines.setup' | 'engines.cancel' | 'engines.off' } | { type: 'engines.use'; id: string }
+  | { type: 'engines.refresh' | 'engines.setup' | 'engines.cancel' | 'engines.off' } | { type: 'engines.use'; id: string; role: LocalRole }
+  | { type: 'engines.effort'; role: LocalRole; effort: string }
   | { type: 'file.pick'; folder: boolean } | { type: 'file.clear' }
   | { type: 'confirm.answer'; id: string; yes: boolean }
   | { type: 'settings.update'; patch: Partial<Settings> }
@@ -202,8 +203,11 @@ export interface LocalModel {
   id: string; name: string; quant: string; license: string; size: number; smart: number | null; fits: boolean; checking: boolean;
   where: '' | 'gpu' | 'ram' | 'ssd'; tps: number | null; context: number; installed: boolean; loaded: boolean; from_ollama: boolean; room: boolean; best: boolean;
 }
+/** TALKING answers the voice and small side work, BRAIN does Hermes's long jobs. They can be one model. */
+export type LocalRole = 'talking' | 'brain';
+export interface LocalThinking { options: string[]; default: string; using: string; note: string }
 export interface LocalEnginesInfo {
-  supported: boolean; enabled: boolean; busy: boolean; model: string; models: LocalModel[]; note: string; steps: LocalStep[];
+  supported: boolean; enabled: boolean; busy: boolean; model: string; brain: string; thinking: Record<LocalRole, LocalThinking>; models: LocalModel[]; note: string; steps: LocalStep[];
 }
 export interface EngineInfo {
   mode: string; gemini_key: boolean; pipeline: Record<string, string>; sidecar: string; sidecar_first: boolean; sidecar_policy?: string; coding: string;

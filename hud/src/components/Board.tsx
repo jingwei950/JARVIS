@@ -123,7 +123,7 @@ function Approval({ ask }: { ask: NonNullable<HermesJob['approval']> }) {
 
 function Job({ job, stop, approval, close }: { job: ClaudeJob; stop: 'claude.cancel' | 'hermes.cancel'; approval?: HermesJob['approval']; close: () => void }) {
   const scroller = useRef<HTMLDivElement>(null);
-  const here = JOB_PHASES.indexOf(job.status);
+  const here = job.status === 'loading' ? 0 : JOB_PHASES.indexOf(job.status);
   const fin = job.status === 'done' ? GOOD : job.status === 'failed' ? BAD : WARN;
   // Follow the answer as it is written, unless the user has scrolled up to read.
   useEffect(() => {
@@ -137,7 +137,7 @@ function Job({ job, stop, approval, close }: { job: ClaudeJob; stop: 'claude.can
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 14px', ...label }}>
           {job.finished
             ? <span style={{ color: fin }}>● {job.status.toUpperCase()}</span>
-            : JOB_PHASES.map((p, i) => (
+            : (job.status === 'loading' ? ['loading'] : JOB_PHASES).map((p, i) => (
               <span key={p} style={{ color: i === here ? 'var(--accent)' : 'var(--ink-muted)', animation: i === here ? 'blink 1.4s ease-in-out infinite' : undefined }}>
                 {i === here ? '●' : '○'} {p.toUpperCase()}
               </span>

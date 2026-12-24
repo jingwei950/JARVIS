@@ -2,6 +2,10 @@
 
 Everything slow happens on one worker thread; the HUD follows along through the `engines` event.
 Every step first checks whether it is already done, so running the set-up again resumes it.
+
+Two roles can have a model each: TALKING (the voice and small side work) and BRAIN (Hermes's long jobs).
+Magnitude holds one model at a time, so with two different ones the talking model is in memory until
+Hermes gets a job. `start_job` brings the brain in and `end_job` brings the talking model back.
 """
 
 from __future__ import annotations
@@ -12,20 +16,26 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
-from . import hermes, magnitude
+from . import hermes, magnitude, route
 from .process import EngineError
 
 log = logging.getLogger("jarvis.engines")
 
 SETTING = "local_engines"
 SERVICE = "openai_compat@magnitude"
+OLLAMA = "openai_compat@ollama"
+OLLAMA_URL = "http://127.0.0.1:11434"
 # Services on this computer that Magnitude takes over from when a model is chosen.
-REPLACES = {"", "openai_compat@ollama"}
+REPLACES = {"", OLLAMA}
+LOAD_GRACE_S = 3.0
 STEPS = (("magnitude", "MAGNITUDE", "Model server"), ("model", "MODEL", "What does the thinking"),
          ("hermes", "HERMES", "Long jobs on this computer"))
+
+current: LocalEngines | None = None     # this JARVIS's own, for the ask_hermes tool and the ENGINE tab
 
 
 def supported() -> bool:
@@ -38,8 +48,13 @@ def _title(model: dict[str, Any]) -> str:
     return f"{model['name']} {model['quant']}".strip()
 
 
+def _effort_name(effort: str) -> str:
+    return {"none": "OFF", "": "its own default"}.get(effort, effort.upper())
+
+
 class LocalEngines:
     def __init__(self, assistant: Any) -> None:
+        global current
         self.a = assistant
         self._lock = threading.Lock()
         self._worker: threading.Thread | None = None
@@ -49,6 +64,16 @@ class LocalEngines:
         self._models: list[dict[str, Any]] = []
         self._steps = {i: {"state": "todo", "detail": "", "pct": None} for i, _, _ in STEPS}
         self.note = ""
+        self._swap = threading.Lock()       # held by whoever changes which model is in memory
+        self._count = threading.Lock()
+        self._jobs = 0                      # Hermes jobs that want the brain
+        self._away = False                  # the brain was brought in, so the talking model must come back
+        self._wiring = False
+        self._closing = False
+        self._ignored: set[tuple[str, str]] = set()     # (model, effort) the model paid no heed to
+        route.stand_in, route.effort = "", str(self.conf.get("talking_effort") or "")
+        route.on_ignored = self._effort_ignored
+        current = self
 
     # --- settings ----------------------------------------------------------------------------
 
@@ -58,6 +83,45 @@ class LocalEngines:
 
     def _save(self, **patch: Any) -> None:
         self.a.settings.update({SETTING: patch})
+
+    @property
+    def talking(self) -> str:
+        return str(self.conf.get("model") or "")
+
+    @property
+    def brain(self) -> str:
+        """The same model until the user picks another for it."""
+        return str(self.conf.get("brain") or "") or self.talking
+
+    def _brain_effort(self) -> str:
+        """What Hermes is told; "" leaves the thinking to the model."""
+        saved = str(self.conf.get("brain_effort") or "")
+        return saved if saved in (route.known.get(self.brain) or {}).get("efforts", ()) else ""
+
+    def _thinking(self, role: str) -> dict[str, Any]:
+        """One THINKING picker: only what this role's model offers, and why the saved choice isn't used."""
+        model = self.talking if role == "talking" else self.brain
+        can = route.known.get(model) or {"efforts": [], "default": ""}
+        saved = str(self.conf.get(f"{role}_effort") or "")
+        using = (route.talking_effort(model) if role == "talking" else self._brain_effort()) or can["default"]
+        note = ""
+        if saved and model in route.known and saved not in can["efforts"]:
+            note = (f"This model has no {saved.upper()}, so it uses {_effort_name(using)}." if can["efforts"]
+                    else "This model has no thinking setting.")
+        elif (model, using) in self._ignored:
+            note = f"The model ignored {_effort_name(using)} and thinks its own way."
+        return {"options": can["efforts"], "default": can["default"], "using": using if can["efforts"] else "",
+                "note": note}
+
+    def _effort_ignored(self, model: str, effort: str) -> None:
+        self._ignored.add((model, effort))
+        self.publish(None if model == self.talking else f"The brain model ignored THINKING {_effort_name(effort)}.")
+
+    def _learn_abilities(self) -> None:
+        try:
+            route.known.update(magnitude.abilities())
+        except EngineError as e:
+            log.warning("local engines: %s", e)     # the pickers stay as they were
 
     # --- what the HUD shows ------------------------------------------------------------------
 
@@ -71,7 +135,8 @@ class LocalEngines:
             self.note = note
         self.a.bus.emit("engines", {
             "supported": supported(), "enabled": bool(self.conf.get("enabled")), "busy": self.busy,
-            "model": str(self.conf.get("model") or ""), "models": self._models, "note": self.note,
+            "model": self.talking, "brain": self.brain, "models": self._models, "note": self.note,
+            "thinking": {role: self._thinking(role) for role in ("talking", "brain")},
             "steps": [{"id": i, "name": n, "what": w, **self._steps[i]} for i, n, w in STEPS]})
 
     def _step(self, step: str, state: str, detail: str = "", pct: int | None = None) -> None:
@@ -88,9 +153,11 @@ class LocalEngines:
         elif kind == "engines.setup":
             await asyncio.to_thread(self._begin, self._set_up)
         elif kind == "engines.use":
-            model = str(m.get("id") or "")
+            model, role = str(m.get("id") or ""), str(m.get("role") or "")
             if model:
-                await asyncio.to_thread(self._begin, lambda: self._use(model))
+                await asyncio.to_thread(self._begin, lambda: self._use(model, role))
+        elif kind == "engines.effort":
+            await asyncio.to_thread(self._set_effort, str(m.get("role") or ""), str(m.get("effort") or ""))
         elif kind == "engines.cancel":
             self._cancel.set()
         elif kind == "engines.off":
@@ -173,14 +240,14 @@ class LocalEngines:
         end = time.monotonic() + 10 * 60
         while True:
             self._models = magnitude.models()
+            self._learn_abilities()
             self._show_model()
             settled = self._models and not any(m["checking"] or (m["fits"] and m["tps"] is None) for m in self._models)
             if settled or time.monotonic() > end or self._cancel.wait(4):
                 return
 
     def _show_model(self) -> None:
-        chosen = str(self.conf.get("model") or "")
-        now = next((m for m in self._models if m["id"] == chosen), None)
+        now = next((m for m in self._models if m["id"] == self.talking), None)
         if now is None or not now["installed"]:
             self._step("model", "todo", "Choose one below")
         else:
@@ -193,7 +260,8 @@ class LocalEngines:
 
     def _start_hermes(self, model: dict[str, Any]) -> None:
         self._step("hermes", "doing", "Starting")
-        if hermes.configure(model["id"], model["context"]):
+        self._learn_abilities()
+        if hermes.configure(model["id"], model["context"], self._brain_effort()):
             hermes.helper.stop()
         hermes.start(self._cancel.is_set)
         small = 0 < model["context"] < hermes.MIN_CONTEXT
@@ -216,22 +284,28 @@ class LocalEngines:
             hermes.install()
             self._step("hermes", "todo", "Installed. Starts once a model is chosen")
             self._check_cancel()
-        chosen = magnitude.find_model(str(self.conf.get("model") or ""))
-        if chosen and chosen["installed"]:
-            self._start_hermes(chosen)
+        brain = magnitude.find_model(self.brain)
+        if brain and brain["installed"]:
+            with self._quiet("hermes"):
+                self._start_hermes(brain)
         self._list_models()
 
     def _resume(self) -> None:
         self._start_magnitude()
-        chosen = magnitude.find_model(str(self.conf.get("model") or ""))
+        chosen = magnitude.find_model(self.talking)
         if not chosen or not chosen["installed"]:
             self._step("model", "todo", "Choose one below")
             return
+        self._learn_abilities()
         self._step("model", "done", _title(chosen))
-        if hermes.installed():
-            self._start_hermes(chosen)
+        brain = magnitude.find_model(self.brain)
+        if not brain or not brain["installed"]:
+            self._step("hermes", "todo", "Choose a BRAIN model below")
+        elif hermes.installed():
+            self._start_hermes(brain)
 
-    def _use(self, model_id: str) -> None:
+    def _use(self, model_id: str, role: str = "") -> None:
+        """Give a model the role "talking" or "brain". Without a role, or before there is a talking model, both."""
         self._start_magnitude()
         self._step("model", "doing", "Preparing")
         model = magnitude.find_model(model_id)
@@ -240,17 +314,61 @@ class LocalEngines:
             if wanted and not wanted["room"]:
                 raise EngineError(f"{wanted['name']} needs {wanted['size'] / 1e9:.0f} GB and the disk has "
                                   f"{magnitude.free_disk() / 1e9:.0f} GB free. Some must stay free for Windows.")
-            model = self._download(model_id)
-        self._unload_ollama()
-        self._step("model", "doing", "Loading")
-        magnitude.load(model_id)
-        model = self._wait_loaded(model_id)
-        self._save(enabled=True, model=model_id)
-        self._wire(model_id)
-        self._models = magnitude.models()
-        self._show_model()
-        if hermes.installed():
-            self._start_hermes(model)
+            self._download(model_id)
+        with self._quiet("model"):
+            talking = self.talking if role == "brain" and self.talking else model_id
+            brain = self.brain if role == "talking" and self.brain else model_id
+            if role != "brain" or talking == model_id:
+                self._step("model", "doing", "Loading")
+                with route.hold():
+                    self._unload_ollama()
+                    self._load(talking, self._cancel.is_set)
+            self._save(enabled=True, model=talking, brain=brain)
+            if role != "brain" or talking == model_id:
+                self._wire(talking)
+            self._models = magnitude.models()
+            self._learn_abilities()
+            self._show_model()
+            thinker = magnitude.find_model(brain)
+            if hermes.installed() and thinker and thinker["installed"]:
+                self._start_hermes(thinker)
+
+    def _set_effort(self, role: str, effort: str) -> None:
+        if role not in ("talking", "brain") or effort not in self._thinking(role)["options"]:
+            self.publish()
+            return
+        self._save(**{f"{role}_effort": effort})
+        if role == "talking":
+            route.effort = effort       # from the next request on
+            self.publish()
+        elif hermes.installed():
+            self._begin(self._restart_hermes)
+
+    def _restart_hermes(self) -> None:
+        brain = magnitude.find_model(self.brain)
+        if brain and brain["installed"]:
+            with self._quiet("hermes"):
+                self._start_hermes(brain)
+
+    @contextmanager
+    def _quiet(self, step: str) -> Iterator[None]:
+        """Between Hermes's jobs: changing the model or restarting Hermes would end the one it is doing."""
+        before = self._steps[step]
+        while True:
+            if self._swap.acquire(timeout=0.2):
+                if not self._jobs:
+                    break
+                self._swap.release()
+            if not self._steps[step]["detail"].startswith("Waiting"):
+                self._step(step, "doing", "Waiting for Hermes to finish its job")
+            if self._cancel.is_set():
+                self._steps[step] = before
+                self._check_cancel()
+            self._cancel.wait(0.5)
+        try:
+            yield
+        finally:
+            self._swap.release()
 
     def _download(self, model_id: str) -> dict[str, Any]:
         magnitude.pull(model_id)
@@ -272,20 +390,122 @@ class LocalEngines:
                            int(p["done"] * 100 / p["total"]))
             self._cancel.wait(1.5)
 
-    def _wait_loaded(self, model_id: str) -> dict[str, Any]:
-        end = time.monotonic() + 10 * 60
-        while time.monotonic() < end:
-            m = magnitude.find_model(model_id)
-            if m and m["loaded"]:
-                return m
-            if m and m["load_error"]:
-                raise EngineError(f"The model could not be loaded: {m['load_error']}.")
-            if self._cancel.wait(1.5):
-                self._check_cancel()
+    def _load(self, model_id: str, stop: Callable[[], Any]) -> None:
+        """Bring a model into memory; Magnitude puts the one that is there out. Requests wait meanwhile."""
+        with route.hold():
+            magnitude.load(model_id)
+            began = time.monotonic()
+            while time.monotonic() - began < 10 * 60:
+                m = magnitude.find_model(model_id)
+                if m and m["loaded"]:
+                    return
+                # A moment's grace: the failure of an earlier try can still be showing.
+                if m and m["load_error"] and time.monotonic() - began > LOAD_GRACE_S:
+                    raise EngineError(f"{_title(m)} could not be loaded: {m['load_error']}")
+                if stop():
+                    raise EngineError("Stopped.")
+                time.sleep(0.5)
         raise EngineError("The model did not load within 10 minutes.")
+
+    # --- Hermes's jobs (their own threads) -----------------------------------------------------
+
+    def _service(self) -> str:
+        """The service the user talks with; with Gemini as the voice, the one that does the side work."""
+        from jarvis import compat
+
+        compat.activate()
+        from memory import config_manager as cm
+
+        return str((cm.get_pipeline().get("llm") if cm.get_provider_mode() == "pipeline"
+                    else cm.get_sidecar_provider()) or "")
+
+    def _home(self) -> str:
+        """Whose model belongs in memory while Hermes is idle."""
+        return "ollama" if self._service() == OLLAMA else "magnitude"
+
+    def start_job(self, cancelled: Callable[[], bool], loading: Callable[[str], None]) -> None:
+        """Before a Hermes job: get the brain in memory. Raises EngineError when it can't be. Every call is
+        followed by one `end_job`, whatever happened."""
+        with self._count:
+            self._jobs += 1
+        brain = self.brain
+        if not brain or not self.conf.get("enabled"):
+            return
+
+        def stop() -> bool:
+            return cancelled() or self._closing
+
+        while not self._swap.acquire(timeout=0.5):
+            if stop():
+                raise EngineError("Stopped.")
+        try:
+            home = self._home()
+            if route.stand_in == brain or (home == "magnitude" and brain == self.talking):
+                return
+            row = magnitude.find_model(brain)
+            loading(_title(row) if row else brain)
+            self._away = True
+            with route.hold():
+                self._unload_ollama()
+                self._load(brain, stop)
+                route.stand_in = brain
+        finally:
+            self._swap.release()
+
+    def end_job(self) -> None:
+        """After a Hermes job, however it ended: the model the user talks with comes back."""
+        with self._count:
+            self._jobs -= 1
+        with self._swap:
+            while self._away and not self._jobs and not self._closing:
+                home = self._home()
+                try:
+                    self._come_back(home)
+                except EngineError as e:
+                    if self._jobs or self._closing or self._home() != home:
+                        continue        # a new job, or another voice: look again
+                    log.warning("local engines: %s", e)
+                    self._away = False
+                    self.publish(str(e))
+
+    def _come_back(self, home: str) -> None:
+        with route.hold():
+            route.stand_in = ""
+            if self.conf.get("enabled") and magnitude.helper.healthy():
+                if home == "ollama":
+                    magnitude.unload(self.talking, self.brain)
+                elif self.talking:
+                    self._load(self.talking, lambda: self._jobs or self._closing or self._home() != home)
+        self._away = False
+        if home == "ollama":
+            self._load_ollama()
+
+    def voice_moved(self) -> None:
+        """The ENGINE tab saved. Ollama and Magnitude don't share memory, so the one the user left is emptied
+        before the voice reconnects."""
+        if self._wiring or not supported() or not self.conf.get("enabled"):
+            return
+        from memory import config_manager as cm
+
+        picked = str(cm.get_provider_config(SERVICE).get("model") or "")
+        if picked and picked != self.talking:       # typed or chosen in the service's own form
+            self._save(model=picked, brain=self.brain)
+        with self._swap:
+            if self._jobs or self._away:
+                return                              # the end of the job sees to it
+            try:
+                service = self._service()
+                if service == SERVICE:
+                    self._unload_ollama()
+                elif service == OLLAMA and magnitude.helper.healthy():
+                    magnitude.unload(self.talking, self.brain)
+            except EngineError as e:
+                self.publish(f"Magnitude's model could not be put out of memory: {e}")
+        self.publish()
 
     def _turn_off(self) -> None:
         self._save(enabled=False)
+        route.stand_in = ""
         hermes.helper.stop()
         magnitude.helper.stop()
         self._look()
@@ -294,6 +514,13 @@ class LocalEngines:
     # --- the rest of JARVIS ------------------------------------------------------------------
 
     def _wire(self, model_id: str) -> None:
+        self._wiring = True         # its save comes back through voice_moved
+        try:
+            self._save_providers(model_id)
+        finally:
+            self._wiring = False
+
+    def _save_providers(self, model_id: str) -> None:
         """Make Magnitude the local model wherever Ollama was. Ollama stays in the list to go back to."""
         from jarvis import compat
 
@@ -321,16 +548,31 @@ class LocalEngines:
         """Two model servers don't fit on one graphics card. Ollama itself keeps running."""
         import httpx
 
-        root = "http://127.0.0.1:11434"
         try:
             with httpx.Client(trust_env=False, timeout=10) as c:
-                for m in c.get(f"{root}/api/ps").json().get("models") or []:
-                    c.post(f"{root}/api/generate", json={"model": m["name"], "keep_alive": 0})
+                for m in c.get(f"{OLLAMA_URL}/api/ps").json().get("models") or []:
+                    c.post(f"{OLLAMA_URL}/api/generate", json={"model": m["name"], "keep_alive": 0})
+                end = time.monotonic() + 15
+                while c.get(f"{OLLAMA_URL}/api/ps").json().get("models") and time.monotonic() < end:
+                    time.sleep(0.3)
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
             pass  # not installed or not running
 
+    def _load_ollama(self) -> None:
+        """Have the voice's Ollama model ready again before the next question."""
+        import httpx
+        from memory import config_manager as cm
+
+        model = str(cm.get_provider_config(OLLAMA).get("model") or "")
+        try:
+            with httpx.Client(trust_env=False, timeout=60) as c:
+                c.post(f"{OLLAMA_URL}/api/generate", json={"model": model, "keep_alive": "60m"})
+        except httpx.HTTPError:
+            pass  # it loads by itself on the next question
+
     def shutdown(self) -> None:
         """JARVIS is closing: stop what it started, and leave the user's own Magnitude alone."""
+        self._closing = True        # a job that ends now must not load anything
         self._cancel.set()
         worker = self._worker
         if worker is not None:

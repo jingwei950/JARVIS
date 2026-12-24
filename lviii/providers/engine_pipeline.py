@@ -81,6 +81,7 @@ _VAD_SILENCE_MS = 700      # quiet for this long after speech = the turn ended
 _VAD_MIN_SPEECH_MS = 250   # shorter than this is a cough, a click, a door
 _VAD_MAX_TURN_S = 30.0     # a runaway stream is flushed rather than kept for ever
 _VAD_FLOOR_MARGIN = 3.5    # speech is this many times the measured noise floor
+_ALIVE_EVERY_S = 10.0     # well inside main.py's 30 s stall limit
 _VAD_ABSOLUTE_MIN = 0.006  # ...and never below this, so a silent room's own
                            # floor of near-zero cannot make hiss into speech
 
@@ -541,7 +542,23 @@ class PipelineEngine:
             self._gen.cancel()
         self._gen = asyncio.create_task(self._generate())
 
+    async def _stay_alive(self) -> None:
+        """Show the stall watchdog that a slow local model is at work: one that is
+        loading, reading a long prompt or thinking says nothing for minutes, and a
+        reconnect would lose the conversation."""
+        while True:
+            await asyncio.sleep(_ALIVE_EVERY_S)
+            if getattr(self._llm, "patient", False):
+                await self._emit(Msg())
+
     async def _generate(self) -> None:
+        alive = asyncio.create_task(self._stay_alive())
+        try:
+            await self._generate_reply()
+        finally:
+            alive.cancel()
+
+    async def _generate_reply(self) -> None:
         said: list[str] = []
         calls: list[FunctionCall] = []
         t0 = time.monotonic()
