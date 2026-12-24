@@ -103,6 +103,7 @@ function KeepFree({ en }: { en: LocalEnginesInfo }) {
             onClick={() => send({ type: 'engines.keep', size: gb })}>{gb} GB</button>
         ))}
       </div>
+      <span style={small}>What is left when a model loads. Apps you open later use it up.</span>
       {k.own && <span style={small}>Not used: you gave Magnitude your own RAM limit of {k.own}.</span>}
       {en.tight && <span role="status" style={{ ...small, color: WARN }}>{en.tight}</span>}
     </div>

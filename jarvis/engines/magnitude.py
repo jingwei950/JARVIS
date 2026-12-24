@@ -136,6 +136,19 @@ def is_size(count: int | None, size: str) -> bool:
     return bool(n) and count in (n * 1000**3, n * 1024**3)
 
 
+GIB = 1024**3
+# Added to every RAM limit JARVIS sets. Nobody types such a number, so a limit without it is the user's.
+RAM_MARK = 7411
+
+
+def ram_limit(gib: int) -> str:
+    return str(gib * GIB + RAM_MARK)
+
+
+def set_by_jarvis(ram: int) -> bool:
+    return ram % GIB == RAM_MARK
+
+
 def set_limits(vram: str = "", ram: str = "") -> None:
     """Magnitude stops the model in memory for this, along with any reply it is giving."""
     flags = [x for flag, size in (("--vram-reserve", vram), ("--ram-max", ram)) if size for x in (flag, size)]

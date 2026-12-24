@@ -94,7 +94,7 @@ elif args[:2] == ["memory", "set"]:
         if size == "auto":
             limits.pop(home, None)
         else:
-            limits.setdefault(home, {{}})[field] = int(size[:-1]) * 1024**3
+            limits.setdefault(home, {{}})[field] = int(size) if size.isdigit() else int(size[:-1]) * 1024**3
     for id, s in state["models"].items():
         if (s.get("residencyState") or {{}}).get("_tag") in ("Loading", "Ready"):
             state.setdefault("killed", []).append(id)
@@ -258,6 +258,7 @@ def card(fake, providers, monkeypatch: pytest.MonkeyPatch):
     yield SimpleNamespace(engines=engines, press=press, asked=asked, wired=wired, seen=seen, fake=fake,
                           wire=real_wire)
     engines._closing = True
+    engines._stop_watching()
     if engines._ahead:
         engines._ahead.join(10)
 

@@ -135,6 +135,33 @@ def voice_line(when: str, in_use: int, held: int) -> str:
             f"{held / GB:.1f} GB held by PyTorch{own}")
 
 
+def _held_by_magnitude() -> int:
+    """RAM of Magnitude's programs and whatever they started."""
+    found: dict[int, psutil.Process] = {}
+    for p in psutil.process_iter(["name"]):
+        if "magnitude" in (p.info["name"] or "").lower():
+            with contextlib.suppress(psutil.Error):
+                found.update({q.pid: q for q in (p, *p.children(recursive=True))})
+    held = 0
+    for p in found.values():
+        with contextlib.suppress(psutil.Error):
+            held += p.memory_info().rss
+    return held
+
+
+def after_line(when: str, limit: str, target: int) -> str:
+    """`limit` says what Magnitude may use and who set it, `target` is what other apps were to have."""
+    parts = []
+    with contextlib.suppress(Exception):
+        parts.append(f"{available() / GB:.1f} of {total() / GB:.1f} GB RAM free ({target} GB wanted for other apps)")
+    parts.append(f"Magnitude's RAM limit: {limit}")
+    with contextlib.suppress(Exception):
+        parts.append(f"Magnitude uses {_held_by_magnitude() / GB:.1f} GB")
+    with contextlib.suppress(Exception):
+        parts.append(f"JARVIS uses {psutil.Process().memory_info().rss / GB:.1f} GB")
+    return f"[Engines] memory {when}: " + ", ".join(parts)
+
+
 def before_line() -> str:
     parts = []
     with contextlib.suppress(Exception):

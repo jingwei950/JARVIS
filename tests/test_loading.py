@@ -47,6 +47,11 @@ def boot(pc, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
     def reserves() -> list[str]:
         return limits_set("--vram-reserve")
 
+    def ram_limits() -> list[str]:
+        said = [int(s) for s in limits_set("--ram-max")]
+        assert all(magnitude.set_by_jarvis(n) for n in said)
+        return [f"{n // 1024**3}G" for n in said]
+
     def limits_set(flag: str) -> list[str]:
         said = [c.split() for c in pc.fake.read()["calls"] if c.startswith("memory set")]
         return [c[c.index(flag) + 1] for c in said if flag in c]
@@ -58,7 +63,7 @@ def boot(pc, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
             route.voice["qwen3_tts"] = state
 
     pc.start, pc.idle, pc.push, pc.model_step = start, idle, press, model_step
-    pc.reserves, pc.gpu_voice, pc.ram_limits = reserves, gpu_voice, lambda: limits_set("--ram-max")
+    pc.reserves, pc.gpu_voice, pc.ram_limits = reserves, gpu_voice, ram_limits
     yield pc
     pc.fake.write(slow=0, stuck=0)
 
@@ -718,7 +723,8 @@ def test_a_model_that_needs_the_room_loads_and_says_what_is_left(boot, monkeypat
     boot.push("clever")
     until(lambda: boot.engines.talking == "clever" and boot.idle())
     assert boot.ram_limits() == ["5G"] and boot.in_memory() == ["clever"]
-    assert boot.card.seen[-1]["tight"] == "CLEVER uses about 5 GB of RAM and leaves only 2 GB for other apps."
+    assert boot.card.seen[-1]["tight"] == ("CLEVER uses about 5 GB of RAM and left only 2.0 GB for other apps "
+                                           "when it loaded.")
     boot.push("quick")
     until(lambda: boot.engines.talking == "quick" and boot.idle())
     assert boot.card.seen[-1]["tight"] == ""
@@ -789,3 +795,63 @@ def test_free_disk_is_that_of_the_models_own_folder(tmp_path, monkeypatch: pytes
         assert magnitude.models_dir() == home / "models"
     config.write_text("{broken")
     assert magnitude.models_dir() == home / "models"
+
+
+def test_a_limit_typed_by_hand_is_kept_even_when_it_is_the_one_jarvis_set(boot, monkeypatch) -> None:
+    _ram(monkeypatch, 24)
+    boot.start()
+    boot.push("clever")
+    until(lambda: boot.engines.talking == "clever" and boot.idle())
+    assert boot.ram_limits() == ["16G"]
+    typed = {"maxBytes": 16 * 1024**3}
+    boot.fake.write(limits={"vram": {"reserveBytes": G}, "host": typed})
+    _ram(monkeypatch, 30)
+    for model in ("quick", "clever"):
+        boot.push(model)
+        until(lambda model=model: boot.engines.talking == model and boot.idle())
+    assert boot.ram_limits() == ["16G"] and boot.fake.read()["limits"]["host"] == typed
+    assert boot.card.seen[-1]["keep_free"]["own"] == "16 GB"
+
+
+def test_a_limit_from_the_version_before_is_still_jarvis_own(boot, monkeypatch) -> None:
+    _ram(monkeypatch, 24)
+    boot.engines._save(ram_max="9G")
+    boot.start(limits={"vram": {"reserveBytes": G}, "host": {"maxBytes": 9 * 1024**3}})
+    boot.push("clever")
+    until(lambda: boot.engines.talking == "clever" and boot.idle())
+    assert boot.ram_limits() == ["16G"] and boot.card.seen[-1]["keep_free"]["own"] == ""
+
+
+@pytest.mark.parametrize(("host", "said"), [(None, "17.2 GB, set by JARVIS"), (7 * 1024**3, "7.5 GB, set by you")])
+def test_the_memory_is_shown_after_a_load_and_once_more(boot, monkeypatch, capsys, host, said) -> None:
+    monkeypatch.setattr(local, "MEMORY_AGAIN_S", 0.3)
+    _ram(monkeypatch, 24)
+    boot.start(limits={"vram": {"reserveBytes": G}, **({"host": {"maxBytes": host}} if host else {})})
+    capsys.readouterr()
+    boot.push("clever")
+    until(lambda: boot.engines.talking == "clever" and boot.idle())
+    time.sleep(1)
+    lines = [x for x in capsys.readouterr().out.splitlines() if x.startswith("[Engines] memory")]
+    assert len(lines) == 2 and "CLEVER" in lines[0] and "later" in lines[1]
+    for line in lines:
+        assert said in line and "24.0 of 96.0 GB RAM free (6 GB wanted for other apps)" in line
+        assert "Magnitude uses" in line and "JARVIS uses" in line
+
+
+def test_too_little_ram_later_is_said_on_the_card_and_nothing_is_reloaded(boot, monkeypatch) -> None:
+    monkeypatch.setattr(local, "MEMORY_AGAIN_S", 0.1)
+    monkeypatch.setattr(local, "MEMORY_LOOK_S", 0.1)
+    _ram(monkeypatch, 24)
+    boot.start()
+    boot.push("clever")
+    until(lambda: boot.engines.talking == "clever" and boot.idle())
+    before = [c for c in boot.fake.read()["calls"] if c.startswith(("models load", "models stop", "memory set"))]
+    _ram(monkeypatch, 2.2)
+    until(lambda: "2.2 GB of RAM is free now, less than the 6 GB" in boot.card.seen[-1]["tight"])
+    _ram(monkeypatch, 6.2)                                  # hardly more: it stays
+    time.sleep(0.4)
+    assert boot.card.seen[-1]["tight"]
+    _ram(monkeypatch, 12)
+    until(lambda: boot.card.seen[-1]["tight"] == "")
+    assert before == [c for c in boot.fake.read()["calls"]
+                      if c.startswith(("models load", "models stop", "memory set"))]

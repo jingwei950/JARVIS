@@ -76,6 +76,9 @@ KEEP_FREE_DEFAULT = 6
 # How long Windows gets to make its page file bigger, and how often to look.
 COMMIT_WAIT_S = 45.0
 COMMIT_LOOK_S = 3.0
+# The memory is shown when a model has loaded and once more after this long; from then on it is only watched.
+MEMORY_AGAIN_S = 60.0
+MEMORY_LOOK_S = 30.0
 
 
 class NoRoom(EngineError):
@@ -168,6 +171,9 @@ class LocalEngines:
         self._gave_up_on_voice = False
         self._own_ram = ""                              # a RAM limit the user gave Magnitude
         self._tight = ("", "")                          # (model, warning) when it leaves other apps too little
+        self._ram_limit = 0                             # what Magnitude may hold, 0 for no limit
+        self._low = ""                                  # said while less RAM is free than other apps were to have
+        self._watch = threading.Event()                 # set: stop watching the memory
         self._swap = _Swap()                # held by whoever changes which model is in memory
         self._count = threading.Lock()
         self._jobs = 0                      # Hermes jobs that want the brain
@@ -258,7 +264,7 @@ class LocalEngines:
             "retry": bool(self.talking and (route.blocked or self._instead)), "models": self._models,
             "note": self.note,
             "keep_free": {"options": KEEP_FREE, "using": self.keep_free, "own": self._own_ram},
-            "tight": "" if route.blocked or self._tight[0] != (route.stand_in or self.answering) else self._tight[1],
+            "tight": self._low or self._tight_now(),
             "thinking": {role: self._thinking(role) for role in ("talking", "brain")},
             "steps": [{"id": i, "name": n, "what": w, **self._steps[i]} for i, n, w in STEPS]})
 
@@ -556,7 +562,7 @@ class LocalEngines:
                 with self._quiet("model"):
                     route.quiet(REPLY_WAIT_S, self._cancel.is_set)
                     if old:
-                        magnitude.unload(old)
+                        self._unload(old)
                     self._nobody_talks()        # a load that was going on may have finished
                     self._models = self._all_models()
                     self._show_model()
@@ -732,6 +738,7 @@ class LocalEngines:
                 if self._clock and self._clock.model_id != model_id:
                     self._clock = None
                 if not (m and (m["loaded"] or m["stage"])):
+                    self._stop_watching()
                     self._report(model_id, title, STAGES["queued"])
                     self._make_room(m, lambda words: self._report(model_id, title, words), stop)
                     print(f"{memory.before_line()}\n[Engines] loading {title}: {why}", flush=True)
@@ -748,6 +755,7 @@ class LocalEngines:
                     magnitude.load(model_id)
                     self._follow(model_id, title, stop)
                 self._learn_facts([magnitude.find_model(model_id)])     # a RAM limit can change its context
+                self._watch_memory(title)
         finally:
             self.loading = None
             self.publish()
@@ -888,6 +896,7 @@ class LocalEngines:
         self._await_voice(say, stop)
         card, ram = magnitude.limits()
         self._own_ram = "" if not ram or self._set_by_jarvis(ram) else f"{ram / 1024**3:.0f} GB"
+        self._ram_limit = ram
         self._tight = ("", "")
         want = self._reserve_for_voice()
         ours = any(magnitude.is_size(card, size) for size in (magnitude.VRAM_FOR_VOICE, self.conf.get("reserve") or ""))
@@ -906,7 +915,9 @@ class LocalEngines:
             self._warn_if_tight(model["id"], model["name"], needs)
 
     def _set_by_jarvis(self, ram: int) -> bool:
-        return magnitude.is_size(ram, self.conf.get("ram_max") or "")
+        """A version before the mark saved its limit as "9G"; that one is known by its size until it is replaced."""
+        old = str(self.conf.get("ram_max") or "")
+        return magnitude.set_by_jarvis(ram) or (old.endswith("G") and magnitude.is_size(ram, old))
 
     def _set_limits(self, card: str = "", share: tuple[dict[str, Any], int | None] | None = None,
                     stop: Callable[[], Any] = lambda: False) -> None:
@@ -915,30 +926,73 @@ class LocalEngines:
         with route.hold():
             if not route.quiet(REPLY_WAIT_S, stop):
                 return
-            magnitude.unload()
-            ram = ""
+            self._unload()
+            ram, most = "", 0
             if share and share[1] is None:
                 ram = "auto"
             elif share:
                 free, needs = memory.available(), share[1]
                 most = max(1, (free - self.keep_free * 10**9) // 1024**3, math.ceil(needs / 1024**3))
                 print(f"[Engines] {free / 1e9:.1f} GB RAM free, {self.keep_free} GB to stay free for other apps: "
-                      f"{share[0]['name']} may use up to {most} GB and needs {needs / 1e9:.1f} GB", flush=True)
-                ram = f"{most}G"
-                if magnitude.is_size(magnitude.limits()[1], ram):
+                      f"{share[0]['name']} may use up to {most * magnitude.GIB / 1e9:.1f} GB and needs "
+                      f"{needs / 1e9:.1f} GB", flush=True)
+                ram = magnitude.ram_limit(most)
+                if self._ram_limit == int(ram):
                     ram = ""
             if card or ram:
                 magnitude.set_limits(card, ram)
                 self._save(**{k: v for k, v in (("reserve", card), ("ram_max", ram)) if v})
                 if ram == "auto":
                     self._save(ram_max="")
+                if ram:
+                    self._ram_limit = 0 if ram == "auto" else int(ram)
+
+    def _tight_now(self) -> str:
+        return "" if route.blocked or self._tight[0] != (route.stand_in or self.answering) else self._tight[1]
+
+    def _watch_memory(self, title: str) -> None:
+        """After a load: the memory in the console, twice, and a word on the card while other apps have less than
+        they were to have. Nothing is reloaded or limited for it: that would cut the user off."""
+        self._stop_watching()
+        self._watch = threading.Event()
+        limit = "none" if not self._ram_limit else (
+            f"{self._ram_limit / 1e9:.1f} GB, set by {'JARVIS' if self._set_by_jarvis(self._ram_limit) else 'you'}")
+        threading.Thread(target=self._see_memory, args=(title, limit, self._watch), name="memory-watch",
+                         daemon=True).start()
+
+    def _stop_watching(self) -> None:
+        self._watch.set()
+        self._low = ""
+
+    def _unload(self, *model_ids: str) -> None:
+        self._stop_watching()
+        magnitude.unload(*model_ids)
+
+    def _see_memory(self, title: str, limit: str, stop: threading.Event) -> None:
+        print(memory.after_line(f"with {title} loaded", limit, self.keep_free), flush=True)
+        if stop.wait(MEMORY_AGAIN_S):
+            return
+        print(memory.after_line(f"{MEMORY_AGAIN_S:.0f} s later", limit, self.keep_free), flush=True)
+        while True:
+            free, want = memory.available() / 1e9, self.keep_free
+            # Half a GB more before it is taken back, so that it doesn't come and go.
+            low = free < want + (0.5 if self._low else 0)
+            said = (f"{free:.1f} GB of RAM is free now, less than the {want} GB meant for other apps. Close some, or "
+                    "switch the model off and on again to fit it to what is free.") if low else ""
+            if said != self._low and not stop.is_set():
+                if low and not self._low:
+                    print(f"[Engines] {said}", flush=True)
+                self._low = said
+                self.publish()
+            if stop.wait(MEMORY_LOOK_S):
+                return
 
     def _warn_if_tight(self, model_id: str, name: str, needs: int) -> None:
         left = memory.available() - needs
         if left < self.keep_free * 1e9:
-            leaves = f"only {left / 1e9:.0f} GB" if left >= 5e8 else "nothing"
-            self._tight = (model_id, f"{name} uses about {needs / 1e9:.0f} GB of RAM and leaves {leaves} "
-                                     "for other apps.")
+            leaves = f"only {left / 1e9:.1f} GB" if left >= 5e8 else "nothing"
+            self._tight = (model_id, f"{name} uses about {needs / 1e9:.0f} GB of RAM and left {leaves} "
+                                     "for other apps when it loaded.")
             print(f"[Engines] {self._tight[1]}", flush=True)
 
     @property
@@ -1114,7 +1168,7 @@ class LocalEngines:
             route.stand_in = ""
             if self.conf.get("enabled") and magnitude.helper.healthy():
                 if home == "ollama":
-                    magnitude.unload(self.answering, self.brain, self._brain_until)
+                    self._unload(self.answering, self.brain, self._brain_until)
                 elif self.answering:
                     self._load(self.answering, lambda: self._jobs or self._closing or self._home() != home,
                                "the talking model, after the Hermes job")
@@ -1122,7 +1176,7 @@ class LocalEngines:
                         self._step("model", "failed", self._instead_why)
                 else:
                     self._nobody_talks()
-                    magnitude.unload()
+                    self._unload()
                     self._show_model()
         self._away = False
         if self._steps["model"]["state"] == "doing":        # the brain's own load was stopped
@@ -1163,11 +1217,11 @@ class LocalEngines:
                 if added and magnitude.helper.healthy():
                     # The voice loads into the free card as it reconnects, and the model after it.
                     self._clock = None
-                    magnitude.unload(self.answering, self.brain)
+                    self._unload(self.answering, self.brain)
                 if service == SERVICE:
                     self._unload_ollama()
                 elif service == OLLAMA and magnitude.helper.healthy():
-                    magnitude.unload(self.answering, self.brain)
+                    self._unload(self.answering, self.brain)
             except EngineError as e:
                 self.publish(f"Magnitude's model could not be put out of memory: {e}")
         if magnitude.helper.healthy():
@@ -1268,6 +1322,7 @@ class LocalEngines:
         """JARVIS is closing: stop what it started, and leave the user's own Magnitude alone."""
         self._closing = True        # a job that ends now must not load anything
         self._cancel.set()
+        self._stop_watching()
         for thread in (self._worker, self._ahead):
             if thread is not None:
                 thread.join(5)
