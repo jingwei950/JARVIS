@@ -110,7 +110,7 @@ def test_the_cards_follow_the_same_question_and_a_repeat_is_not_searched_again(w
     j = jarvis_live.JarvisLive.__new__(jarvis_live.JarvisLive)
     tools = SimpleNamespace(has=lambda n: True, run=run, scheduling=lambda n: "")
     plugins = SimpleNamespace(has=lambda n: False, scheduling=lambda n: "")
-    j.__dict__.update(ui=UI(), _searched={}, _plugin_registry=SimpleNamespace(has=lambda n: False),
+    j.__dict__.update(ui=UI(), _searched={}, _action_registry=tools, _plugin_registry=plugins)
 
     async def ask() -> str:
         r = await j._execute_tool(SimpleNamespace(name="web_search", args=dict(HUANG), id="1"))
