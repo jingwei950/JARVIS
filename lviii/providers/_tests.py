@@ -912,7 +912,8 @@ def test_local_models_get_a_smaller_prompt():
     local = [e for e in CATALOG if e.get("local") is True]
     cloud = [e for e in CATALOG if e.get("local") is False]
     check("every local preset carries a budget",
-          local and all(e["values"].get("max_tools") for e in local))
+          local and all(e["values"].get("max_tools") for e in local
+                        if e["id"] != "magnitude"))    # fitted to its model instead
     check("no cloud preset is limited",
           cloud and not any(e["values"].get("max_tools") for e in cloud))
 

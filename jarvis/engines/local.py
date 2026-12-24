@@ -22,7 +22,7 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, nullcontext
 from typing import Any
 
@@ -177,6 +177,7 @@ class LocalEngines:
         self._ignored: set[tuple[str, str]] = set()     # (model, effort) the model paid no heed to
         route.stand_in, route.effort = "", str(self.conf.get("talking_effort") or "")
         route.blocked = ""
+        route.facts.update(self.conf.get("facts") or {})
         route.on_ignored = self._effort_ignored
         current = self
 
@@ -299,6 +300,7 @@ class LocalEngines:
         """With JARVIS, once the user has set it up. Never blocks JARVIS's own start."""
         self._loop = loop
         if supported() and self.conf.get("enabled"):
+            self._forget_old_tool_limits()
             self._begin(self._resume)
 
     def _press_during_a_switch(self, model: str, role: str) -> bool:
@@ -745,6 +747,7 @@ class LocalEngines:
                     self._clock = _Clock(model_id, title)
                     magnitude.load(model_id)
                     self._follow(model_id, title, stop)
+                self._learn_facts([magnitude.find_model(model_id)])     # a RAM limit can change its context
         finally:
             self.loading = None
             self.publish()
@@ -955,8 +958,18 @@ class LocalEngines:
         """The list on the card. RAM that the loaded model holds is there for the next one."""
         held = sum(m["ram"] for m in self._models if m["loaded"])
         limited = bool(self.conf.get("ram_max")) and not self._own_ram
-        return magnitude.models(spare=memory.available() + held - self.keep_free * 10**9,
-                                most=memory.total() if limited else 0)
+        found = magnitude.models(spare=memory.available() + held - self.keep_free * 10**9,
+                                 most=memory.total() if limited else 0)
+        self._learn_facts(found)
+        return found
+
+    def _learn_facts(self, models: Iterable[dict[str, Any] | None]) -> None:
+        """How big each model is and how much context it gets: the voice's tools are fitted to that. Saved,
+        because the voice connects before Magnitude has answered."""
+        new = {m["id"]: {"context": m["context"], "params": m["params"]} for m in models if m and m["context"]}
+        if any(route.facts.get(k) != v for k, v in new.items()):
+            route.facts.update(new)
+            self._save(facts=dict(route.facts))
 
     # --- ahead of the first question ---------------------------------------------------------------
 
@@ -1181,6 +1194,22 @@ class LocalEngines:
         finally:
             self._wiring = False
 
+    def _forget_old_tool_limits(self) -> None:
+        """JARVIS used to write 20 tools and 16000 characters as if the user had chosen them. Once: whoever types
+        that pair later means it."""
+        if self.conf.get("own_tool_limits"):
+            return
+        from jarvis import compat
+
+        compat.activate()
+        from memory import config_manager as cm
+
+        saved = cm.get_provider_config(SERVICE)
+        if (saved.get("base_url") == magnitude.BASE_URL
+                and (str(saved.get("max_tools")), str(saved.get("max_tool_chars"))) == ("20", "16000")):
+            cm.save_providers(creds={SERVICE: {"max_tools": "", "max_tool_chars": ""}})
+        self._save(own_tool_limits=True)
+
     def _save_providers(self, model_id: str) -> None:
         """Make Magnitude the local model wherever Ollama was. Ollama stays in the list to go back to."""
         from jarvis import compat
@@ -1188,6 +1217,8 @@ class LocalEngines:
         compat.activate()
         from memory import config_manager as cm
 
+        self._forget_old_tool_limits()
+        creds = {"base_url": magnitude.BASE_URL, "model": model_id, "catalog": "magnitude"}
         pipe = dict(cm.get_pipeline())
         if str(pipe.get("llm") or "") in REPLACES:
             pipe["llm"] = SERVICE
@@ -1195,8 +1226,7 @@ class LocalEngines:
         # An empty side or coding slot means Gemini, which is the user's choice to keep.
         change = {"pipeline": pipe, "sidecar": SERVICE if side and side in REPLACES else side,
                   "coding": SERVICE if coding and coding in REPLACES else coding,
-                  "creds": {SERVICE: {"base_url": magnitude.BASE_URL, "model": model_id, "catalog": "magnitude",
-                                      "max_tools": "20", "max_tool_chars": "16000"}}}
+                  "creds": {SERVICE: creds}}
         engine = getattr(self.a, "engine", None)
         if getattr(engine, "live", None) is not None and self._loop is not None:
             # The ENGINE tab's own save: it also reconnects the voice with the new model.

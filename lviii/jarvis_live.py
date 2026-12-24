@@ -249,6 +249,11 @@ def _pcm_visemes(samples, sr: int = 24000):
         return []
 
 
+def _name_of(decl) -> str:
+    return str((decl.get("name") if isinstance(decl, dict)
+                else getattr(decl, "name", "")) or "")
+
+
 def _describe_tools(declarations) -> str:
     """One line per capability, straight from the live tool declarations.
 
@@ -272,7 +277,7 @@ def _describe_tools(declarations) -> str:
     return "\n".join(lines)
 
 
-def _describe_limits(has_vision: bool, has_mic: bool) -> str:
+def _describe_limits(has_vision: bool, has_mic: bool, left_out=()) -> str:
     """The other half of self-knowledge: what is out of reach, and why.
 
     Derived from how the program is actually built, not from a list of refusals.
@@ -289,6 +294,13 @@ def _describe_limits(has_vision: bool, has_mic: bool) -> str:
         "- You remember what is in the memory block and what has been said this "
         "session. Anything else you were told before is gone unless it was saved.",
     ]
+    if left_out:
+        out.append(
+            "- These are installed, but this language model has no room for them, "
+            "so you cannot use them now. Asked for one of them, or for what it "
+            "does, say that it isn't available to this model. Do not search the "
+            "web instead, and do not ask for access:\n" + "\n".join(
+                f"  {_describe_tools([d])[2:90]}" for d in left_out))
     # What the PLATFORM forbids, before what the build lacks.
     #
     # On Wayland, and on a macOS without Accessibility, the keyboard, mouse and
@@ -1645,6 +1657,22 @@ class JarvisLive:
                 print(f"[JARVIS] {len(_blocked)} tool(s) withheld — "
                       f"this engine cannot serve them")
 
+        # A local model's budget is applied HERE, before the prompt is written, so
+        # that the prompt names the tools it can call and no others. It also has
+        # to happen while the declarations still carry `brief` and `tier`, which
+        # strip_meta takes off below.
+        _left_out: list = []
+        if self._engine_caps is not None and self._engine_caps.get("tools"):
+            from providers import schema
+            _every = _all_decls
+            _all_decls = schema.budget(_every, self._engine_caps.get("max_tools"),
+                                       self._engine_caps.get("max_tool_chars"))
+            _kept = {schema.tool_name(d) for d in _all_decls}
+            _left_out = [d for d in _every if schema.tool_name(d) not in _kept]
+            print(f"[JARVIS] {len(_all_decls)} of {len(_every)} tools declared "
+                  f"({schema.payload_size(_all_decls):,} chars). Left out: "
+                  + (", ".join(sorted(map(schema.tool_name, _left_out))) or "none"))
+
         _names = {(d.get("name") if isinstance(d, dict) else getattr(d, "name", ""))
                   for d in _all_decls}
         sys_prompt = _render_prompt(sys_prompt, {
@@ -1654,6 +1682,7 @@ class JarvisLive:
             "limits": _describe_limits(
                 has_vision="screen_process" in _names,
                 has_mic=True,
+                left_out=_left_out,
             ),
         })
 
@@ -1663,7 +1692,8 @@ class JarvisLive:
         # What plugins want the model to know every session (their own
         # prompt_context(); e.g. the Obsidian plugin's profile and wiki index).
         try:
-            plugin_ctx = self._plugin_registry.prompt_context()
+            plugin_ctx = self._plugin_registry.prompt_context(
+                without=frozenset(map(_name_of, _left_out)))
         except Exception as e:
             plugin_ctx = ""
             print(f"[JARVIS] plugin context skipped: {e}")
@@ -2996,6 +3026,9 @@ class JarvisLive:
                 except Exception as e:
                     print(f"[JARVIS] vision check skipped: {e}")
 
+            fit = getattr(llm, "fit_tools", None)
+            if fit is not None:
+                fit()
             caps = dict(getattr(llm, "caps", {}) or {})
             caps["audio_out"] = bool(str(pipe.get("tts") or "").strip())
             return caps

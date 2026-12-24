@@ -233,7 +233,9 @@ class PipelineEngine:
         if kept < total:
             self._log(f"SYS: {kept} of {total} tools declared "
                       f"({schema.payload_size(self._declarations):,} chars) — "
-                      f"this model's budget.")
+                      f"this model's budget. Left out: "
+                      + ", ".join(sorted({schema.tool_name(d) for d in decls}
+                                         - set(self.tool_names()))))
 
     def tool_names(self) -> list[str]:
         """What the model was actually offered. main.py uses this to decide what

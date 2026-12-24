@@ -239,6 +239,7 @@ def row(model: dict[str, Any]) -> dict[str, Any]:
         "fits": fits, "checking": _tag(serving) == "Assessing", "where": where,
         "tps": _speed(assessment) if fits else None,
         "context": int((assessment.get("served") or {}).get("contextLength") or 0),
+        "params": int((explore.get("parameterization") or {}).get("totalParameters") or 0),
         "installed": "installation" in state and _tag(state) != "Unavailable",
         "loaded": _tag(state.get("residencyState")) == "Ready",
         "in_memory": _tag(state.get("residencyState")) in ("Requested", "Loading", "Ready", "Stopping"),

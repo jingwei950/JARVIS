@@ -9,6 +9,7 @@ session and the conversation is kept. LocalEngines (local.py) is the only one th
 from __future__ import annotations
 
 import asyncio
+import re
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -27,6 +28,7 @@ effort = ""                             # THINKING chosen for TALKING; "" means 
 known: dict[str, dict[str, Any]] = {}   # what Magnitude says each model can do (magnitude.abilities)
 on_ignored: Callable[[str, str], None] | None = None    # told (model, effort) when a model refuses one
 
+facts: dict[str, dict[str, int]] = {}   # model -> {"context": tokens it is served with, "params": its size}
 moved: dict[str, str] = {}              # a talking model the user left -> the one chosen instead
 voice: dict[str, str] = {}              # parts of the voice on the graphics card -> "loading", "ready", "failed"
 voice_needs: dict[str, int] = {}        # bytes a part takes on the card while it speaks, beyond what it holds idle
@@ -39,6 +41,16 @@ _said_at = float("-inf")
 _lock = threading.Lock()
 _loading = 0                            # above 0, requests wait
 _running = 0                            # requests Magnitude is answering
+
+
+# Tools are read again by every new conversation, so a small model gets fewer. A bigger one gets all that its
+# context has room for beside the instructions, notes from plugins, the conversation and a reply.
+SMALL_PARAMS = 20 * 10**9
+SMALL_TOOLS, SMALL_TOOL_CHARS = 20, 16_000
+CONTEXT_FOR_THE_REST = 17_000           # tokens
+LEAST_TOOL_CHARS = 8_000
+CHARS_PER_TOKEN = 3                     # tool descriptions are JSON, which takes more tokens than prose
+USUAL_CONTEXT = 32_768                  # until Magnitude has said what the model gets
 
 
 class NotLoaded(RuntimeError):
@@ -113,6 +125,23 @@ def talking_effort(model: str) -> str:
     if effort in can["efforts"]:
         return effort
     return "none" if "none" in can["efforts"] else ""
+
+
+def _size_in_name(model: str) -> int:
+    """"Qwen4-35B-A3B" -> 35 billion: the whole model, not the part that is active."""
+    m = re.search(r"(?<![a-z0-9.])(\d+(?:\.\d+)?)b(?![a-z0-9])", model.lower())
+    return int(float(m[1]) * 10**9) if m else 0
+
+
+def tool_limits(model: str) -> tuple[int | None, int]:
+    """(most tools, most characters of them) for a model of Magnitude's. None means any number."""
+    model = moved.get(model, model)
+    fact = facts.get(model) or {}
+    room = ((fact.get("context") or USUAL_CONTEXT) - CONTEXT_FOR_THE_REST) * CHARS_PER_TOKEN
+    room = max(room, LEAST_TOOL_CHARS)
+    if (fact.get("params") or _size_in_name(model)) < SMALL_PARAMS:     # also when the size isn't known
+        return SMALL_TOOLS, min(room, SMALL_TOOL_CHARS)
+    return None, room
 
 
 def _is_ollama_here(base: str) -> bool:

@@ -111,9 +111,9 @@ _LOCAL_BUDGET = {"max_tools": "14", "max_tool_chars": "12000"}
 # "qwen3:8b" sent to OpenAI is a 404 — and Ollama's tool budget followed the
 # user to a cloud model that has no use for it.
 _LOCAL = {"model": "", **_LOCAL_BUDGET}
-# Magnitude is set up with a model that answers at speaking pace, and keeps the
-# prompt it has read, so it gets more tools: enough for ask_hermes to be there.
-_MAGNITUDE = {"model": "", "max_tools": "20", "max_tool_chars": "16000"}
+# Magnitude says how big its model and its context are, so the budget is worked
+# out for the model that is loaded (jarvis/engines/route.py, tool_limits).
+_MAGNITUDE = {"model": "", "max_tools": "", "max_tool_chars": ""}
 _CLOUD = {"model": "", "max_tools": "", "max_tool_chars": ""}
 
 CATALOG = (
@@ -409,7 +409,11 @@ class OpenAICompatLLM:
         # is a loss for no gain.
         max_tools = _int_or(cfg.get("max_tools"), None)
         max_chars = _int_or(cfg.get("max_tool_chars"), None)
-        if _is_own_hardware(self.base) and max_tools is None and max_chars is None:
+        self._fits_tools = (self.base == route.BASE_URL and max_tools is None
+                            and max_chars is None)
+        if self._fits_tools:
+            max_tools, max_chars = route.tool_limits(self.model)
+        elif _is_own_hardware(self.base) and max_tools is None and max_chars is None:
             max_tools = int(_LOCAL_BUDGET["max_tools"])
             max_chars = int(_LOCAL_BUDGET["max_tool_chars"])
 
@@ -436,6 +440,12 @@ class OpenAICompatLLM:
                               if cfg.get("vision_model") else "")
         if self._vision_known and self._vision_known != self.model:
             self._vision_known = ""
+
+    def fit_tools(self) -> None:
+        """Before a session: the model's context may have been learned since."""
+        if self._fits_tools:
+            tools, chars = route.tool_limits(self.model)
+            self.caps.update(max_tools=tools, max_tool_chars=chars)
 
     # -- headers ------------------------------------------------------------
     def _headers(self) -> dict:
@@ -874,10 +884,10 @@ PROVIDER = {
               hint="Set automatically when you press TEST"),
         Field("max_tools", "Tool limit", kind="number", default=0,
               required=False, advanced=True,
-              hint="0 = no limit. Small models choose badly past about 12"),
+              hint="0 = fitted to the model. Small models choose badly past about 12"),
         Field("max_tool_chars", "Tool prompt limit", kind="number", default=0,
               required=False, advanced=True,
-              hint="0 = no limit. Characters of tool descriptions sent each  turn"),
+              hint="0 = fitted to the model. Characters of tool descriptions in each prompt"),
     ),
     "caps": {"tools": True, "tool_format": "openai"},
     "factory": _make,

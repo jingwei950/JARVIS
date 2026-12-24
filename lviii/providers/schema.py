@@ -80,19 +80,28 @@ _LIVE_ONLY = ("behavior", "scheduling")
 # the first draft of this list said "set_reminder" and the tool is called
 # "reminder", which would have quietly demoted it to an extra.
 CORE_TOOLS: tuple[str, ...] = (
+    # Home control comes first, and the first tool is kept whatever the budget:
+    # nothing else on the computer can do its job.
+    "chu_lai",
     "open_app",
-    "computer_settings",
-    "computer_control",
-    "file_controller",
-    "browser_control",
     "web_search",
-    "screen_process",
+    "computer_settings",
+    "reminder",
     "save_memory",
     "recall_memory",
+    "weather_report",
     "undo",
-    "reminder",
-    "video_player",
+    "ask_hermes",
+    "file_controller",
+    "browser_control",
+    "screen_process",
     "close_camera",
+    "computer_control",
+    "video_player",
+    "send_message",
+    "news_widget",
+    "routines",
+    "background_tasks",
 )
 
 
@@ -332,6 +341,11 @@ def budget(decls: Sequence[Any], max_tools: int | None = None,
 # The canonical definition lives in core/action_loader.py — see the note there
 # on why main.py must be able to strip these without importing this package.
 from core.action_loader import META_KEYS as _META_ONLY, strip_meta   # noqa: E402
+
+
+def tool_name(decl: Any) -> str:
+    return str((decl.get("name") if isinstance(decl, dict)
+                else getattr(decl, "name", "")) or "")
 
 
 def compact(decl: Any) -> Any:
