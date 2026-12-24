@@ -7,6 +7,9 @@ Two roles can have a model each: TALKING (the voice and small side work) and BRA
 Magnitude holds one model at a time, so with two different ones the talking model is in memory until
 Hermes gets a job. `start_job` brings the brain in and `end_job` brings the talking model back.
 
+A choice is saved when its button is pressed, whether or not the model then loads. Either role can be switched
+off: without a brain the talking model does the jobs, without a talking model nothing is loaded.
+
 A local voice shares the graphics card with the model. It loads first; then Magnitude sees what is left.
 """
 
@@ -46,6 +49,8 @@ STAGES = {"queued": "Waiting for memory", "preparing": "Preparing", "initializin
           "loading_weights": "Reading the model from disk", "finalizing": "Almost ready"}
 STEPS = (("magnitude", "MAGNITUDE", "Model server"), ("model", "MODEL", "What does the thinking"),
          ("hermes", "HERMES", "Long jobs on this computer"))
+
+NOBODY_TALKS = "No TALKING model is chosen, so none is loaded."
 
 current: LocalEngines | None = None     # this JARVIS's own, for the ask_hermes tool and the ENGINE tab
 
@@ -144,6 +149,10 @@ class LocalEngines:
         self._using: tuple[str, str] | None = None      # the (model, role) button being worked on
         self._next: tuple[str, str] | None = None       # pressed meanwhile: it wins
         self._left = ""         # was in memory when a switch began that the next press then replaced
+        self._instead = ""      # answers for the talking model, which could not be loaded this time
+        self._instead_why = ""
+        self._brain_until = ""  # goes on doing the jobs until Hermes has been told about the new choice
+        self._picked = ""       # the model last seen in the voice service's own form
         self._downloading = False
         self._on_card: set[str] = set()                 # parts of the voice that use the graphics card
         self._gave_up_on_voice = False
@@ -173,9 +182,20 @@ class LocalEngines:
         return str(self.conf.get("model") or "")
 
     @property
+    def answering(self) -> str:
+        """The model that answers now: the chosen one, unless another stands in for it until the next start."""
+        return self._instead or self.talking
+
+    @property
     def brain(self) -> str:
-        """The same model until the user picks another for it."""
-        return str(self.conf.get("brain") or "") or self.talking
+        """The talking model does the jobs when no brain is chosen."""
+        return str(self.conf.get("brain") or "") or self.answering
+
+    def _chosen_brain(self) -> str:
+        """The model whose BRAIN button is on. Settings from before there were two roles have no `brain` at all:
+        there the one model has both. An empty one was switched off."""
+        saved = self.conf.get("brain")
+        return self.talking if saved is None else str(saved)
 
     def _brain_effort(self) -> str:
         """What Hermes is told; "" leaves the thinking to the model."""
@@ -221,7 +241,8 @@ class LocalEngines:
             "supported": supported(), "enabled": bool(self.conf.get("enabled")), "busy": self.busy,
             "blocked": bool(route.blocked), "loading": self.loading,
             "switching": self._using is not None and not self._downloading,
-            "model": self.talking, "brain": self.brain, "models": self._models, "note": self.note,
+            "model": self.talking, "brain": self.brain, "brain_chosen": bool(self._chosen_brain()),
+            "retry": bool(self.talking and (route.blocked or self._instead)), "models": self._models, "note": self.note,
             "thinking": {role: self._thinking(role) for role in ("talking", "brain")},
             "steps": [{"id": i, "name": n, "what": w, **self._steps[i]} for i, n, w in STEPS]})
 
@@ -242,6 +263,10 @@ class LocalEngines:
             model, role = str(m.get("id") or ""), str(m.get("role") or "")
             if model and not self._press_during_a_switch(model, role):
                 await asyncio.to_thread(self._begin, lambda: self._use(model, role))
+        elif kind == "engines.clear":
+            role = str(m.get("role") or "")
+            if role in ("talking", "brain"):
+                await asyncio.to_thread(self._begin, lambda: self._clear(role))
         elif kind == "engines.effort":
             await asyncio.to_thread(self._set_effort, str(m.get("role") or ""), str(m.get("effort") or ""))
         elif kind == "engines.cancel":
@@ -357,7 +382,11 @@ class LocalEngines:
         if self.loading:
             return          # its progress is on the card
         now = next((m for m in self._models if m["id"] == self.talking), None)
-        if now is None or not now["installed"]:
+        if not self.talking and self.conf.get("model") is not None:
+            self._step("model", "todo", f"{NOBODY_TALKS} Press TALKING on one below.")
+        elif self._instead:
+            self._step("model", "failed", self._instead_why)
+        elif now is None or not now["installed"]:
             self._step("model", "todo", "Choose one below")
         elif route.blocked and not now["loaded"]:
             self._step("model", "failed", route.blocked + self._retry())
@@ -409,13 +438,21 @@ class LocalEngines:
         # A question asked meanwhile waits, instead of failing on a server that isn't up yet.
         with route.hold() if self._talks_with_magnitude() else nullcontext():
             self._start_magnitude()
-            chosen = magnitude.find_model(self.talking)
-            if not chosen or not chosen["installed"]:
+            chosen = magnitude.find_model(self.talking) if self.talking else None
+            if chosen and chosen["installed"]:
+                self._tell_the_voice()
+                self._learn_abilities()
+                self._step("model", "done", _title(chosen) + ("" if chosen["loaded"] else ", loads when needed"))
+                self._load_ahead()
+            elif not self.talking and self.conf.get("model") is not None:
+                self._picked = self._in_the_form()
+                self._load_ahead()          # only says that nobody talks
+                self._show_model()
+                if magnitude.helper.ours:
+                    self._stop_others("")
+            else:
                 self._step("model", "todo", "Choose one below")
                 return
-            self._learn_abilities()
-            self._step("model", "done", _title(chosen) + ("" if chosen["loaded"] else ", loads when needed"))
-            self._load_ahead()
         brain = magnitude.find_model(self.brain)
         if not brain or not brain["installed"]:
             self._step("hermes", "todo", "Choose a BRAIN model below")
@@ -438,37 +475,108 @@ class LocalEngines:
                 self._download(model_id)
             finally:
                 self._downloading = False
-        with self._quiet("model"):
-            old = self.talking
-            talking = self.talking if role == "brain" and self.talking else model_id
-            brain = self.brain if role == "talking" and self.brain else model_id
-            if role != "brain" or talking == model_id:
-                self._step("model", "doing", "Loading")
-                was = magnitude.find_model(old) if old else None
-                before = old if was and was["loaded"] else self._left
-                self._left = ""
-                self._learn_abilities()         # before the voice reconnects: it asks whether the model can see
-                with route.hold():
-                    ollama = self._unload_ollama()
-                    try:
-                        self._load(talking, self._cancel.is_set, f"chosen for {role.upper() or 'both roles'}")
-                    except EngineError as e:
-                        self._go_back(before, talking, e, ollama)
-                    self._save(enabled=True, model=talking, brain=brain)
-                    route.chosen(old, talking)
-                self._wire(talking)
+        old, talks = self.answering, role != "brain" or self.conf.get("model") is None
+        with self._deciding():
+            # Saved before the load, so that the next start goes straight to it.
+            if talks:
+                self._picked = self._in_the_form()
+                brain = self._chosen_brain() if role == "talking" and self.conf.get("model") is not None else model_id
+                self._instead = ""
+                self._save(enabled=True, model=model_id, brain=brain)
+                route.chosen(old, model_id)
             else:
-                self._save(enabled=True, brain=brain)
-            self._models = magnitude.models()
-            self._learn_abilities()
-            self._show_model()
-            thinker = magnitude.find_model(brain)
-            if hermes.installed() and thinker and thinker["installed"]:
-                self._start_hermes(thinker)
+                self._save(enabled=True, brain=model_id)
+            self.publish()
+            with self._quiet("model"):
+                failed = ""
+                if talks:
+                    self._step("model", "doing", "Loading")
+                    was = magnitude.find_model(old) if old else None
+                    before = old if was and was["loaded"] else self._left
+                    self._left = ""
+                    self._learn_abilities()     # before the voice reconnects: it asks whether the model can see
+                    with route.hold():
+                        ollama = self._unload_ollama()
+                        try:
+                            self._load(model_id, self._cancel.is_set, f"chosen for {role.upper() or 'both roles'}")
+                        except EngineError as e:
+                            failed = self._go_back(before, model_id, e, ollama)
+                    if failed:
+                        self._tell_the_voice()
+                    else:
+                        self._wire(model_id)
+                        self._picked = model_id
+                self._models = magnitude.models()
+                self._learn_abilities()
+                if failed:
+                    log.warning("local engines: %s", failed)
+                    self._step("model", "failed", failed)
+                else:
+                    self._show_model()
+                self._tell_hermes()
 
-    def _go_back(self, before: str, wanted: str, why: EngineError, ollama: bool) -> None:
+    def _clear(self, role: str) -> None:
+        """Switch a role off: no model has it."""
+        old = self.answering
+        with self._deciding():
+            if role == "brain":
+                self._save(brain="")
+                self.publish()
+                if magnitude.helper.healthy():
+                    with self._quiet("hermes"):
+                        self._tell_hermes()
+                return
+            self._picked = self._in_the_form()
+            self._save(model="", brain=self._chosen_brain())
+            self._instead = ""
+            self._nobody_talks()
+            self._show_model()
+            if magnitude.helper.healthy():
+                with self._quiet("model"):
+                    route.quiet(REPLY_WAIT_S, self._cancel.is_set)
+                    if old:
+                        magnitude.unload(old)
+                    self._nobody_talks()        # a load that was going on may have finished
+                    self._models = magnitude.models()
+                    self._show_model()
+                    self._tell_hermes()
+
+    @contextmanager
+    def _deciding(self) -> Iterator[None]:
+        """Around a new choice: the job going on keeps the brain that Hermes was started with."""
+        self._brain_until = self.brain
+        try:
+            yield
+        finally:
+            self._brain_until = ""
+
+    def _tell_hermes(self) -> None:
+        thinker = magnitude.find_model(self.brain) if self.brain else None
+        if hermes.installed() and thinker and thinker["installed"]:
+            self._start_hermes(thinker)
+        elif not self.brain:
+            self._step("hermes", "todo", "Choose a BRAIN model below")
+
+    def _nobody_talks(self) -> None:
+        """Magnitude would load whatever model a question names."""
+        route.block(f"{NOBODY_TALKS} Choose one in the ENGINE tab.")
+
+    def _in_the_form(self) -> str:
+        return str(self._config().get_provider_config(SERVICE).get("model") or "")
+
+    def _tell_the_voice(self) -> None:
+        """The voice service's form names the chosen model, also when that one isn't loaded. No reconnect: a
+        session that still asks for the old name is led on by `route`."""
+        form = self._in_the_form()
+        if form and form != self.talking:
+            if not self._instead:
+                route.chosen(form, self.talking)
+            self._config().save_providers(creds={SERVICE: {"model": self.talking}})
+        self._picked = self.talking if form else ""
+
+    def _go_back(self, before: str, wanted: str, why: EngineError, ollama: bool) -> str:
         """A switch failed or was stopped: what was in memory right before it (`before`, or Ollama's model)
-        comes back, and nothing else is loaded. Always raises, for the card."""
+        comes back for this session, and nothing else is loaded. Returns what the card says."""
         if self._next or self._closing:
             self._left = before
             raise why                       # another model is on its way already
@@ -481,8 +589,10 @@ class LocalEngines:
             back = self._bring_back(before, wanted, why)
         else:
             self._block(wanted, why)
-        self._step("model", "doing")        # what _fail puts the message on
-        raise EngineError(self._explain(wanted, why) + (back or self._retry())) from why
+        said = self._explain(wanted, why) + (back or self._retry())
+        if self._instead:
+            self._instead_why = said
+        return said
 
     def _bring_back(self, before: str, wanted: str, why: EngineError) -> str:
         """What to tell the user about it; "" when it is left out."""
@@ -497,7 +607,9 @@ class LocalEngines:
         print(f"[Engines] going back to {name} because {why}", flush=True)
         try:
             self._load(before, lambda: self._closing or self._next, "it was in memory before the switch")
-            return f" Back to {name}."
+            self._instead = before
+            route.chosen(wanted, before)
+            return f" {name} is only standing in: {self._name(wanted)} is tried again at the next start."
         except EngineError as e:
             if self._next or self._closing:
                 raise
@@ -745,9 +857,18 @@ class LocalEngines:
         cm = self._config()
         return cm.get_provider_mode() == "pipeline" and str(cm.get_pipeline().get("llm") or "") == SERVICE
 
+    def _stop_others(self, keep: str) -> None:
+        """A model that Magnitude brought back by itself would have to be swapped out again."""
+        others = [m["id"] for m in magnitude.on_disk() if m["in_memory"] and m["id"] != keep]
+        if others:
+            print(f"[Engines] stopping {', '.join(self._name(i) for i in others)}: not the TALKING model", flush=True)
+            magnitude.unload(*others)
+
     def _load_ahead(self) -> None:
         """Load the talking model in the background, when it is the voice's. Questions wait from now on."""
         self._on_card = self._voice_on_card()
+        if not self.talking and self.conf.get("model") is not None:
+            self._nobody_talks()
         if not self.talking or not self._talks_with_magnitude() or (self._ahead and self._ahead.is_alive()):
             return
         route.blocked = ""
@@ -764,8 +885,8 @@ class LocalEngines:
         try:
             while True:
                 with self._swap:
-                    model = self.talking
-                    if unwanted() or self._away or route.blocked:
+                    model = self.answering
+                    if not model or unwanted() or self._away or route.blocked:
                         break               # the end of the job brings the talking model back
                     if self._clock and self._clock.model_id == model:
                         m = magnitude.find_model(model)
@@ -774,6 +895,7 @@ class LocalEngines:
                     if not cleared:
                         cleared = True
                         self._unload_ollama()
+                        self._stop_others(model)
                     try:
                         self._load(model, lambda: self._swap.wanted or unwanted(),
                                    "ahead of the first question")
@@ -787,7 +909,7 @@ class LocalEngines:
                             self._step("model", "failed", self._explain(model, e) + self._retry())
                             return
                 time.sleep(0.3)             # a job or a button goes first; the load itself carries on
-            if self._steps["model"]["state"] == "doing" and not self._using:
+            if model and self._steps["model"]["state"] == "doing" and not self._using:
                 self._step("model", "done", f"{self._name(model)}, loads when needed")
         except Exception as e:  # noqa: BLE001  - it loads with the first question instead
             log.warning("local engines: loading ahead: %s", e)
@@ -811,9 +933,10 @@ class LocalEngines:
         followed by one `end_job`, whatever happened."""
         with self._count:
             self._jobs += 1
-        brain = self.brain
-        if not brain or not self.conf.get("enabled"):
+        if not self.conf.get("enabled"):
             return
+        if not self.brain:
+            raise EngineError("No model is chosen for Hermes. Press BRAIN or TALKING on one in the ENGINE tab.")
 
         def stop() -> bool:
             return cancelled() or self._closing
@@ -823,13 +946,13 @@ class LocalEngines:
             while not self._swap.acquire(timeout=0.5):
                 if stop():
                     raise EngineError("Stopped.")
-            self._bring_brain(brain, stop, loading)
+            self._bring_brain(self._brain_until or self.brain, stop, loading)
 
     def _bring_brain(self, brain: str, stop: Callable[[], bool], loading: Callable[[str], None]) -> None:
         """With the swap lock held; lets go of it."""
         try:
             home = self._home()
-            if route.stand_in == brain or (home == "magnitude" and brain == self.talking):
+            if route.stand_in == brain or (home == "magnitude" and brain == self.answering):
                 return
             row = magnitude.find_model(brain)
             loading(_title(row) if row else brain)
@@ -855,18 +978,24 @@ class LocalEngines:
                         continue        # a new job, or another voice: look again
                     log.warning("local engines: %s", e)
                     self._away = False
-                    self._block(self.talking, e)
-                    self._step("model", "failed", self._explain(self.talking, e) + self._retry())
+                    self._block(self.answering, e)
+                    self._step("model", "failed", self._explain(self.answering, e) + self._retry())
 
     def _come_back(self, home: str) -> None:
         with route.hold():
             route.stand_in = ""
             if self.conf.get("enabled") and magnitude.helper.healthy():
                 if home == "ollama":
-                    magnitude.unload(self.talking, self.brain)
-                elif self.talking:
-                    self._load(self.talking, lambda: self._jobs or self._closing or self._home() != home,
+                    magnitude.unload(self.answering, self.brain, self._brain_until)
+                elif self.answering:
+                    self._load(self.answering, lambda: self._jobs or self._closing or self._home() != home,
                                "the talking model, after the Hermes job")
+                    if self._instead:
+                        self._step("model", "failed", self._instead_why)
+                else:
+                    self._nobody_talks()
+                    magnitude.unload()
+                    self._show_model()
         self._away = False
         if self._steps["model"]["state"] == "doing":        # the brain's own load was stopped
             self._step("model", "done", "Loads when needed")
@@ -881,9 +1010,12 @@ class LocalEngines:
         from memory import config_manager as cm
 
         picked = str(cm.get_provider_config(SERVICE).get("model") or "")
-        if picked and picked != self.talking:       # typed or chosen in the service's own form
-            route.chosen(self.talking, picked)
-            self._save(model=picked, brain=self.brain)
+        if picked and picked not in (self.talking, self._picked):       # typed or chosen in the service's own form
+            brain = self._chosen_brain()
+            route.chosen(self.answering, picked)
+            self._instead = ""
+            self._save(model=picked, brain=brain)
+        self._picked = picked
         added = (self._voice_on_card() - self._on_card) & self._missing_voice()
         self._on_card, self._gave_up_on_voice, route.blocked = self._voice_on_card(), False, ""
         with self._swap:
@@ -896,11 +1028,11 @@ class LocalEngines:
                 if added and magnitude.helper.healthy():
                     # The voice loads into the free card as it reconnects, and the model after it.
                     self._clock = None
-                    magnitude.unload(self.talking, self.brain)
+                    magnitude.unload(self.answering, self.brain)
                 if service == SERVICE:
                     self._unload_ollama()
                 elif service == OLLAMA and magnitude.helper.healthy():
-                    magnitude.unload(self.talking, self.brain)
+                    magnitude.unload(self.answering, self.brain)
             except EngineError as e:
                 self.publish(f"Magnitude's model could not be put out of memory: {e}")
         if magnitude.helper.healthy():
@@ -910,6 +1042,7 @@ class LocalEngines:
     def _turn_off(self) -> None:
         self._save(enabled=False)
         route.stand_in = route.blocked = ""
+        self._instead = ""
         if self._ahead:
             self._ahead.join(10)
         hermes.helper.stop()

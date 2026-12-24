@@ -199,7 +199,8 @@ def test_changing_models_waits_for_the_job(pc) -> None:
     until(lambda: pc.boards[-1]["approval"])
     asyncio.run(pc.engines.handle({"type": "engines.use", "id": "huge", "role": "brain"}))
     until(lambda: any(s["detail"].startswith("Waiting for Hermes") for s in pc.card.seen[-1]["steps"]))
-    assert pc.engines.brain == "clever" and "start" not in pc.asked
+    assert pc.engines.brain == "huge" and pc.engines._brain_until == "clever"   # saved, but the job keeps its own
+    assert "start" not in pc.asked and pc.in_memory() == ["clever"]
     worker.answers.append(True)
     worker.go.set()
     until(lambda: pc.engines.brain == "huge" and pc.engines._worker is None and pc.settled())

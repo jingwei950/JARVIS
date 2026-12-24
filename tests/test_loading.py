@@ -208,8 +208,9 @@ def test_a_model_that_does_not_fit_leaves_the_old_one_answering(boot) -> None:
     end = boot.press(type="engines.use", id="clever", role="talking")
     assert boot.model_step()["state"] == "failed"
     assert boot.model_step()["detail"] == (
-        "CLEVER doesn't fit next to the voice (needs 9 GB of graphics memory, 8.5 GB free). Back to QUICK.")
-    assert end["model"] == "quick" and boot.in_memory() == ["quick"] and boot.card.wired == ["quick"]
+        "CLEVER doesn't fit next to the voice (needs 9 GB of graphics memory, 8.5 GB free). "
+        "QUICK is only standing in: CLEVER is tried again at the next start.")
+    assert end["model"] == "clever" and boot.in_memory() == ["quick"] and boot.card.wired == ["quick"]
     assert hear(voice(boot)) == "quick/none" and not route.held()
 
 
@@ -348,7 +349,7 @@ def test_a_failed_switch_with_nothing_loaded_before_loads_nothing_else(boot) -> 
     boot.engines._save(model="clever")
     boot.fake.write(calls=[])
     boot.press(type="engines.use", id="quick", role="talking")
-    assert boot.loads() == ["quick"] and boot.in_memory() == [] and boot.engines.talking == "clever"
+    assert boot.loads() == ["quick"] and boot.in_memory() == [] and boot.engines.talking == "quick"
     assert boot.model_step()["detail"].endswith("No model is loaded. Press TALKING to try again.")
 
 
@@ -369,7 +370,8 @@ def test_after_a_memory_shortage_no_bigger_model_comes_back(boot, capsys, needs:
     boot.press(type="engines.use", id="quick", role="talking")
     out, detail = capsys.readouterr().out, boot.model_step()["detail"]
     if back:
-        assert boot.loads() == ["clever", "quick", "clever"] and detail.endswith("Back to CLEVER.")
+        assert boot.loads() == ["clever", "quick", "clever"] and detail.endswith(
+            "CLEVER is only standing in: QUICK is tried again at the next start.")
         assert "[Engines] going back to CLEVER because QUICK Q4 could not be loaded" in out and not route.blocked
     else:
         assert boot.loads() == ["clever", "quick"] and "CLEVER needs even more memory" in detail
@@ -489,3 +491,130 @@ def test_the_room_hears_the_reason_once_and_the_keyboard_every_time(monkeypatch,
 
     route.block(route.blocked)              # another try failed the same way
     assert ask("and now", heard=True) == 1 and len(log) == 2
+
+
+# --- a choice is saved when it is pressed, and can be switched off ---------------------------------
+
+
+def in_the_form(pc) -> str:  # noqa: F811
+    return pc.providers.get_provider_config(local.SERVICE)["model"]
+
+
+def restart(pc, monkeypatch: pytest.MonkeyPatch, **state: Any) -> None:  # noqa: F811
+    """JARVIS closes and opens again; Magnitude has nothing in memory."""
+    models = pc.fake.read()["models"]
+    for m in models.values():
+        m["residencyState"] = {"_tag": "Unloaded"}
+    pc.fake.write(models=models, calls=[], **state)
+    old = pc.engines
+    for name, value in (("stand_in", ""), ("blocked", ""), ("moved", {})):
+        monkeypatch.setattr(route, name, value)
+    new = local.LocalEngines(old.a)
+    old.__dict__.update({k: v for k, v in new.__dict__.items() if k not in ("a", "_wire")})
+    monkeypatch.setattr(local, "current", old)
+    pc.start()
+
+
+def test_a_choice_that_fails_is_saved_and_tried_first_at_the_next_start(boot, monkeypatch) -> None:
+    """The PC: Qwen4 never loaded, so Mistral stayed saved and loaded at every start."""
+    boot.start()
+    llm = voice(boot)                                   # a session that asks for quick by name
+    boot.fake.write(short=["clever"], short_gb=6.2)
+    end = boot.press(type="engines.use", id="clever", role="talking")
+    assert boot.engines.talking == "clever" and in_the_form(boot) == "clever" and end["retry"]
+    assert hear(llm) == hear(voice(boot, model="clever")) == "quick/none"
+    detail = boot.model_step()["detail"]
+    assert detail.endswith("QUICK is only standing in: CLEVER is tried again at the next start.")
+    boot.press(type="engines.refresh")
+    assert boot.model_step()["detail"] == detail
+    boot.engines.voice_moved()                          # saving the ENGINE tab for something else
+    until(boot.idle)
+    assert boot.engines.talking == "clever" and boot.in_memory() == ["quick"]
+
+    restart(boot, monkeypatch, short=[])
+    assert boot.loads() == ["clever"] and boot.in_memory() == ["clever"]
+
+
+def test_the_choice_is_saved_while_the_model_still_loads(boot) -> None:
+    boot.start()
+    boot.fake.write(slow=6, calls=[])
+    boot.push("clever")
+    until(lambda: boot.loads() == ["clever"])
+    assert boot.engines.talking == "clever"
+    until(boot.idle)
+
+
+def test_the_old_choice_stays_when_there_is_no_disk_space(boot) -> None:
+    boot.start()
+    boot.press(type="engines.use", id="nospace", role="talking")
+    assert boot.engines.talking == "quick" and boot.engines.brain == "clever"
+
+
+def test_a_voice_that_still_names_the_old_model_gets_the_chosen_one(boot) -> None:
+    boot.engines._save(model="huge")                    # JARVIS closed during the load
+    llm = voice(boot)
+    boot.start()
+    assert boot.loads() == ["huge"] and in_the_form(boot) == "huge" and hear(llm).startswith("huge")
+
+
+@pytest.mark.parametrize("state", ["Ready", "Loading"])
+def test_a_model_magnitude_brought_back_is_stopped_first(boot, state: str) -> None:
+    models = boot.fake.read()["models"]
+    models["clever"]["residencyState"] = {"_tag": state, "stage": "queued", "fraction": 0, "left": 10**9}
+    boot.start(models=models)
+    calls = [c for c in boot.fake.read()["calls"] if c.startswith(("models load", "models stop"))]
+    assert calls == ["models stop clever", "models load quick"] and boot.in_memory() == ["quick"]
+
+
+def test_talking_switched_off_loads_nothing_and_says_so(boot, monkeypatch) -> None:
+    boot.start()
+    end = boot.press(type="engines.clear", role="talking")
+    assert (end["model"], end["brain"], end["retry"]) == ("", "clever", False) and boot.in_memory() == []
+    said = "No TALKING model is chosen, so none is loaded."
+    assert boot.model_step()["detail"] == f"{said} Press TALKING on one below."
+
+    restart(boot, monkeypatch)
+    assert boot.loads() == [] and boot.model_step()["detail"].startswith(said)
+    with pytest.raises(route.NotLoaded, match="Choose one in the ENGINE tab"):
+        hear(voice(boot))
+    boot.engines.voice_moved()
+    until(boot.idle)
+    assert boot.engines.talking == "" and boot.loads() == [] and route.blocked
+
+    worker = boot.ask([ANSWER])                         # the brain still does its jobs, and leaves
+    until(lambda: boot.said and boot.settled())
+    assert worker.seen == [(["clever"], "clever")] and boot.in_memory() == [] and route.blocked
+    boot.press(type="engines.use", id="huge", role="brain")
+    assert boot.engines.talking == "" and boot.in_memory() == []
+    boot.press(type="engines.use", id="quick", role="talking")
+    assert hear(voice(boot)) == "quick/none" and boot.engines.brain == "huge"
+
+
+def test_switching_talking_off_stops_the_load_ahead(boot) -> None:
+    boot.start(wait=False, slow=1000)
+    until(lambda: boot.loads() == ["quick"] and boot.engines._worker is None)
+    boot.press(type="engines.clear", role="talking")
+    until(boot.idle)
+    assert boot.in_memory() == [] and route.blocked and not route.held()
+
+
+def test_without_a_brain_the_talking_model_does_the_jobs(boot) -> None:
+    boot.start()
+    end = boot.press(type="engines.clear", role="brain")
+    assert (end["brain"], end["brain_chosen"]) == ("quick", False)
+    assert [a[0] for a in boot.asked if isinstance(a, tuple)][-1] == "quick"       # what Hermes was told
+    worker = boot.ask([ANSWER])
+    until(lambda: boot.said and boot.settled())
+    assert worker.seen == [(["quick"], "")] and boot.loads() == ["quick"]
+    end = boot.press(type="engines.use", id="huge", role="talking")
+    assert (end["brain"], end["brain_chosen"]) == ("huge", False)
+
+
+def test_with_both_switched_off_a_job_says_what_to_press(boot) -> None:
+    boot.start()
+    boot.press(type="engines.clear", role="brain")
+    boot.press(type="engines.clear", role="talking")
+    with pytest.raises(local.EngineError, match="Press BRAIN or TALKING"):
+        boot.engines.start_job(lambda: False, lambda m: None)
+    boot.engines.end_job()
+    assert boot.in_memory() == []

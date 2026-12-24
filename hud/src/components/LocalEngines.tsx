@@ -48,7 +48,8 @@ const ROLES: [LocalRole, string][] = [['talking', 'TALKING'], ['brain', 'BRAIN']
 
 function Model({ m, en }: { m: LocalModel; en: LocalEnginesInfo }) {
   const cannot = (en.busy && !en.switching) || !m.fits || !m.room;
-  const has = (role: LocalRole) => m.installed && m.id === (role === 'talking' ? en.model : en.brain);
+  const has = (role: LocalRole) => m.installed && m.id === (role === 'talking' ? en.model : en.brain_chosen && en.brain);
+  const again = (role: LocalRole) => role === 'talking' && en.retry && has(role);
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
@@ -57,10 +58,11 @@ function Model({ m, en }: { m: LocalModel; en: LocalEnginesInfo }) {
         <span style={small}>{facts(m)}</span>
       </div>
       {ROLES.map(([role, label]) => (
-        <button key={role} type="button" className="jv-chip" aria-pressed={has(role)} disabled={cannot || (has(role) && !(en.blocked && role === 'talking'))}
+        <button key={role} type="button" className="jv-chip" aria-pressed={has(role)} disabled={has(role) ? en.busy : cannot}
           style={{ ...mini, flex: 'none', color: has(role) ? GOOD : undefined, borderColor: has(role) ? GOOD : undefined, opacity: cannot && !has(role) ? 0.45 : 1 }}
-          aria-label={`${en.blocked && role === 'talking' && has(role) ? 'Try again: ' : ''}${m.installed ? '' : 'Download and '}use ${m.name} ${m.quant} for ${label.toLowerCase()}`}
-          onClick={() => send({ type: 'engines.use', id: m.id, role })}>{!has(role) ? label : en.blocked && role === 'talking' ? '↻ TALKING' : `✓ ${label}`}</button>
+          title={has(role) && !again(role) ? 'Press to switch off' : undefined}
+          aria-label={`${again(role) ? 'Try again: ' : has(role) ? 'Switch off: ' : ''}${m.installed ? '' : 'Download and '}use ${m.name} ${m.quant} for ${label.toLowerCase()}`}
+          onClick={() => send(has(role) && !again(role) ? { type: 'engines.clear', role } : { type: 'engines.use', id: m.id, role })}>{!has(role) ? label : again(role) ? '↻ TALKING' : `✓ ${label}`}</button>
       ))}
     </div>
   );
@@ -106,7 +108,7 @@ export function LocalEngines({ talksWithGemini }: { talksWithGemini: boolean }) 
           {en.models.map((m) => <Model key={m.id} m={m} en={en} />)}
           <span style={small}>{en.model && en.model !== en.brain
             ? 'One model is in memory at a time. The brain loads when Hermes starts a job and answers you meanwhile; then the talking model comes back.'
-            : 'TALKING answers you. BRAIN does Hermes’s long jobs. One model can do both.'}</span>
+            : 'TALKING answers you. BRAIN does Hermes’s long jobs; with none chosen the talking model does them. Press a chosen one again to switch it off.'}</span>
         </div>
       )}
       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
