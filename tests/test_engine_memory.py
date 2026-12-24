@@ -51,3 +51,18 @@ def test_a_figure_that_cannot_be_read_is_left_out(pc, monkeypatch: pytest.Monkey
     monkeypatch.setattr(memory.psutil, "process_iter", refuse)
     assert memory.shortage_line() == "[Engines] memory: RAM 17.0 of 32.0 GB available"
     assert memory.before_line().endswith("17.0 GB RAM free")
+
+
+@pytest.mark.parametrize(("left", "available", "short"), [(6, 10, True), (20, 10, False)])
+def test_the_page_file_is_the_limit_when_less_commit_than_ram_is_left(pc, monkeypatch, left, available, short) -> None:
+    monkeypatch.setattr(memory, "_commit", lambda: {"limit": 47 * G, "left": left * G, "page_file": 14 * G})
+    monkeypatch.setattr(memory.psutil, "virtual_memory", lambda: SimpleNamespace(total=33 * G, available=available * G))
+    assert memory.page_file_short() is short
+    monkeypatch.setattr(memory, "_commit", dict)        # not Windows
+    assert memory.page_file_short() is False
+
+
+def test_the_voice_line_shows_pytorch_and_commit(pc) -> None:
+    assert memory.voice_line("ready", 4 * G, 5 * G) == (
+        "[Engines] voice ready: 4.0 GB in use on the graphics card, 5.0 GB held by PyTorch, "
+        "JARVIS uses 9.0 GB of commit")

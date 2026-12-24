@@ -182,7 +182,8 @@ def _lack(f: dict[str, Any]) -> dict[str, Any] | None:
         needs, free = float(found[1]), float(found[2])
     return {"needs": round(needs, 1), "free": round(free, 1),
             "card": lack.get("domain") == "gpu_memory" or "VRAM" in said,
-            "ram": lack.get("domain") == "system_memory" or "system memory" in said}
+            "ram": lack.get("domain") == "system_memory" or "system memory" in said,
+            "disk": lack.get("domain") == "storage" or "enough storage" in said}
 
 
 def _shortage(f: dict[str, Any]) -> str:

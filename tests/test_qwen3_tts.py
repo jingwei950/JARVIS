@@ -170,3 +170,22 @@ def test_the_voice_in_use_keeps_only_its_own_model(qwen) -> None:
     for cfg, left in (({"model": big}, big), ({"model": small}, small), ({"consistent": ""}, qwen.DESIGN_MODEL)):
         asyncio.run(qwen.Qwen3TTS(cfg).warmup())
         assert list(qwen._models) == [left]
+
+
+def test_the_voice_gives_back_unused_memory_once_after_its_warm_up(qwen, monkeypatch, capsys) -> None:
+    done, held = [], [6 * 10**9]
+    gpu = types.SimpleNamespace(empty_cache=lambda: (done.append("clean"), held.__setitem__(0, 4 * 10**9)),
+                                memory_allocated=lambda: 4 * 10**9, memory_reserved=lambda: held[0])
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=gpu))
+    monkeypatch.setattr(FakeModel, "warmup", lambda self: done.append("warm"))
+    tts = qwen.Qwen3TTS({})
+    qwen.reference_path(tts.description).write_bytes(b"RIFF")      # the voice was designed on an earlier day
+    asyncio.run(tts.warmup())
+    assert done == ["warm", "clean"]
+    lines = [x for x in capsys.readouterr().out.splitlines() if x.startswith("[Engines] voice")]
+    assert "before clean-up" in lines[0] and "6.0 GB held" in lines[0]
+    assert "ready" in lines[1] and "4.0 GB held" in lines[1] and len(lines) == 2
+
+    asyncio.run(_collect(tts, "Hello there. How are you?"))
+    asyncio.run(tts.warmup())                                      # a reconnect
+    assert done == ["warm", "clean"]

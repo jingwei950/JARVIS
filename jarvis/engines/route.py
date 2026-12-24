@@ -31,6 +31,9 @@ moved: dict[str, str] = {}              # a talking model the user left -> the o
 voice: dict[str, str] = {}              # parts of the voice on the graphics card -> "loading", "ready", "failed"
 
 blocked = ""                            # why no model is loaded, when asking again would only fail again
+SAY_AGAIN_S = 30                        # speech in the room gets that reason at most this often
+_logged = False                         # the reason is in the log already
+_said_at = float("-inf")
 
 _lock = threading.Lock()
 _loading = 0                            # above 0, requests wait
@@ -125,6 +128,29 @@ def target(base: str, model: str, spoken: bool) -> Target:
     model = moved.get(model, model)
     # Side work thinks as the model likes, unless the user chose an effort.
     return Target(base, model, talking_effort(model) if spoken or effort else "")
+
+
+def block(reason: str) -> None:
+    """A load failed, and another try would fail the same way."""
+    global blocked, _logged, _said_at
+    blocked, _logged, _said_at = reason, False, float("-inf")
+
+
+def first_refusal() -> bool:
+    """Whether the reason still has to be logged: once for each failed load, not for each sentence heard."""
+    global _logged
+    first, _logged = not _logged, True
+    return first
+
+
+def worth_saying(typed: bool) -> bool:
+    """Whether to give the reason now. Someone who typed always gets it; the microphone also hears the room."""
+    global _said_at
+    now = time.monotonic()
+    if not typed and now - _said_at < SAY_AGAIN_S:
+        return False
+    _said_at = now
+    return True
 
 
 def _refuse(base: str) -> None:

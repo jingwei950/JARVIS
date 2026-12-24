@@ -52,7 +52,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import AsyncIterator
 
-from jarvis.engines import route
+from jarvis.engines import memory, route
 
 from . import audio
 from .base import DEFAULT_CAPS, Field
@@ -195,10 +195,24 @@ def _unload(name: str) -> None:
     """Drop a model and give its VRAM back, so the LLM keeps the room."""
     if _models.pop(name, None) is None:
         return
+    _release()
+
+
+def _release() -> None:
+    """Give back the graphics memory PyTorch keeps for later. Safe beside captured CUDA graphs: PyTorch frees
+    only blocks nothing uses, and never the private pool of a graph that still exists."""
     gc.collect()
     try:
         import torch
         torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def _say_memory(when: str) -> None:
+    try:
+        import torch
+        print(memory.voice_line(when, torch.cuda.memory_allocated(), torch.cuda.memory_reserved()), flush=True)
     except Exception:
         pass
 
@@ -225,6 +239,7 @@ class Qwen3TTS:
         wavs, rate = model.generate_voice_design(
             text=REF_LINE, instruct=self.description, language="English")
         _write_wav(ref, wavs[0], rate)
+        del model                       # or it outlives the unloading
         _unload(DESIGN_MODEL)
         self._log(f"SYS: voice designed in {time.monotonic() - t0:.1f}s ({ref.name})")
         return ref
@@ -237,10 +252,17 @@ class Qwen3TTS:
             _load(DESIGN_MODEL)
 
     def _prepare_alone(self) -> None:
-        """For the voice in use: a model from another choice or a TEST would only hold memory."""
+        """For the voice in use: a model from another choice or a TEST would only hold memory, and so would
+        what loading and warming up left behind. Windows counts both towards the commit limit."""
+        wanted = self.model_name if self.consistent else DESIGN_MODEL
+        fresh = wanted not in _models
         self._prepare()
-        for name in set(_models) - {self.model_name if self.consistent else DESIGN_MODEL}:
+        for name in set(_models) - {wanted}:
             _unload(name)
+        if fresh:
+            _say_memory("before clean-up")
+            _release()
+            _say_memory("ready")
 
     def _stream(self, text: str, language: str):
         """The model's chunk generator for one sentence."""

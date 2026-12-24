@@ -714,8 +714,18 @@ class PipelineEngine:
             # sits in THINKING for ever and the stall watchdog reconnects an
             # engine whose only problem was one bad request.
             self._report("the language model", self._llm, e)
-            await self._emit(Msg.said(_failure_line("the language model", e)))
+            line = _failure_line("the language model", e)
+            if not isinstance(e, route.NotLoaded):
+                await self._emit(Msg.said(line))
+            elif route.worth_saying(self._was_typed()):
+                await self._emit(Msg.said(line))
+                await self._speak(line)
             await self._emit(Msg.turn_end())
+
+    def _was_typed(self) -> bool:
+        """Not heard by the microphone, and not put in by the app: its alerts and briefings begin with [NAME]."""
+        asked = next((m["content"] for m in reversed(self._history) if m["role"] == "user"), "")
+        return not self._turn_heard and not (isinstance(asked, str) and asked.lstrip().startswith("["))
 
     async def _speak(self, text: str) -> None:
         if self._tts is None:
@@ -844,6 +854,12 @@ class PipelineEngine:
         actually looks, and where main.py prints every other failure with a
         traceback — stayed empty.
         """
+        if isinstance(exc, route.NotLoaded):    # expected, and already explained when the load failed
+            if route.first_refusal():
+                self._log(f"SYS: {exc}")
+                _console(f"[Pipeline] no answer: {exc}")
+            return
+
         import traceback
 
         where = _target_of(provider)

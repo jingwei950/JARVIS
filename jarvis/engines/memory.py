@@ -67,6 +67,23 @@ def shortage_line() -> str:
     return "[Engines] memory: " + "; ".join(parts)
 
 
+def page_file_short() -> bool:
+    """Whether Windows' commit limit, not RAM, is what stops a model: only the page file can then help."""
+    with contextlib.suppress(Exception):
+        c = _commit()
+        return bool(c) and c["left"] < psutil.virtual_memory().available
+    return False
+
+
+def voice_line(when: str, in_use: int, held: int) -> str:
+    """`in_use` and `held` are PyTorch's graphics memory. Windows counts it towards commit too."""
+    own = ""
+    with contextlib.suppress(Exception):
+        own = f", JARVIS uses {_private(psutil.Process().memory_info()) / GB:.1f} GB{' of commit' if WINDOWS else ''}"
+    return (f"[Engines] voice {when}: {in_use / GB:.1f} GB in use on the graphics card, "
+            f"{held / GB:.1f} GB held by PyTorch{own}")
+
+
 def before_line() -> str:
     parts = []
     with contextlib.suppress(Exception):

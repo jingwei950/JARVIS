@@ -6,6 +6,7 @@ import asyncio
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -207,7 +208,7 @@ def test_a_model_that_does_not_fit_leaves_the_old_one_answering(boot) -> None:
     end = boot.press(type="engines.use", id="clever", role="talking")
     assert boot.model_step()["state"] == "failed"
     assert boot.model_step()["detail"] == (
-        "CLEVER doesn't fit next to the voice (needs 9 GB, 8.5 GB free). Back to QUICK.")
+        "CLEVER doesn't fit next to the voice (needs 9 GB of graphics memory, 8.5 GB free). Back to QUICK.")
     assert end["model"] == "quick" and boot.in_memory() == ["quick"] and boot.card.wired == ["quick"]
     assert hear(voice(boot)) == "quick/none" and not route.held()
 
@@ -215,7 +216,7 @@ def test_a_model_that_does_not_fit_leaves_the_old_one_answering(boot) -> None:
 def test_the_pcs_own_sentence_gives_the_numbers() -> None:
     said = ("Not enough GPU memory (VRAM) right now. This model needs 9 GB of GPU memory (VRAM) and 4 GB is available. "
             "Close other apps or services using the GPU, or choose a smaller model.")
-    assert magnitude._lack({"message": said}) == {"needs": 9.0, "free": 4.0, "card": True, "ram": False}
+    assert magnitude._lack({"message": said}) == {"needs": 9.0, "free": 4.0, "card": True, "ram": False, "disk": False}
 
 
 def test_the_last_press_wins(boot) -> None:
@@ -308,7 +309,7 @@ def test_a_failed_load_shows_magnitudes_reason(boot) -> None:
     boot.start(short=["quick"])
     assert boot.model_step()["state"] == "failed" and not route.held()
     assert boot.model_step()["detail"] == (
-        "QUICK doesn't fit (needs 61 GB, 20.5 GB free). No model is loaded. Press TALKING to try again.")
+        "QUICK doesn't fit (needs 61 GB of RAM, 20.5 GB free). No model is loaded. Press TALKING to try again.")
 
 
 # --- when no model fits -----------------------------------------------------------------------------
@@ -319,7 +320,7 @@ def test_a_failed_load_at_start_loads_nothing_else_and_answers_with_the_reason(b
     from providers.engine_pipeline import _failure_line
 
     boot.start(short=["quick"], short_gb=6.2)
-    reason = "QUICK couldn't load: 6.2 GB of memory needed, 20.5 GB free."
+    reason = "QUICK couldn't load: 6.2 GB of RAM needed, 20.5 GB free."
     llm = voice(boot)
     for _ in range(2):
         with pytest.raises(route.NotLoaded) as e:
@@ -391,3 +392,100 @@ def test_the_load_ahead_empties_ollama_first(boot) -> None:
     boot.asked[:] = ["install"]
     boot.start()
     assert boot.asked.count("ollama unloaded") == 1 and boot.in_memory() == ["quick"]
+
+
+def test_the_page_file_is_named_when_windows_ran_out_of_it(boot, monkeypatch, capsys) -> None:
+    """The PC: 10.6 GB of RAM were free, 6.8 GB of commit were left."""
+    from providers.engine_pipeline import PipelineEngine
+
+    from jarvis.engines import memory
+
+    monkeypatch.setattr(memory, "page_file_short", lambda: True)
+    boot.start(short=["quick"], short_gb=6.2)
+    reason = ("QUICK couldn't load: Windows has run out of page file space (6.2 GB needed, 20.5 GB left). "
+              "Close some apps or make the page file bigger.")
+    assert boot.model_step()["detail"] == f"{reason} No model is loaded. Press TALKING to try again."
+    assert f"s: {reason} (last state" in capsys.readouterr().out
+    with pytest.raises(route.NotLoaded) as e:
+        hear(voice(boot))
+    assert str(e.value) == reason
+
+    said: list[str] = []
+    PipelineEngine._report(SimpleNamespace(_log=said.append), "the language model", None, e.value)
+    out = capsys.readouterr()
+    assert said == [f"SYS: {reason}"] and out.out.strip() == f"[Pipeline] no answer: {reason}" and not out.err
+    PipelineEngine._report(SimpleNamespace(_log=said.append), "the language model", None, ValueError("odd"))
+    assert "ValueError: odd" in capsys.readouterr().err         # anything else keeps its traceback
+
+
+@pytest.mark.parametrize(("domain", "message", "page_file", "named"), [
+    ("gpu_memory", "Not enough memory.", False, "4.5 GB of graphics memory needed, 4 GB free"),
+    ("system_memory", "Not enough memory.", False, "4.5 GB of RAM needed, 4 GB free"),
+    ("system_memory", "Not enough memory.", True, "run out of page file space (4.5 GB needed, 4 GB left)"),
+    ("storage", "Not enough memory.", False, "4.5 GB of disk space needed, 4 GB free"),
+    (None, "Not enough GPU memory (VRAM) right now.", False, "4.5 GB of graphics memory needed, 4 GB free"),
+])
+def test_the_reason_names_the_memory_that_was_short(
+        boot, monkeypatch, capsys, domain, message, page_file, named) -> None:
+    from jarvis.engines import memory
+
+    monkeypatch.setattr(memory, "page_file_short", lambda: page_file)
+    lack = magnitude._lack({"message": message, "shortage": {
+        "domain": domain, "requiredBytes": 45 * 10**8, "availableBytes": 4 * 10**9}})
+    failed = {"id": "quick", "name": "QUICK", "quant": "Q4", "loaded": False, "stage": "", "state": "Failed",
+              "load_error": message, "lack": lack}
+    monkeypatch.setattr(magnitude, "find_model", lambda _: failed)
+    monkeypatch.setattr(magnitude, "on_disk", lambda: [failed])
+    monkeypatch.setattr(local, "LOAD_GRACE_S", -1)
+    with pytest.raises(local.NoRoom) as e:
+        boot.engines._follow("quick", "QUICK Q4", lambda: False)
+    boot.engines._block("quick", e.value)
+    kind = named.split(" of ")[-1].split(" needed")[0].split(" (")[0]
+    assert named in route.blocked and f"short of {kind})" in capsys.readouterr().out
+    assert kind in boot.engines._explain("quick", e.value)
+
+
+def test_the_room_hears_the_reason_once_and_the_keyboard_every_time(monkeypatch, capsys) -> None:
+    from providers.engine_pipeline import PipelineEngine
+
+    class Refuses:
+        async def chat(self, messages: Any, tools: Any = None) -> Any:
+            raise route.NotLoaded(route.blocked)
+            yield
+
+    class Speaker:
+        said: list[str] = []
+
+        async def speak(self, text: str) -> Any:
+            self.said.append(text)
+            yield b"00"
+
+    clock = [1000.0]
+    monkeypatch.setattr(route.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(route, "blocked", "")
+    route.block("QUICK couldn't load: 4.5 GB of RAM needed, 4 GB free.")
+    log: list[str] = []
+    speaker = Speaker()
+    engine = PipelineEngine(Refuses(), None, speaker, log=log.append)
+
+    def ask(text: str, heard: bool) -> int:
+        async def go() -> None:
+            engine._heard_text = text if heard else ""
+            await engine.send_client_content(turns={"parts": [{"text": text}]})
+            await engine._gen
+
+        before = len(speaker.said)
+        asyncio.run(go())
+        return len(speaker.said) - before
+
+    assert ask("hello", heard=True) == 1
+    clock[0] += 10
+    assert ask("the radio", heard=True) == 0 and ask("[SYSTEM_ALERT] GPU load is at 96%", heard=False) == 0
+    assert ask("typed", heard=False) == 1
+    clock[0] += 31
+    assert ask("hello again", heard=True) == 1
+    out = capsys.readouterr()
+    assert log == [f"SYS: {route.blocked}"] and out.out.count("no answer") == 1 and not out.err
+
+    route.block(route.blocked)              # another try failed the same way
+    assert ask("and now", heard=True) == 1 and len(log) == 2

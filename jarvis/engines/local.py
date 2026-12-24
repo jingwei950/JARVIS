@@ -72,6 +72,12 @@ class NoRoom(EngineError):
         self.lack = lack
 
 
+def _which(lack: dict[str, Any]) -> str:
+    """The memory that was short, as the user knows it."""
+    return next((words for key, words in (("page_file", "page file space"), ("card", "graphics memory"),
+                                          ("ram", "RAM"), ("disk", "disk space")) if lack.get(key)), "memory")
+
+
 class _Swap:
     """A lock that shows when somebody wants it, so that loading ahead of a question can give way."""
 
@@ -503,9 +509,9 @@ class LocalEngines:
         if not isinstance(why, NoRoom):
             return                          # stopped by the user, or a passing trouble
         lack = why.lack
-        route.blocked = str(why) if not lack else (
-            f"{self._name(model_id)} couldn't load: {lack['needs']:g} GB of {'graphics card ' if lack['card'] else ''}"
-            f"memory needed, {lack['free']:g} GB free.")
+        route.block(str(why) if not lack or lack.get("page_file") else (
+            f"{self._name(model_id)} couldn't load: {lack['needs']:g} GB of {_which(lack)} needed, "
+            f"{lack['free']:g} GB free."))
         self.publish()
 
     @staticmethod
@@ -518,10 +524,11 @@ class LocalEngines:
 
     def _explain(self, model_id: str, why: EngineError) -> str:
         lack = why.lack if isinstance(why, NoRoom) else None
-        if not lack:
+        if not lack or lack.get("page_file"):
             return str(why) if str(why).endswith((".", "!", "?")) else f"{why}."
         beside = " next to the voice" if lack["card"] and self._voice_on_card() else ""
-        return f"{self._name(model_id)} doesn't fit{beside} (needs {lack['needs']:g} GB, {lack['free']:g} GB free)."
+        return (f"{self._name(model_id)} doesn't fit{beside} (needs {lack['needs']:g} GB of {_which(lack)}, "
+                f"{lack['free']:g} GB free).")
 
     def _set_effort(self, role: str, effort: str) -> None:
         if role not in ("talking", "brain") or effort not in self._thinking(role)["options"]:
@@ -612,7 +619,13 @@ class LocalEngines:
 
         def give_up(why: str, lack: dict[str, Any] | None = None) -> EngineError:
             took = time.monotonic() - (self._clock.began if self._clock else began)
-            print(f"[Engines] {title} gave up after {took:.0f} s: {why} (last state: {last})", flush=True)
+            if lack and lack["ram"] and memory.page_file_short():
+                lack = {**lack, "page_file": True}
+                why = (f"{self._name(model_id)} couldn't load: Windows has run out of page file space "
+                       f"({lack['needs']:g} GB needed, {lack['free']:g} GB left). "
+                       "Close some apps or make the page file bigger.")
+            short = f"; short of {_which(lack)}" if lack else ""
+            print(f"[Engines] {title} gave up after {took:.0f} s: {why} (last state: {last}{short})", flush=True)
             if lack and lack["ram"]:
                 print(memory.shortage_line(), flush=True)
             self._clock = None
