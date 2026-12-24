@@ -29,8 +29,10 @@ WHAT IS DELIBERATELY NOT HERE
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import time
+from contextlib import aclosing
 from importlib.util import find_spec
 from typing import Any, AsyncIterator, Optional
 
@@ -482,20 +484,29 @@ class OpenAICompatLLM:
                  temperature: float | None = None) -> tuple[str, list[FunctionCall]]:
         """Text and any tool calls. Raises on failure so the ladder can read the
         error, classify it and rest this rung exactly as it rests a Gemini one."""
+        for last in (False, True):
+            try:
+                return self._complete_once(messages, tools, timeout, temperature)
+            except ModelStopped:
+                if last:
+                    raise
+                time.sleep(_SWAP_PAUSE_S)
+
+    def _complete_once(self, messages, tools, timeout, temperature) -> tuple[str, list[FunctionCall]]:
         route.ready_sync(self.base, timeout or self.timeout)
         to = route.target(self.base, self.model, spoken=False)
         if to.stand_in and not to.sees and any(_has_picture(m) for m in messages):
             raise RuntimeError(f"{to.model} is working for Hermes and cannot see pictures")
         try:
             body = self._body(to, messages, tools, False, temperature)
-            with self._httpx.Client(timeout=timeout or self.timeout,
-                                    trust_env=self._trust_env) as cl:
+            with route.using(to.base), self._httpx.Client(
+                    timeout=timeout or self.timeout, trust_env=self._trust_env) as cl:
                 r = cl.post(f"{to.base}/chat/completions", headers=self._headers(), json=body)
                 refused = self._refuses_effort(r.status_code, body)
                 if refused:
                     r = cl.post(f"{to.base}/chat/completions", headers=self._headers(), json=body)
                 if r.status_code >= 400:
-                    raise RuntimeError(f"{r.status_code} {_terse(r.text)}")
+                    raise _refusal(r.status_code, r.text)
                 self._effort_ignored(to.model, refused)
                 data = r.json()
         except Exception as e:
@@ -517,6 +528,18 @@ class OpenAICompatLLM:
         the end. Streaming is what lets speech start before the sentence is
         finished; a server that cannot stream still works, it just answers all
         at once."""
+        for last in (False, True):
+            try:
+                async with aclosing(self._chat_once(messages, tools, stream, temperature)) as pieces:
+                    async for piece in pieces:
+                        yield piece
+                return
+            except ModelStopped:        # always before the first word
+                if last:
+                    raise
+                await asyncio.sleep(_SWAP_PAUSE_S)
+
+    async def _chat_once(self, messages, tools, stream, temperature) -> AsyncIterator[dict]:
         await route.ready(self.base)
         to = route.target(self.base, self.model, spoken=True)
         body = self._body(to, messages, tools, stream, temperature)
@@ -527,58 +550,58 @@ class OpenAICompatLLM:
         # the pipeline engine, which names the provider and its target itself —
         # see providers/engine_pipeline._report. `complete()` IS wrapped, because
         # its caller is core/gemini.py's ladder, which has no such context.
-        async with self._httpx.AsyncClient(timeout=timeout,
-                                           trust_env=self._trust_env) as cl:
-            if not stream:
-                r = await self._post(cl, to, body)
-                msg = ((r.json().get("choices") or [{}])[0].get("message") or {})
-                if msg.get("content"):
-                    yield {"text": msg["content"]}
-                if msg.get("tool_calls"):
-                    buf = _ToolCallBuffer()
-                    buf.feed([{"index": i, **tc}
-                              for i, tc in enumerate(msg["tool_calls"])])
-                    yield {"tool_calls": buf.drain()}
-                return
+        with route.using(to.base):
+            async with self._httpx.AsyncClient(timeout=timeout,
+                                               trust_env=self._trust_env) as cl:
+                if not stream:
+                    r = await self._post(cl, to, body)
+                    msg = ((r.json().get("choices") or [{}])[0].get("message") or {})
+                    if msg.get("content"):
+                        yield {"text": msg["content"]}
+                    if msg.get("tool_calls"):
+                        buf = _ToolCallBuffer()
+                        buf.feed([{"index": i, **tc}
+                                  for i, tc in enumerate(msg["tool_calls"])])
+                        yield {"tool_calls": buf.drain()}
+                    return
 
-            buf = _ToolCallBuffer()
-            request = cl.build_request("POST", f"{to.base}/chat/completions",
-                                       headers=self._headers(), json=body)
-            r = await cl.send(request, stream=True)
-            try:
-                refused = self._refuses_effort(r.status_code, body)
-                if refused:
+                buf = _ToolCallBuffer()
+                request = cl.build_request("POST", f"{to.base}/chat/completions",
+                                           headers=self._headers(), json=body)
+                r = await cl.send(request, stream=True)
+                try:
+                    refused = self._refuses_effort(r.status_code, body)
+                    if refused:
+                        await r.aclose()
+                        r = await cl.send(cl.build_request(
+                            "POST", f"{to.base}/chat/completions",
+                            headers=self._headers(), json=body), stream=True)
+                    if r.status_code >= 400:
+                        raise _refusal(r.status_code, (await r.aread()).decode("utf-8", "replace"))
+                    self._effort_ignored(to.model, refused)
+                    async for line in r.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        payload = line[5:].strip()
+                        if payload == "[DONE]":
+                            break
+                        try:
+                            delta = ((json.loads(payload).get("choices") or [{}])[0]
+                                     .get("delta") or {})
+                        except Exception:
+                            # One malformed frame must not end the answer. Servers
+                            # do emit keepalives and comments that are not JSON.
+                            continue
+                        if delta.get("content"):
+                            yield {"text": delta["content"]}
+                        if delta.get("tool_calls"):
+                            buf.feed(delta["tool_calls"])
+                finally:
                     await r.aclose()
-                    r = await cl.send(cl.build_request(
-                        "POST", f"{to.base}/chat/completions",
-                        headers=self._headers(), json=body), stream=True)
-                if r.status_code >= 400:
-                    detail = _terse((await r.aread()).decode("utf-8", "replace"))
-                    raise RuntimeError(f"{r.status_code} {detail}")
-                self._effort_ignored(to.model, refused)
-                async for line in r.aiter_lines():
-                    if not line or not line.startswith("data:"):
-                        continue
-                    payload = line[5:].strip()
-                    if payload == "[DONE]":
-                        break
-                    try:
-                        delta = ((json.loads(payload).get("choices") or [{}])[0]
-                                 .get("delta") or {})
-                    except Exception:
-                        # One malformed frame must not end the answer. Servers
-                        # do emit keepalives and comments that are not JSON.
-                        continue
-                    if delta.get("content"):
-                        yield {"text": delta["content"]}
-                    if delta.get("tool_calls"):
-                        buf.feed(delta["tool_calls"])
-            finally:
-                await r.aclose()
 
-            calls = buf.drain()
-            if calls:
-                yield {"tool_calls": calls}
+                calls = buf.drain()
+                if calls:
+                    yield {"tool_calls": calls}
 
     async def _post(self, cl, to: route.Target, body: dict):
         """One request for a whole answer, tried again without an effort the model refuses."""
@@ -587,7 +610,7 @@ class OpenAICompatLLM:
         if refused:
             r = await cl.post(f"{to.base}/chat/completions", headers=self._headers(), json=body)
         if r.status_code >= 400:
-            raise RuntimeError(f"{r.status_code} {_terse(r.text)}")
+            raise _refusal(r.status_code, r.text)
         self._effort_ignored(to.model, refused)
         return r
 
@@ -622,14 +645,22 @@ class OpenAICompatLLM:
             return
         t0 = time.monotonic()
         try:
-            # The same request a spoken question makes, or the cached prefix is no use.
-            await route.ready(self.base)
-            to = route.target(self.base, self.model, spoken=True)
-            body = self._body(to, messages, tools, False, None)
-            body["max_tokens"] = 1
-            async with self._httpx.AsyncClient(timeout=max(self.timeout, 180.0),
-                                               trust_env=self._trust_env) as cl:
-                await self._post(cl, to, body)
+            for last in (False, True):
+                # The same request a spoken question makes, or the cached prefix is no use.
+                await route.ready(self.base)
+                to = route.target(self.base, self.model, spoken=True)
+                body = self._body(to, messages, tools, False, None)
+                body["max_tokens"] = 1
+                try:
+                    with route.using(to.base):
+                        async with self._httpx.AsyncClient(timeout=max(self.timeout, 180.0),
+                                                           trust_env=self._trust_env) as cl:
+                            await self._post(cl, to, body)
+                    break
+                except ModelStopped:
+                    if last:
+                        return          # models are being switched; the next one warms on its own
+                    await asyncio.sleep(_SWAP_PAUSE_S)
             await self.keep_warm()
             if log:
                 log(f"SYS: thinking model warm ({to.model}, "
@@ -706,7 +737,10 @@ class OpenAICompatLLM:
         """
         if self._vision_known == self.model or route.stand_in:   # a stand-in's eyes say nothing about this one
             return bool(self.caps.get("vision"))
-        seen = self.can_see()
+        told = route.known.get(self.model) if self.base == route.BASE_URL else None
+        if told is None and self.base == route.BASE_URL and route.held():
+            return bool(self.caps.get("vision"))    # still loading: no answer now must not be saved as "no"
+        seen = bool(told["sees"]) if told else self.can_see()
         self.caps["vision"] = seen
         self._vision_known = self.model
         if save is not None:
@@ -751,6 +785,19 @@ class OpenAICompatLLM:
             seen = self.ensure_vision_known()
             note = "  |  can see images" if seen else "  |  text only"
         return True, f"Answered in {took:.2f}s{note}"
+
+
+# Magnitude ends the requests waiting for a model when another one is loaded instead of it.
+_SWAP_PAUSE_S = 0.5
+
+
+class ModelStopped(RuntimeError):
+    """The model went out of memory before it answered. Nothing is wrong: ask again once."""
+
+
+def _refusal(status: int, text: str) -> RuntimeError:
+    stopped = status == 409 and ("model_instance_stopped" in text or "instance was stopped" in text)
+    return (ModelStopped if stopped else RuntimeError)(f"{status} {_terse(text)}")
 
 
 def _with_address(exc: Exception, base: str) -> Exception:

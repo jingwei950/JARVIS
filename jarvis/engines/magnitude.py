@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -22,8 +23,10 @@ ROOT_URL = "http://127.0.0.1:10100"
 BASE_URL = f"{ROOT_URL}/inference/v1"
 DATA = Path.home() / ".magnitude"
 
-# What Whisper and the Qwen3-TTS voice need on the same graphics card.
+# Magnitude takes its reserve off the memory that is free at that moment. So it is what the voice still needs:
+# all of Whisper and Qwen3-TTS before they are loaded, a small margin once they are (or don't use the card).
 VRAM_FOR_VOICE = "5G"
+VRAM_MARGIN = "1G"
 # A voice reply waits on the model, so an idle one stays loaded longer than Magnitude's default hour.
 IDLE_MINUTES = 240
 # Never fill the disk to the brim: Windows and the page file need room.
@@ -110,14 +113,31 @@ def cli(*args: str, timeout: float = 60) -> dict[str, Any]:
         try:
             message = json.loads(e.output[e.output.index("{"):])["error"]["message"]
         except (ValueError, KeyError, TypeError):
-            raise
+            raise e from None
         raise EngineError(f"Magnitude: {message}") from e
 
 
-def reserve_vram() -> None:
-    """Leave the voice its share of the graphics card, unless the user set limits of their own."""
-    if cli("memory", "show").get("mode") != "custom":
-        cli("memory", "set", "--vram-reserve", VRAM_FOR_VOICE)
+def reserve() -> int | None:
+    """The bytes kept free on the graphics card: 0 for no limit, None when there are limits of another kind,
+    which only the user can have set."""
+    said = cli("memory", "show")
+    limits = {k: v for k, v in (said.get("limits") or {}).items() if v}
+    if said.get("mode") != "custom" and not limits:
+        return 0
+    if set(limits) == {"vram"} and set(limits["vram"]) == {"reserveBytes"}:
+        return int(limits["vram"]["reserveBytes"])
+    return None
+
+
+def is_size(count: int | None, size: str) -> bool:
+    """Whether a number of bytes is this "5G", counted in thousands or in 1024s."""
+    n = int(size[:-1] or 0) if size else 0
+    return bool(n) and count in (n * 1000**3, n * 1024**3)
+
+
+def set_reserve(size: str) -> None:
+    """Magnitude stops the model in memory for this, along with any reply it is giving."""
+    cli("memory", "set", "--vram-reserve", size, timeout=120)
 
 
 # --- models ------------------------------------------------------------------------------------
@@ -148,6 +168,20 @@ def _failure(f: dict[str, Any]) -> str:
     if _tag(f) == "MemoryShortage":
         return _shortage(f)
     return known.get(_tag(f)) or str(f.get("message") or _tag(f) or "unknown reason")
+
+
+def _lack(f: dict[str, Any]) -> dict[str, Any] | None:
+    """The numbers of a memory shortage in GB, from its fields or else from the sentence."""
+    said, lack = str(f.get("message") or ""), f.get("shortage") or {}
+    if lack.get("requiredBytes"):
+        needs, free = lack["requiredBytes"] / 1e9, (lack.get("availableBytes") or 0) / 1e9
+    else:
+        found = re.search(r"needs ([\d.]+) ?GB.*?([\d.]+) ?GB[^.]* is available", said)
+        if not found:
+            return None
+        needs, free = float(found[1]), float(found[2])
+    return {"needs": round(needs, 1), "free": round(free, 1),
+            "card": lack.get("domain") == "gpu_memory" or "VRAM" in said}
 
 
 def _shortage(f: dict[str, Any]) -> str:
@@ -183,15 +217,22 @@ def row(model: dict[str, Any]) -> dict[str, Any]:
         "installed": "installation" in state and _tag(state) != "Unavailable",
         "loaded": _tag(state.get("residencyState")) == "Ready",
         "in_memory": _tag(state.get("residencyState")) in ("Requested", "Loading", "Ready", "Stopping"),
-        "progress": None, "error": "", "load_error": "",
+        "progress": None, "error": "", "load_error": "", "lack": None, "stage": "", "fraction": None,
+        "state": " ".join(filter(None, (_tag(state.get("residencyState")),
+                                        str((state.get("residencyState") or {}).get("reason") or "")))),
         "from_ollama": _tag((model.get("origin") or {}).get("source")) == "Ollama",
     }
     if _tag(state) in ("Installing", "Updating"):
         p = state.get("progress") or {}
         out["progress"] = {"done": int(p.get("completedBytes") or 0), "total": int(p.get("totalBytes") or 0),
                            "speed": int(p.get("bytesPerSecond") or 0)}
+    if _tag(state.get("residencyState")) in ("Requested", "Loading"):
+        out["stage"] = str(state["residencyState"].get("stage") or "queued")
+        out["fraction"] = state["residencyState"].get("fraction")
     if _tag(state.get("residencyState")) == "Failed":
-        out["load_error"] = _failure(state["residencyState"].get("failure") or {})
+        failure = state["residencyState"].get("failure") or {}
+        out["load_error"] = _failure(failure)
+        out["lack"] = _lack(failure) if _tag(failure) == "MemoryShortage" else None
     elif (state.get("residencyState") or {}).get("reason") == "memory_pressure":
         out["load_error"] = "it was stopped because the computer ran low on memory"
     if _tag(state) in ("InstallFailed", "UpdateFailed"):
@@ -245,9 +286,10 @@ def load(model_id: str) -> None:
 
 
 def unload(*model_ids: str) -> None:
-    """Take these models out of memory, and return once the memory is free. Magnitude itself keeps running."""
+    """Take these models (all, when none are named) out of memory, and return once the memory is free.
+    Magnitude itself keeps running."""
     here = {m["id"] for m in on_disk() if m["in_memory"]}
-    ours = here.intersection(model_ids)
+    ours = here.intersection(model_ids) if model_ids else here
     for model_id in ours:
         cli("models", "stop", model_id, timeout=120)
     end = time.monotonic() + 30

@@ -47,7 +47,7 @@ function facts(m: LocalModel): string {
 const ROLES: [LocalRole, string][] = [['talking', 'TALKING'], ['brain', 'BRAIN']];
 
 function Model({ m, en }: { m: LocalModel; en: LocalEnginesInfo }) {
-  const cannot = en.busy || !m.fits || !m.room;
+  const cannot = (en.busy && !en.switching) || !m.fits || !m.room;
   const has = (role: LocalRole) => m.installed && m.id === (role === 'talking' ? en.model : en.brain);
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>

@@ -1,0 +1,309 @@
+"""Loading models: ahead of the first question, beside a voice on the same graphics card, and when it goes wrong."""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_ask_hermes import ANSWER
+from test_local_engines import card, fake, providers, unused_port  # noqa: F401  - fixtures
+from test_model_roles import hear, pc, pytestmark, until, voice  # noqa: F401  - fixtures
+
+from jarvis.engines import local, magnitude, route
+
+G = 10**9
+TUNED = [["queued", 0], ["optimizing", 0.25], ["optimizing", 0.5], ["loading_weights", 0.8], ["finalizing", 0.99]]
+
+
+@pytest.fixture
+def boot(pc, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
+    """JARVIS as it starts: everything chosen, nothing in memory."""
+    models = pc.fake.read()["models"]
+    for m in models.values():
+        m["residencyState"] = {"_tag": "Unloaded"}
+    pc.fake.write(models=models, calls=[], killed=[], limits={"vram": {"reserveBytes": G}})
+
+    def start(wait: bool = True, **state: Any) -> None:
+        pc.fake.write(**state)
+        pc.engines.autostart(None)
+        if wait:
+            until(idle, 30)
+
+    def idle() -> bool:
+        return pc.engines._worker is None and not (pc.engines._ahead and pc.engines._ahead.is_alive())
+
+    def press(model: str, role: str = "talking") -> None:
+        asyncio.run(pc.engines.handle({"type": "engines.use", "id": model, "role": role}))
+
+    def model_step() -> dict[str, Any]:
+        return next(s for s in pc.card.seen[-1]["steps"] if s["id"] == "model")
+
+    def reserves() -> list[str]:
+        return [c.split()[-1] for c in pc.fake.read()["calls"] if c.startswith("memory set")]
+
+    def gpu_voice(state: str = "") -> None:
+        pc.providers.save_providers(pipeline={"llm": local.SERVICE, "tts": "qwen3_tts"})
+        if state:
+            route.voice["qwen3_tts"] = state
+
+    pc.start, pc.idle, pc.push, pc.model_step = start, idle, press, model_step
+    pc.reserves, pc.gpu_voice = reserves, gpu_voice
+    yield pc
+    pc.fake.write(slow=0, stuck=0)
+
+
+def asked(pc) -> list[str]:  # noqa: F811
+    """The models requests reached the server for."""
+    log = Path(str(pc.fake.dir / "state.json") + ".asked")
+    return log.read_text().split() if log.exists() else []
+
+
+# --- ahead of the first question ------------------------------------------------------------------
+
+
+def test_the_talking_model_loads_with_jarvis_and_shows_how_far_it_is(boot, capsys) -> None:
+    boot.start(slow=6, stages=TUNED)
+    assert boot.loads() == ["quick"] and boot.in_memory() == ["quick"] and not route.held()
+    shown = [e["loading"] for e in boot.card.seen if e["loading"]]
+    assert {"id": "quick", "name": "QUICK Q4", "stage": local.STAGES["optimizing"], "pct": 25} in shown
+    assert {"id": "quick", "name": "QUICK Q4", "stage": "Reading the model from disk", "pct": 80} in shown
+    assert boot.card.seen[-1]["loading"] is None and boot.model_step()["detail"] == "QUICK Q4"
+    out = capsys.readouterr().out
+    lines = [x for x in out.splitlines() if "loaded in" in x]
+    assert len(lines) == 1 and lines[0].startswith("[Engines] QUICK Q4 loaded in ")
+    total, tuning, reading, other = (int(w.strip("(),")) for w in lines[0].split() if w.strip("(),").isdigit())
+    assert tuning >= 1 and abs(total - tuning - reading - other) <= 1
+    assert "[Engines] quick: optimizing at " in out and "[Engines] quick: loading_weights at " in out
+
+
+@pytest.mark.parametrize("choice", [{"mode": "gemini"}, {"pipeline": {"llm": local.OLLAMA}}])
+def test_nothing_loads_ahead_for_another_voice(boot, choice: dict[str, Any]) -> None:
+    boot.providers.save_providers(**choice)
+    boot.start()
+    assert boot.loads() == [] and not route.held()
+
+
+def test_a_question_meanwhile_waits_for_that_one_load(boot) -> None:
+    boot.start(wait=False, slow=4)
+    until(lambda: route.held())
+    assert hear(voice(boot)) == "quick/none"
+    until(boot.idle)
+    assert boot.loads() == ["quick"] and asked(boot) == ["quick"]
+
+
+def test_a_job_goes_before_the_load_ahead(boot) -> None:
+    boot.start(wait=False, slow=1000)
+    until(lambda: boot.loads() == ["quick"])
+    boot.fake.write(slow=0)
+    worker = boot.ask([ANSWER])
+    until(lambda: boot.said and boot.settled() and boot.idle())
+    assert worker.seen == [(["clever"], "clever")]
+    assert boot.loads() == ["quick", "clever", "quick"] and boot.in_memory() == ["quick"] and not route.held()
+
+
+def test_a_job_with_the_same_model_keeps_the_load_ahead(boot) -> None:
+    boot.engines._save(brain="quick")
+    boot.start(wait=False, slow=5)
+    until(lambda: boot.loads() == ["quick"])
+    boot.ask([ANSWER])
+    until(lambda: boot.said and boot.settled() and boot.idle())
+    assert boot.loads() == ["quick"] and boot.in_memory() == ["quick"]
+
+
+def test_a_button_goes_before_the_load_ahead(boot) -> None:
+    boot.start(wait=False, slow=1000)
+    until(lambda: boot.loads() == ["quick"] and boot.engines._worker is None)
+    boot.fake.write(slow=0)
+    boot.push("huge")
+    until(lambda: boot.engines.talking == "huge" and boot.idle())
+    assert boot.loads() == ["quick", "huge"] and boot.in_memory() == ["huge"] and not route.held()
+
+
+def test_seeing_is_read_from_the_server_and_never_saved_while_loading(boot) -> None:
+    saved: list[Any] = []
+    llm = voice(boot)
+    with route.hold():
+        route.known.clear()
+        assert llm.ensure_vision_known(saved.append) is False and saved == []
+    route.known.update(magnitude.abilities())
+    assert llm.ensure_vision_known(saved.append) is True and saved[0]["vision"] == "1"
+    assert asked(boot) == []
+
+
+# --- the graphics card, shared with the voice -------------------------------------------------------
+
+
+def test_the_voice_loads_first_and_then_only_a_margin_is_kept_free(boot) -> None:
+    """The PC: 5G set by an earlier JARVIS, of a card on which the voice then takes 5 of the 16 GB."""
+    boot.gpu_voice("loading")
+    boot.start(wait=False, limits={"vram": {"reserveBytes": 5 * G}}, card={"total": 16, "voice": 0})
+    until(lambda: any("Waiting for the voice" in (e["loading"] or {}).get("stage", "") for e in boot.card.seen))
+    assert boot.loads() == [] and boot.reserves() == []
+    boot.fake.write(card={"total": 16, "voice": 5})     # 8 GB would not fit beside another 5 kept free
+    route.voice["qwen3_tts"] = "ready"
+    until(boot.idle)
+    assert boot.reserves() == ["1G"] and boot.in_memory() == ["quick"] and boot.fake.read()["killed"] == []
+    boot.push("clever")
+    until(lambda: boot.engines.talking == "clever" and boot.idle())
+    assert boot.reserves() == ["1G"]        # it has the right value already
+
+
+@pytest.mark.parametrize("state", ["failed", "loading"])
+def test_a_voice_that_never_comes_keeps_its_room(boot, monkeypatch: pytest.MonkeyPatch, state: str) -> None:
+    monkeypatch.setattr(local, "VOICE_WAIT_S", 0.5)
+    boot.gpu_voice(state)
+    boot.start(limits={"vram": {"reserveBytes": 5 * G}})
+    assert boot.reserves() == [] and boot.in_memory() == ["quick"]
+
+
+@pytest.mark.parametrize("limits", [
+    {"vram": {"reserveBytes": 4 * G}}, {"vram": {"reserveBytes": 5 * G, "maxBytes": 12 * G}},
+    {"vram": {"reserveBytes": 5 * G}, "host": {"reserveBytes": G}}, {"devices": {"a": {"reserveBytes": 5 * G}}}])
+def test_the_users_own_limits_are_left_alone(boot, limits: dict[str, Any]) -> None:
+    boot.start(limits=limits)
+    boot.press(type="engines.setup")
+    assert boot.reserves() == [] and boot.fake.read()["limits"] == limits
+
+
+def test_the_reserve_never_changes_during_a_reply(boot) -> None:
+    models = boot.fake.read()["models"]
+    models["quick"]["residencyState"] = {"_tag": "Ready"}
+    boot.fake.write(models=models, limits={"vram": {"reserveBytes": 5 * G}})
+    with route.using(route.BASE_URL):
+        boot.push("huge")
+        time.sleep(1.5)
+        assert boot.reserves() == [] and boot.in_memory() == ["quick"]
+    until(lambda: boot.engines.talking == "huge" and boot.idle())
+    assert boot.reserves() == ["1G"] and boot.fake.read()["killed"] == []
+
+
+def test_a_voice_switched_on_later_loads_before_the_model_comes_back(boot) -> None:
+    boot.start(card={"total": 16, "voice": 0})
+    boot.gpu_voice()
+    boot.engines.voice_moved()
+    assert boot.in_memory() == []           # free before the voice reconnects
+    time.sleep(0.6)
+    assert boot.loads() == ["quick", "quick"]       # loaded, stopped
+    boot.fake.write(card={"total": 16, "voice": 5})
+    route.voice["qwen3_tts"] = "ready"
+    until(boot.idle)
+    assert boot.loads() == ["quick", "quick", "quick"] and boot.in_memory() == ["quick"]
+    boot.engines.voice_moved()                      # saving again changes nothing
+    until(boot.idle)
+    assert len(boot.loads()) == 3
+
+
+# --- switching --------------------------------------------------------------------------------------
+
+
+def test_a_model_that_does_not_fit_leaves_the_old_one_answering(boot) -> None:
+    boot.gpu_voice("ready")
+    boot.start(card={"total": 16, "voice": 6.5})
+    end = boot.press(type="engines.use", id="clever", role="talking")
+    assert boot.model_step()["state"] == "failed"
+    assert boot.model_step()["detail"] == (
+        "CLEVER doesn't fit next to the voice (needs 9 GB, 8.5 GB free). Back to QUICK.")
+    assert end["model"] == "quick" and boot.in_memory() == ["quick"] and boot.card.wired == ["quick"]
+    assert hear(voice(boot)) == "quick/none" and not route.held()
+
+
+def test_the_pcs_own_sentence_gives_the_numbers() -> None:
+    said = ("Not enough GPU memory (VRAM) right now. This model needs 9 GB of GPU memory (VRAM) and 4 GB is available. "
+            "Close other apps or services using the GPU, or choose a smaller model.")
+    assert magnitude._lack({"message": said}) == {"needs": 9.0, "free": 4.0, "card": True}
+
+
+def test_the_last_press_wins(boot) -> None:
+    boot.start()
+    boot.card.wired.clear()
+    boot.fake.write(slow=1000)
+    boot.push("huge")
+    until(lambda: boot.loads()[-1] == "huge")
+    assert boot.card.seen[-1]["switching"] is True
+    boot.fake.write(slow=0)
+    boot.push("clever")
+    until(lambda: boot.engines.talking == "clever" and boot.idle())
+    assert boot.loads() == ["quick", "huge", "clever"] and boot.in_memory() == ["clever"]
+    assert boot.card.wired == ["clever"] and boot.model_step()["state"] == "done" and not route.held()
+
+
+def test_a_question_held_by_a_switch_goes_to_the_new_model(boot) -> None:
+    """Its session still names the old one, which would make Magnitude swap straight back."""
+    boot.start()
+    boot.fake.write(slow=4)
+    boot.push("huge")
+    until(lambda: route.held())
+    assert hear(voice(boot)) == "huge/-"
+    until(boot.idle)
+    boot.press(type="engines.use", id="quick", role="talking")
+    assert hear(voice(boot)) == "quick/none" and route.moved == {"huge": "quick"}
+
+
+def test_a_request_stopped_by_a_switch_asks_once_more(boot) -> None:
+    boot.start()
+    llm, logged = voice(boot), []
+    stopped = Path(str(boot.fake.dir / "state.json") + ".stopped")
+    for ask in (lambda: hear(llm), lambda: llm.complete([])[0],
+                lambda: asyncio.run(llm.warmup([{"role": "user", "content": "hi"}], log=logged.append)) or "quick/"):
+        stopped.touch()
+        before = len(asked(boot))
+        assert ask().startswith("quick/") and len(asked(boot)) == before + 2
+    assert len(logged) == 1 and "model warm" in logged[0]
+
+
+def test_a_stopped_request_waits_for_the_model_that_is_coming(boot) -> None:
+    boot.start()
+    Path(str(boot.fake.dir / "state.json") + ".stopped").touch()
+    got: list[str] = []
+    asking = threading.Thread(target=lambda: got.append(hear(voice(boot))))
+    asking.start()
+    until(lambda: len(asked(boot)) == 1)
+    with route.hold():
+        time.sleep(1)
+        assert got == [] and len(asked(boot)) == 1
+    asking.join(10)
+    assert got == ["quick/none"] and route._running == 0
+
+
+# --- a load that goes wrong -------------------------------------------------------------------------
+
+
+def test_a_load_that_was_stopped_is_asked_for_once_more(boot, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setattr(local, "LOAD_LOST_S", 0.3)
+    boot.start(lost=1)
+    assert boot.loads() == ["quick", "quick"] and boot.in_memory() == ["quick"]
+    assert "not loading any more (Stopped replacement), asking for it again" in capsys.readouterr().out
+
+
+def test_a_load_that_is_stopped_twice_says_so(boot, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setattr(local, "LOAD_LOST_S", 0.3)
+    boot.start(lost=9)
+    assert boot.loads() == ["quick", "quick"] and boot.model_step()["state"] == "failed"
+    assert "stopped twice while it was loading (Stopped replacement)" in boot.model_step()["detail"]
+    assert "(last state: Stopped replacement)" in capsys.readouterr().out and not route.held()
+
+
+def test_a_load_stuck_at_queued_names_the_stage(boot, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setattr(local, "LOAD_STUCK_S", 1)
+    boot.start(stuck=1)
+    assert boot.model_step()["state"] == "failed" and boot.loads() == ["quick"]
+    assert "is stuck: Waiting for memory 0%" in boot.model_step()["detail"]
+    assert "Magnitude's stage: queued" in boot.model_step()["detail"]
+    assert "(last state: Loading queued 0%)" in capsys.readouterr().out and not route.held()
+
+
+def test_a_slow_load_that_moves_is_waited_for(boot, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(local, "LOAD_STUCK_S", 1.2)
+    began = time.monotonic()
+    boot.start(slow=8, stages=[["loading_weights", i / 10] for i in range(9)])
+    assert time.monotonic() - began > 2.4 and boot.in_memory() == ["quick"]
+
+
+def test_a_failed_load_shows_magnitudes_reason(boot) -> None:
+    boot.start(short=["quick"])
+    assert boot.model_step()["state"] == "failed" and not route.held()
+    assert boot.model_step()["detail"] == "QUICK doesn't fit (needs 61 GB, 20.5 GB free)."

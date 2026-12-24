@@ -45,6 +45,8 @@ import time
 from importlib.util import find_spec
 from typing import Optional
 
+from jarvis.engines import route
+
 from . import audio
 from .base import DEFAULT_CAPS, Field
 
@@ -129,7 +131,13 @@ class WhisperSTT:
                     f"(the first time also downloads it)")
             # Loading is slow the first time — it downloads the model — and
             # blocking, so it happens in a thread like the recognition itself.
-            self._model, took = await asyncio.to_thread(self._load_blocking)
+            route.voice.setdefault("whisper", "loading")
+            try:
+                self._model, took = await asyncio.to_thread(self._load_blocking)
+            except Exception:
+                route.voice["whisper"] = "failed"
+                raise
+            route.voice["whisper"] = "ready"
             if log:
                 log(f"SYS: speech model ready in {took:.1f}s "
                     f"({self.device}, {self._compute_type()}, "

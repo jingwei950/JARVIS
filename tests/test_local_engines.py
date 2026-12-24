@@ -20,10 +20,14 @@ posix_only = pytest.mark.skipif(os.name == "nt", reason="the fake CLI is a sheba
 
 # A stand-in for the magnitude program. Its state is one JSON file, and every call moves a download on.
 # Like the real one it holds a single model: loading one puts the other out. "slow" makes a load take that
-# many looks, and a model named in "short" doesn't get its memory.
+# many looks, and a model named in "short" doesn't get its memory. "card" is a graphics card in GB: a load
+# gets what is free of it at that moment less the reserve, as in Magnitude 0.3.47.
 FAKE = """#!{python}
-import http.server, json, os, sys
+import fcntl, http.server, json, os, sys
 here = {state!r}
+if sys.argv[1] != "serve":          # one call at a time, as the real server would answer them
+    turn = open(here + ".lock", "w")
+    fcntl.flock(turn, fcntl.LOCK_EX)
 state = json.load(open(here))
 args = [a for a in sys.argv[1:] if a != "--json"]
 if args[0] != "serve":
@@ -58,6 +62,14 @@ if args[0] == "serve":
             self.wfile.write(json.dumps({{"data": SERVED}}).encode())
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            asked = here + ".asked"
+            open(asked, "a").write(body["model"] + "\\n")
+            if os.path.exists(here + ".stopped"):
+                os.remove(here + ".stopped")
+                self.send_response(409); self.end_headers()
+                self.wfile.write(json.dumps({{"error": {{"code": "model_instance_stopped",
+                                                        "message": "model instance was stopped"}}}}).encode())
+                return
             said = body["model"] + "/" + body.get("reasoning_effort", "-")
             self.send_response(200); self.end_headers()
             if body["stream"]:
@@ -70,7 +82,13 @@ if args[0] == "serve":
 elif args[0] == "--version":
     print("1.2.3"); sys.exit()
 elif args[:2] == ["memory", "show"]:
-    out = {{"mode": state["mode"]}}
+    out = {{"mode": state["mode"], "limits": state.get("limits", {{}})}}
+elif args[:2] == ["memory", "set"]:
+    state["mode"], state["limits"] = "custom", {{"vram": {{"reserveBytes": int(args[3][:-1]) * 10**9}}}}
+    for id, s in state["models"].items():
+        if (s.get("residencyState") or {{}}).get("_tag") in ("Loading", "Ready"):
+            state.setdefault("killed", []).append(id)
+            s["residencyState"] = {{"_tag": "Stopped", "reason": "user_stop"}}
 elif args[:2] == ["models", "recommend"]:
     out = {{"models": [{{"model": m}} for m in ALL]}}
 elif args[:2] == ["models", "list"]:
@@ -79,6 +97,9 @@ elif args[:2] == ["models", "list"]:
         home = s.get("residencyState") or {{}}
         if home.get("_tag") == "Loading":
             home["left"] -= 1
+            stages = state.get("stages") or []
+            if 0 <= home["left"] < len(stages):
+                home["stage"], home["fraction"] = stages[-1 - home["left"]]
             if home["left"] < 0:
                 s["residencyState"] = {{"_tag": "Ready"}}
         p = s.get("progress")
@@ -98,10 +119,21 @@ elif args[:2] == ["models", "load"]:
     for s in state["models"].values():
         if "residencyState" in s:
             s["residencyState"] = {{"_tag": "Unloaded"}}
+    needs = {{"quick": 8, "clever": 9, "huge": 9}}[args[2]]
+    card = state.get("card")
+    reserve = state.get("limits", {{}}).get("vram", {{}}).get("reserveBytes", 0) / 1e9
+    free = card and card["total"] - card["voice"] - reserve
     state["models"][args[2]]["residencyState"] = (
+        {{"_tag": "Failed", "failure": {{"_tag": "MemoryShortage", "message": "Not enough GPU memory (VRAM) right now.",
+          "shortage": {{"_tag": "Blocked", "domain": "gpu_memory", "requiredBytes": needs * 10**9,
+                        "availableBytes": int(free * 10**9)}}}}}}
+        if card and needs > free else
+        {{"_tag": "Stopped", "reason": "replacement"}} if state.get("lost") else
+        {{"_tag": "Loading", "stage": "queued", "fraction": 0, "left": 10**9}} if state.get("stuck") else
         {{"_tag": "Failed", "failure": {{"_tag": "MemoryShortage", "message": "Not enough system memory right now.",
           "shortage": {{"requiredBytes": 61_000_000_000, "availableBytes": 20_500_000_000}}}}}}
         if args[2] in state.get("short", []) else {{"_tag": "Loading", "left": state.get("slow", 0)}})
+    state["lost"] = max(0, state.get("lost", 0) - 1)
 elif args[:2] == ["models", "stop"]:
     state["models"][args[2]]["residencyState"] = {{"_tag": "Unloaded"}}
 elif args[:2] == ["models", "cancel"]:
@@ -138,7 +170,8 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unused_port: int):
     base = f"http://127.0.0.1:{unused_port}/inference/v1"
     monkeypatch.setattr(magnitude, "BASE_URL", base)    # never the Magnitude this computer may be running
     monkeypatch.setattr(route, "BASE_URL", base)
-    for name, value in (("stand_in", ""), ("effort", ""), ("known", {}), ("on_ignored", None), ("_loading", 0)):
+    for name, value in (("stand_in", ""), ("effort", ""), ("known", {}), ("on_ignored", None), ("_loading", 0),
+                        ("moved", {}), ("voice", {}), ("_running", 0)):
         monkeypatch.setattr(route, name, value)
     monkeypatch.setattr(magnitude, "helper", process.Helper("Magnitude", f"http://127.0.0.1:{unused_port}/health"))
     yield SimpleNamespace(read=lambda: json.loads(state.read_text()), dir=tmp_path,
@@ -197,8 +230,11 @@ def card(fake, providers, monkeypatch: pytest.MonkeyPatch):
             time.sleep(0.05)
         return seen[-1]
 
-    return SimpleNamespace(engines=engines, press=press, asked=asked, wired=wired, seen=seen, fake=fake,
-                           wire=real_wire)
+    yield SimpleNamespace(engines=engines, press=press, asked=asked, wired=wired, seen=seen, fake=fake,
+                          wire=real_wire)
+    engines._closing = True
+    if engines._ahead:
+        engines._ahead.join(10)
 
 
 def states(event: dict[str, Any]) -> dict[str, str]:
@@ -229,10 +265,6 @@ def test_the_clis_own_error_message_reaches_the_user(fake) -> None:
 
 @posix_only
 def test_limits_the_user_chose_are_left_alone(fake) -> None:
-    magnitude.reserve_vram()
-    fake.write(mode="custom")
-    magnitude.reserve_vram()
-    assert fake.read()["calls"].count("memory set --vram-reserve 5G") == 1
     (fake.dir / "data").mkdir()
     conf = fake.dir / "data" / "config.json"
     conf.write_text('{"modelIdleTimeoutMinutes": 5, "theme": "x"}')

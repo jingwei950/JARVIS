@@ -52,6 +52,8 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import AsyncIterator
 
+from jarvis.engines import route
+
 from . import audio
 from .base import DEFAULT_CAPS, Field
 
@@ -273,9 +275,12 @@ class Qwen3TTS:
             self._log = log
         try:
             t0 = time.monotonic()
+            route.voice.setdefault("qwen3_tts", "loading")
             await asyncio.get_running_loop().run_in_executor(_EXEC, self._prepare)
+            route.voice["qwen3_tts"] = "ready"
             self._log(f"SYS: Qwen3 voice ready in {time.monotonic() - t0:.1f}s")
         except Exception as e:
+            route.voice["qwen3_tts"] = "failed"
             self._log(f"SYS: Qwen3 voice not ready - {type(e).__name__}: {str(e)[:120]}")
 
     async def speak(self, text: str, voice: str = "",

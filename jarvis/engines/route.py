@@ -27,8 +27,12 @@ effort = ""                             # THINKING chosen for TALKING; "" means 
 known: dict[str, dict[str, Any]] = {}   # what Magnitude says each model can do (magnitude.abilities)
 on_ignored: Callable[[str, str], None] | None = None    # told (model, effort) when a model refuses one
 
+moved: dict[str, str] = {}              # a talking model the user left -> the one chosen instead
+voice: dict[str, str] = {}              # parts of the voice on the graphics card -> "loading", "ready", "failed"
+
 _lock = threading.Lock()
 _loading = 0                            # above 0, requests wait
+_running = 0                            # requests Magnitude is answering
 
 
 @dataclass(frozen=True)
@@ -53,6 +57,44 @@ def hold() -> Iterator[None]:
             _loading -= 1
 
 
+def held() -> bool:
+    return _loading > 0
+
+
+@contextmanager
+def using(base: str) -> Iterator[None]:
+    """Around one request, so that nothing which stops the model happens during a reply."""
+    global _running
+    ours = base == BASE_URL
+    with _lock:
+        _running += ours
+    try:
+        yield
+    finally:
+        with _lock:
+            _running -= ours
+
+
+def quiet(timeout: float, stop: Callable[[], Any]) -> bool:
+    """Wait for the replies still running. False when they don't end in time."""
+    end = time.monotonic() + timeout
+    while _running > 0:
+        if time.monotonic() > end or stop():
+            return False
+        time.sleep(0.1)
+    return True
+
+
+def chosen(old: str, new: str) -> None:
+    """The talking model changed. A voice session from before still asks for the old one, which would make
+    Magnitude swap back."""
+    moved.pop(new, None)
+    for k in moved:
+        moved[k] = new
+    if old and old != new:
+        moved[old] = new
+
+
 def talking_effort(model: str) -> str:
     """The chosen effort where the model has it, otherwise no thinking, otherwise the model's own default."""
     can = known.get(model)
@@ -74,6 +116,7 @@ def target(base: str, model: str, spoken: bool) -> Target:
         return Target(BASE_URL, brain, talking_effort(brain), True, bool((known.get(brain) or {}).get("sees")))
     if base != BASE_URL:
         return Target(base, model, "")
+    model = moved.get(model, model)
     # Side work thinks as the model likes, unless the user chose an effort.
     return Target(base, model, talking_effort(model) if spoken or effort else "")
 
