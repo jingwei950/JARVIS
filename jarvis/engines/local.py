@@ -23,7 +23,7 @@ from contextlib import contextmanager, nullcontext
 from typing import Any
 
 from . import hermes, magnitude, route
-from .process import EngineError
+from .process import EngineError, memory_line
 
 log = logging.getLogger("jarvis.engines")
 
@@ -99,8 +99,8 @@ class _Swap:
 class _Clock:
     """How long each stage of one load took."""
 
-    def __init__(self, model_id: str) -> None:
-        self.model_id, self.stage = model_id, ""
+    def __init__(self, model_id: str, title: str) -> None:
+        self.model_id, self.title, self.stage = model_id, title, ""
         self.began = self.last = time.monotonic()
         self.spent: dict[str, float] = {}
 
@@ -108,15 +108,15 @@ class _Clock:
         now = time.monotonic()
         self.spent[self.stage] = self.spent.get(self.stage, 0) + now - self.last
         if stage != self.stage and stage:
-            print(f"[Engines] {self.model_id}: {stage} at {now - self.began:.0f} s", flush=True)
+            print(f"[Engines] {self.title}: {stage} at {now - self.began:.0f} s", flush=True)
         self.stage, self.last = stage, now
 
-    def line(self, title: str) -> str:
+    def line(self) -> str:
         self.saw("")
         total = round(self.last - self.began)
         tuning = round(sum(self.spent.get(s, 0) for s in TUNING))
         reading = round(self.spent.get("loading_weights", 0))
-        return (f"[Engines] {title} loaded in {total} s (tuning {tuning}, reading {reading}, "
+        return (f"[Engines] {self.title} loaded in {total} s (tuning {tuning}, reading {reading}, "
                 f"other {max(0, total - tuning - reading)})")
 
 
@@ -137,6 +137,7 @@ class LocalEngines:
         self._ahead: threading.Thread | None = None     # loads the talking model before the first question
         self._using: tuple[str, str] | None = None      # the (model, role) button being worked on
         self._next: tuple[str, str] | None = None       # pressed meanwhile: it wins
+        self._left = ""         # was in memory when a switch began that the next press then replaced
         self._downloading = False
         self._on_card: set[str] = set()                 # parts of the voice that use the graphics card
         self._gave_up_on_voice = False
@@ -148,6 +149,7 @@ class LocalEngines:
         self._closing = False
         self._ignored: set[tuple[str, str]] = set()     # (model, effort) the model paid no heed to
         route.stand_in, route.effort = "", str(self.conf.get("talking_effort") or "")
+        route.blocked = ""
         route.on_ignored = self._effort_ignored
         current = self
 
@@ -211,7 +213,8 @@ class LocalEngines:
             self.note = note
         self.a.bus.emit("engines", {
             "supported": supported(), "enabled": bool(self.conf.get("enabled")), "busy": self.busy,
-            "loading": self.loading, "switching": self._using is not None and not self._downloading,
+            "blocked": bool(route.blocked), "loading": self.loading,
+            "switching": self._using is not None and not self._downloading,
             "model": self.talking, "brain": self.brain, "models": self._models, "note": self.note,
             "thinking": {role: self._thinking(role) for role in ("talking", "brain")},
             "steps": [{"id": i, "name": n, "what": w, **self._steps[i]} for i, n, w in STEPS]})
@@ -433,13 +436,16 @@ class LocalEngines:
             brain = self.brain if role == "talking" and self.brain else model_id
             if role != "brain" or talking == model_id:
                 self._step("model", "doing", "Loading")
+                was = magnitude.find_model(old) if old else None
+                before = old if was and was["loaded"] else self._left
+                self._left = ""
                 self._learn_abilities()         # before the voice reconnects: it asks whether the model can see
                 with route.hold():
-                    self._unload_ollama()
+                    ollama = self._unload_ollama()
                     try:
-                        self._load(talking, self._cancel.is_set)
+                        self._load(talking, self._cancel.is_set, f"chosen for {role.upper() or 'both roles'}")
                     except EngineError as e:
-                        self._go_back(old, talking, e)
+                        self._go_back(before, talking, e, ollama)
                     self._save(enabled=True, model=talking, brain=brain)
                     route.chosen(old, talking)
                 self._wire(talking)
@@ -452,25 +458,57 @@ class LocalEngines:
             if hermes.installed() and thinker and thinker["installed"]:
                 self._start_hermes(thinker)
 
-    def _go_back(self, old: str, wanted: str, why: EngineError) -> None:
-        """A switch failed or was stopped: the model from before answers again. Always raises, for the card."""
+    def _go_back(self, before: str, wanted: str, why: EngineError, ollama: bool) -> None:
+        """A switch failed or was stopped: what was in memory right before it (`before`, or Ollama's model)
+        comes back, and nothing else is loaded. Always raises, for the card."""
         if self._next or self._closing:
+            self._left = before
             raise why                       # another model is on its way already
-        said, back = self._explain(wanted, why), ""
-        if self._home() == "ollama":
+        back = ""
+        if ollama and self._home() == "ollama":
+            print(f"[Engines] going back to Ollama's model because {why}", flush=True)
             self._load_ollama()
             back = " Back to Ollama."
-        elif old and old != wanted:
-            name = self._name(old)
-            try:
-                self._load(old, lambda: self._closing or self._next)
-                back = f" Back to {name}."
-            except EngineError as e:
-                if self._next or self._closing:
-                    raise
-                back = f" {name} did not come back either: {e}"
+        elif before and before != wanted:
+            back = self._bring_back(before, wanted, why)
+        else:
+            self._block(wanted, why)
         self._step("model", "doing")        # what _fail puts the message on
-        raise EngineError(said + back) from why
+        raise EngineError(self._explain(wanted, why) + (back or self._retry())) from why
+
+    def _bring_back(self, before: str, wanted: str, why: EngineError) -> str:
+        """What to tell the user about it; "" when it is left out."""
+        m = magnitude.find_model(before)
+        name = m["name"] if m else before
+        lack = why.lack if isinstance(why, NoRoom) else None
+        if m and not m["loaded"] and lack and lack["ram"] and m["ram"] > lack["needs"] * 1e9:
+            print(f"[Engines] not going back to {name}: it needs {m['ram'] / 1e9:.1f} GB of system memory, more than "
+                  "the model that just failed", flush=True)
+            self._block(wanted, why)
+            return f" {name} needs even more memory, so it was not loaded again.{self._retry()}"
+        print(f"[Engines] going back to {name} because {why}", flush=True)
+        try:
+            self._load(before, lambda: self._closing or self._next, "it was in memory before the switch")
+            return f" Back to {name}."
+        except EngineError as e:
+            if self._next or self._closing:
+                raise
+            self._block(before, e)
+            return f" {name} did not come back either: {e}{self._retry()}"
+
+    def _block(self, model_id: str, why: EngineError) -> None:
+        """No model is in memory and loading failed: questions get the reason instead of the same load again."""
+        if not isinstance(why, NoRoom):
+            return                          # stopped by the user, or a passing trouble
+        lack = why.lack
+        route.blocked = str(why) if not lack else (
+            f"{self._name(model_id)} couldn't load: {lack['needs']:g} GB of {'graphics card ' if lack['card'] else ''}"
+            f"memory needed, {lack['free']:g} GB free.")
+        self.publish()
+
+    @staticmethod
+    def _retry() -> str:
+        return " No model is loaded. Press TALKING to try again." if route.blocked else ""
 
     def _name(self, model_id: str) -> str:
         m = magnitude.find_model(model_id)
@@ -542,7 +580,7 @@ class LocalEngines:
                            int(p["done"] * 100 / p["total"]))
             self._cancel.wait(1.5)
 
-    def _load(self, model_id: str, stop: Callable[[], Any]) -> None:
+    def _load(self, model_id: str, stop: Callable[[], Any], why: str) -> None:
         """Bring a model into memory; Magnitude puts the one that is there out. Requests wait meanwhile.
         A load already going on is followed, never asked for twice."""
         try:
@@ -554,10 +592,11 @@ class LocalEngines:
                 if not (m and (m["loaded"] or m["stage"])):
                     self._report(model_id, title, STAGES["queued"])
                     self._make_room(lambda words: self._report(model_id, title, words), stop)
-                    self._clock = _Clock(model_id)
+                    print(f"[Engines] loading {title}: {why}", flush=True)
+                    self._clock = _Clock(model_id, title)
                     magnitude.load(model_id)
                 elif m["stage"] and not self._clock:
-                    self._clock = _Clock(model_id)
+                    self._clock = _Clock(model_id, title)
                 self._follow(model_id, title, stop)
         finally:
             self.loading = None
@@ -572,6 +611,8 @@ class LocalEngines:
         def give_up(why: str, lack: dict[str, Any] | None = None) -> EngineError:
             took = time.monotonic() - (self._clock.began if self._clock else began)
             print(f"[Engines] {title} gave up after {took:.0f} s: {why} (last state: {last})", flush=True)
+            if lack and lack["ram"]:
+                print(memory_line(), flush=True)
             self._clock = None
             return NoRoom(why, lack)
 
@@ -583,8 +624,9 @@ class LocalEngines:
             last = f"{m.get('state') or 'not listed'}{' ' + m['stage'] if m.get('stage') else ''}{pct}"
             if m.get("loaded"):
                 if self._clock:
-                    print(self._clock.line(title), flush=True)
+                    print(self._clock.line(), flush=True)
                 self._clock = self.loading = None
+                route.blocked = ""
                 self._step("model", "done", title)
                 return
             # A moment's grace: the failure of an earlier try can still be showing.
@@ -693,6 +735,7 @@ class LocalEngines:
         self._on_card = self._voice_on_card()
         if not self.talking or not self._talks_with_magnitude() or (self._ahead and self._ahead.is_alive()):
             return
+        route.blocked = ""
         hold = route.hold()
         hold.__enter__()
         self._ahead = threading.Thread(target=self._go_ahead, args=(hold,), name="local-engines-ahead", daemon=True)
@@ -702,25 +745,31 @@ class LocalEngines:
         def unwanted() -> bool:
             return self._closing or not self.conf.get("enabled") or not self._talks_with_magnitude()
 
+        cleared = False
         try:
             while True:
                 with self._swap:
                     model = self.talking
-                    if unwanted() or self._away:
+                    if unwanted() or self._away or route.blocked:
                         break               # the end of the job brings the talking model back
                     if self._clock and self._clock.model_id == model:
                         m = magnitude.find_model(model)
                         if not m or not (m["loaded"] or m["stage"]):
                             break           # whoever came between left it out
+                    if not cleared:
+                        cleared = True
+                        self._unload_ollama()
                     try:
-                        self._load(model, lambda: self._swap.wanted or unwanted())
+                        self._load(model, lambda: self._swap.wanted or unwanted(),
+                                   "ahead of the first question")
                         break
                     except EngineError as e:
                         if unwanted():
                             break
                         if not self._swap.wanted:
                             log.warning("local engines: %s", e)
-                            self._step("model", "failed", self._explain(model, e))
+                            self._block(model, e)
+                            self._step("model", "failed", self._explain(model, e) + self._retry())
                             return
                 time.sleep(0.3)             # a job or a button goes first; the load itself carries on
             if self._steps["model"]["state"] == "doing" and not self._using:
@@ -772,7 +821,7 @@ class LocalEngines:
             self._away = True
             with route.hold():
                 self._unload_ollama()
-                self._load(brain, stop)
+                self._load(brain, stop, "the brain, for a Hermes job")
                 route.stand_in = brain
         finally:
             self._swap.release()
@@ -791,7 +840,8 @@ class LocalEngines:
                         continue        # a new job, or another voice: look again
                     log.warning("local engines: %s", e)
                     self._away = False
-                    self._step("model", "failed", str(e))
+                    self._block(self.talking, e)
+                    self._step("model", "failed", self._explain(self.talking, e) + self._retry())
 
     def _come_back(self, home: str) -> None:
         with route.hold():
@@ -800,7 +850,8 @@ class LocalEngines:
                 if home == "ollama":
                     magnitude.unload(self.talking, self.brain)
                 elif self.talking:
-                    self._load(self.talking, lambda: self._jobs or self._closing or self._home() != home)
+                    self._load(self.talking, lambda: self._jobs or self._closing or self._home() != home,
+                               "the talking model, after the Hermes job")
         self._away = False
         if self._steps["model"]["state"] == "doing":        # the brain's own load was stopped
             self._step("model", "done", "Loads when needed")
@@ -819,7 +870,7 @@ class LocalEngines:
             route.chosen(self.talking, picked)
             self._save(model=picked, brain=self.brain)
         added = (self._voice_on_card() - self._on_card) & self._missing_voice()
-        self._on_card, self._gave_up_on_voice = self._voice_on_card(), False
+        self._on_card, self._gave_up_on_voice, route.blocked = self._voice_on_card(), False, ""
         with self._swap:
             if self._jobs or self._away:            # the end of the job sees to it
                 if added:
@@ -843,7 +894,7 @@ class LocalEngines:
 
     def _turn_off(self) -> None:
         self._save(enabled=False)
-        route.stand_in = ""
+        route.stand_in = route.blocked = ""
         if self._ahead:
             self._ahead.join(10)
         hermes.helper.stop()
@@ -884,19 +935,22 @@ class LocalEngines:
         else:
             cm.save_providers(**change)
 
-    def _unload_ollama(self) -> None:
-        """Two model servers don't fit on one graphics card. Ollama itself keeps running."""
+    def _unload_ollama(self) -> bool:
+        """Two model servers don't fit on one graphics card. Ollama itself keeps running. True if it held one."""
         import httpx
 
+        held = False
         try:
             with httpx.Client(trust_env=False, timeout=10) as c:
                 for m in c.get(f"{OLLAMA_URL}/api/ps").json().get("models") or []:
+                    held = True
                     c.post(f"{OLLAMA_URL}/api/generate", json={"model": m["name"], "keep_alive": 0})
                 end = time.monotonic() + 15
                 while c.get(f"{OLLAMA_URL}/api/ps").json().get("models") and time.monotonic() < end:
                     time.sleep(0.3)
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
             pass  # not installed or not running
+        return held
 
     def _load_ollama(self) -> None:
         """Have the voice's Ollama model ready again before the next question."""

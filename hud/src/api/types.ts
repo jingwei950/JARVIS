@@ -208,7 +208,7 @@ export type LocalRole = 'talking' | 'brain';
 export interface LocalThinking { options: string[]; default: string; using: string; note: string }
 export interface ModelLoading { id: string; name: string; stage: string; pct: number | null }
 export interface LocalEnginesInfo {
-  supported: boolean; enabled: boolean; busy: boolean; switching: boolean; loading: ModelLoading | null; model: string; brain: string; thinking: Record<LocalRole, LocalThinking>; models: LocalModel[]; note: string; steps: LocalStep[];
+  supported: boolean; enabled: boolean; busy: boolean; switching: boolean; blocked: boolean; loading: ModelLoading | null; model: string; brain: string; thinking: Record<LocalRole, LocalThinking>; models: LocalModel[]; note: string; steps: LocalStep[];
 }
 export interface EngineInfo {
   mode: string; gemini_key: boolean; pipeline: Record<string, string>; sidecar: string; sidecar_first: boolean; sidecar_policy?: string; coding: string;

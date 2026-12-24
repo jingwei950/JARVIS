@@ -57,10 +57,10 @@ function Model({ m, en }: { m: LocalModel; en: LocalEnginesInfo }) {
         <span style={small}>{facts(m)}</span>
       </div>
       {ROLES.map(([role, label]) => (
-        <button key={role} type="button" className="jv-chip" aria-pressed={has(role)} disabled={cannot || has(role)}
+        <button key={role} type="button" className="jv-chip" aria-pressed={has(role)} disabled={cannot || (has(role) && !(en.blocked && role === 'talking'))}
           style={{ ...mini, flex: 'none', color: has(role) ? GOOD : undefined, borderColor: has(role) ? GOOD : undefined, opacity: cannot && !has(role) ? 0.45 : 1 }}
-          aria-label={`${m.installed ? '' : 'Download and '}use ${m.name} ${m.quant} for ${label.toLowerCase()}`}
-          onClick={() => send({ type: 'engines.use', id: m.id, role })}>{has(role) ? `✓ ${label}` : label}</button>
+          aria-label={`${en.blocked && role === 'talking' && has(role) ? 'Try again: ' : ''}${m.installed ? '' : 'Download and '}use ${m.name} ${m.quant} for ${label.toLowerCase()}`}
+          onClick={() => send({ type: 'engines.use', id: m.id, role })}>{!has(role) ? label : en.blocked && role === 'talking' ? '↻ TALKING' : `✓ ${label}`}</button>
       ))}
     </div>
   );

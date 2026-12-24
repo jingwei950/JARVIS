@@ -274,7 +274,8 @@ def test_moving_the_voice_to_ollama_empties_magnitude_first(pc) -> None:
     assert order == [[]] and pc.loads() == ["quick"]
     pc.asked[:] = ["install"]
     tab.engine({"type": "engine.save", "pipeline": {"llm": local.SERVICE}})
-    assert pc.asked[1:] == ["ollama unloaded"]
+    until(lambda: not pc.engines._ahead.is_alive())
+    assert set(pc.asked[1:]) == {"ollama unloaded"} and pc.in_memory() == ["quick"]
 
 
 def test_a_job_while_talking_with_ollama(pc) -> None:

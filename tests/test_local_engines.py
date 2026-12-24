@@ -51,7 +51,7 @@ def model(id, size, smart, tps, disk=0, host=0):
                 "residency": {{"performance": {{"_tag": "Estimated",
                     "samples": [{{"contextTokens": 1, "estimatedTokensPerSecond": tps}}]}}}}}}}}}}
 
-ALL = [model("quick", 8_000_000, 21, 70), model("clever", 9_000_000, 43, 35, host=5),
+ALL = [model("quick", 8_000_000, 21, 70), model("clever", 9_000_000, 43, 35, host=5 * 10**9),
        model("huge", 9_000_000, 60, 6, disk=9), model("nospace", 10**17, 70, 90)]
 out = {{}}
 if args[0] == "serve":
@@ -131,7 +131,7 @@ elif args[:2] == ["models", "load"]:
         {{"_tag": "Stopped", "reason": "replacement"}} if state.get("lost") else
         {{"_tag": "Loading", "stage": "queued", "fraction": 0, "left": 10**9}} if state.get("stuck") else
         {{"_tag": "Failed", "failure": {{"_tag": "MemoryShortage", "message": "Not enough system memory right now.",
-          "shortage": {{"requiredBytes": 61_000_000_000, "availableBytes": 20_500_000_000}}}}}}
+          "shortage": {{"requiredBytes": int(state.get("short_gb", 61) * 10**9), "availableBytes": 20_500_000_000}}}}}}
         if args[2] in state.get("short", []) else {{"_tag": "Loading", "left": state.get("slow", 0)}})
     state["lost"] = max(0, state.get("lost", 0) - 1)
 elif args[:2] == ["models", "stop"]:
@@ -171,7 +171,7 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unused_port: int):
     monkeypatch.setattr(magnitude, "BASE_URL", base)    # never the Magnitude this computer may be running
     monkeypatch.setattr(route, "BASE_URL", base)
     for name, value in (("stand_in", ""), ("effort", ""), ("known", {}), ("on_ignored", None), ("_loading", 0),
-                        ("moved", {}), ("voice", {}), ("_running", 0)):
+                        ("moved", {}), ("blocked", ""), ("voice", {}), ("_running", 0)):
         monkeypatch.setattr(route, name, value)
     monkeypatch.setattr(magnitude, "helper", process.Helper("Magnitude", f"http://127.0.0.1:{unused_port}/health"))
     yield SimpleNamespace(read=lambda: json.loads(state.read_text()), dir=tmp_path,
@@ -212,7 +212,7 @@ def card(fake, providers, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(hermes, "lacks_shell", lambda: False)
     monkeypatch.setattr(hermes, "ready", lambda: "start" in asked)
     monkeypatch.setattr(hermes, "helper", SimpleNamespace(stop=lambda: asked.append("stop"), ours=True))
-    monkeypatch.setattr(local.LocalEngines, "_unload_ollama", lambda self: asked.append("ollama unloaded"))
+    monkeypatch.setattr(local.LocalEngines, "_unload_ollama", lambda self: asked.append("ollama unloaded") or False)
     monkeypatch.setattr(local.LocalEngines, "_load_ollama", lambda self: asked.append("ollama loaded"))
     monkeypatch.setattr(local, "LOAD_GRACE_S", 0.0)
     monkeypatch.setattr(local, "current", None)

@@ -181,7 +181,8 @@ def _lack(f: dict[str, Any]) -> dict[str, Any] | None:
             return None
         needs, free = float(found[1]), float(found[2])
     return {"needs": round(needs, 1), "free": round(free, 1),
-            "card": lack.get("domain") == "gpu_memory" or "VRAM" in said}
+            "card": lack.get("domain") == "gpu_memory" or "VRAM" in said,
+            "ram": lack.get("domain") == "system_memory" or "system memory" in said}
 
 
 def _shortage(f: dict[str, Any]) -> str:
@@ -210,7 +211,8 @@ def row(model: dict[str, Any]) -> dict[str, Any]:
     out = {
         "id": str(model.get("modelId") or ""), "name": str(look.get("displayName") or model.get("modelId") or ""),
         "quant": str(look.get("variantLabel") or ""), "license": str(look.get("license") or ""),
-        "size": int(model.get("storageBytes") or 0), "smart": _smart(explore),
+        "size": int(model.get("storageBytes") or 0),
+        "ram": int((place.get("hostBytes") if fits else model.get("storageBytes")) or 0), "smart": _smart(explore),
         "fits": fits, "checking": _tag(serving) == "Assessing", "where": where,
         "tps": _speed(assessment) if fits else None,
         "context": int((assessment.get("served") or {}).get("contextLength") or 0),

@@ -30,9 +30,15 @@ on_ignored: Callable[[str, str], None] | None = None    # told (model, effort) w
 moved: dict[str, str] = {}              # a talking model the user left -> the one chosen instead
 voice: dict[str, str] = {}              # parts of the voice on the graphics card -> "loading", "ready", "failed"
 
+blocked = ""                            # why no model is loaded, when asking again would only fail again
+
 _lock = threading.Lock()
 _loading = 0                            # above 0, requests wait
 _running = 0                            # requests Magnitude is answering
+
+
+class NotLoaded(RuntimeError):
+    """The talking model could not be loaded. The message is a sentence for the user."""
 
 
 @dataclass(frozen=True)
@@ -121,6 +127,12 @@ def target(base: str, model: str, spoken: bool) -> Target:
     return Target(base, model, talking_effort(model) if spoken or effort else "")
 
 
+def _refuse(base: str) -> None:
+    """A request now would make Magnitude try the same load again."""
+    if blocked and not stand_in and base == BASE_URL:
+        raise NotLoaded(blocked)
+
+
 def _must_wait(base: str) -> bool:
     return _loading > 0 and (base == BASE_URL or _is_ollama_here(base))
 
@@ -131,6 +143,7 @@ async def ready(base: str) -> None:
         if time.monotonic() > end:
             raise RuntimeError(STILL_LOADING)
         await asyncio.sleep(0.2)
+    _refuse(base)
 
 
 def ready_sync(base: str, timeout: float) -> None:
@@ -139,6 +152,7 @@ def ready_sync(base: str, timeout: float) -> None:
         if time.monotonic() > end:
             raise RuntimeError(STILL_LOADING)
         time.sleep(0.2)
+    _refuse(base)
 
 
 def patient(base: str) -> bool:

@@ -77,7 +77,8 @@ def test_the_talking_model_loads_with_jarvis_and_shows_how_far_it_is(boot, capsy
     assert len(lines) == 1 and lines[0].startswith("[Engines] QUICK Q4 loaded in ")
     total, tuning, reading, other = (int(w.strip("(),")) for w in lines[0].split() if w.strip("(),").isdigit())
     assert tuning >= 1 and abs(total - tuning - reading - other) <= 1
-    assert "[Engines] quick: optimizing at " in out and "[Engines] quick: loading_weights at " in out
+    assert "[Engines] QUICK Q4: optimizing at " in out and "[Engines] QUICK Q4: loading_weights at " in out
+    assert "[Engines] loading QUICK Q4: ahead of the first question" in out
 
 
 @pytest.mark.parametrize("choice", [{"mode": "gemini"}, {"pipeline": {"llm": local.OLLAMA}}])
@@ -214,7 +215,7 @@ def test_a_model_that_does_not_fit_leaves_the_old_one_answering(boot) -> None:
 def test_the_pcs_own_sentence_gives_the_numbers() -> None:
     said = ("Not enough GPU memory (VRAM) right now. This model needs 9 GB of GPU memory (VRAM) and 4 GB is available. "
             "Close other apps or services using the GPU, or choose a smaller model.")
-    assert magnitude._lack({"message": said}) == {"needs": 9.0, "free": 4.0, "card": True}
+    assert magnitude._lack({"message": said}) == {"needs": 9.0, "free": 4.0, "card": True, "ram": False}
 
 
 def test_the_last_press_wins(boot) -> None:
@@ -306,4 +307,83 @@ def test_a_slow_load_that_moves_is_waited_for(boot, monkeypatch: pytest.MonkeyPa
 def test_a_failed_load_shows_magnitudes_reason(boot) -> None:
     boot.start(short=["quick"])
     assert boot.model_step()["state"] == "failed" and not route.held()
-    assert boot.model_step()["detail"] == "QUICK doesn't fit (needs 61 GB, 20.5 GB free)."
+    assert boot.model_step()["detail"] == (
+        "QUICK doesn't fit (needs 61 GB, 20.5 GB free). No model is loaded. Press TALKING to try again.")
+
+
+# --- when no model fits -----------------------------------------------------------------------------
+
+
+def test_a_failed_load_at_start_loads_nothing_else_and_answers_with_the_reason(boot, capsys) -> None:
+    """The PC: Qwen4 lacked memory at start-up, and a bigger model was loaded right after it."""
+    from providers.engine_pipeline import _failure_line
+
+    boot.start(short=["quick"], short_gb=6.2)
+    reason = "QUICK couldn't load: 6.2 GB of memory needed, 20.5 GB free."
+    llm = voice(boot)
+    for _ in range(2):
+        with pytest.raises(route.NotLoaded) as e:
+            hear(llm)
+        assert _failure_line("the language model", e.value) == reason
+    with pytest.raises(route.NotLoaded):
+        llm.complete([])
+    assert boot.loads() == ["quick"] and asked(boot) == [] and boot.engines.talking == "quick"
+    assert boot.card.seen[-1]["blocked"] is True
+    memory = [x for x in capsys.readouterr().out.splitlines() if x.startswith("[Engines] memory:")]
+    assert len(memory) == 1 and "GB available. Most held by " in memory[0] and "/" not in memory[0]
+
+    boot.fake.write(short=[])
+    boot.press(type="engines.use", id="quick", role="talking")      # TALKING again is the retry
+    assert boot.card.seen[-1]["blocked"] is False and hear(llm) == "quick/none"
+
+
+def test_a_failed_switch_with_nothing_loaded_before_loads_nothing_else(boot) -> None:
+    boot.fake.write(short=["quick"])
+    boot.press(type="engines.use", id="quick", role="talking")
+    boot.engines._save(model="clever")
+    boot.fake.write(calls=[])
+    boot.press(type="engines.use", id="quick", role="talking")
+    assert boot.loads() == ["quick"] and boot.in_memory() == [] and boot.engines.talking == "clever"
+    assert boot.model_step()["detail"].endswith("No model is loaded. Press TALKING to try again.")
+
+
+def test_a_button_that_fails_during_the_load_ahead_loads_nothing_else(boot) -> None:
+    boot.start(wait=False, slow=1000, short=["huge"])
+    until(lambda: boot.loads() == ["quick"] and boot.engines._worker is None)
+    boot.push("huge")
+    until(lambda: route.blocked and boot.idle())
+    assert boot.loads() == ["quick", "huge"] and boot.in_memory() == [] and not route.held()
+
+
+@pytest.mark.parametrize(("needs", "back"), [(4, False), (6.2, True)])
+def test_after_a_memory_shortage_no_bigger_model_comes_back(boot, capsys, needs: float, back: bool) -> None:
+    """clever, the one from before, takes 5 GB of system memory."""
+    boot.engines._save(model="clever")
+    boot.start()
+    boot.fake.write(short=["quick"], short_gb=needs)
+    boot.press(type="engines.use", id="quick", role="talking")
+    out, detail = capsys.readouterr().out, boot.model_step()["detail"]
+    if back:
+        assert boot.loads() == ["clever", "quick", "clever"] and detail.endswith("Back to CLEVER.")
+        assert "[Engines] going back to CLEVER because QUICK Q4 could not be loaded" in out and not route.blocked
+    else:
+        assert boot.loads() == ["clever", "quick"] and "CLEVER needs even more memory" in detail
+        assert "[Engines] not going back to CLEVER: it needs 5.0 GB" in out and route.blocked.startswith("QUICK")
+
+
+def test_a_job_still_runs_and_answers_while_the_talking_model_is_blocked(boot) -> None:
+    boot.start(short=["quick"])
+    boot.fake.write(short=[])
+    worker = boot.ask([{"event": "approval.request", "command": "x"}])
+    until(lambda: boot.boards[-1]["approval"])
+    assert hear(voice(boot)) == "clever/none"
+    worker.answers.append(True)
+    worker.go.set()
+    until(boot.settled)
+    assert not route.blocked and boot.in_memory() == ["quick"]
+
+
+def test_the_load_ahead_empties_ollama_first(boot) -> None:
+    boot.asked[:] = ["install"]
+    boot.start()
+    assert boot.asked.count("ollama unloaded") == 1 and boot.in_memory() == ["quick"]

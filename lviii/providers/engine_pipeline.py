@@ -49,6 +49,8 @@ import sys
 import time
 from typing import Any, AsyncIterator, Optional
 
+from jarvis.engines import route
+
 from . import schema
 from .base import DEFAULT_CAPS, FunctionCall, Msg
 
@@ -1200,6 +1202,8 @@ def _failure_line(what: str, exc: Exception) -> str:
     Spoken out loud, so it is a sentence rather than a stack trace — but it says
     which part, because "please try again" on a server that is not running is
     advice that cannot work and wastes the listener's time."""
+    if isinstance(exc, route.NotLoaded):
+        return str(exc)
     name = type(exc).__name__.lower()
     if "connect" in name or "timeout" in name:
         return (f"I could not reach {what}. It looks like the server is not "

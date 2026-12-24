@@ -738,7 +738,7 @@ class OpenAICompatLLM:
         if self._vision_known == self.model or route.stand_in:   # a stand-in's eyes say nothing about this one
             return bool(self.caps.get("vision"))
         told = route.known.get(self.model) if self.base == route.BASE_URL else None
-        if told is None and self.base == route.BASE_URL and route.held():
+        if told is None and self.base == route.BASE_URL and (route.held() or route.blocked):
             return bool(self.caps.get("vision"))    # still loading: no answer now must not be saved as "no"
         seen = bool(told["sees"]) if told else self.can_see()
         self.caps["vision"] = seen
