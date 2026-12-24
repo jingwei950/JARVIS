@@ -29,6 +29,7 @@ on_ignored: Callable[[str, str], None] | None = None    # told (model, effort) w
 
 moved: dict[str, str] = {}              # a talking model the user left -> the one chosen instead
 voice: dict[str, str] = {}              # parts of the voice on the graphics card -> "loading", "ready", "failed"
+voice_needs: dict[str, int] = {}        # bytes a part takes on the card while it speaks, beyond what it holds idle
 
 blocked = ""                            # why no model is loaded, when asking again would only fail again
 SAY_AGAIN_S = 30                        # speech in the room gets that reason at most this often

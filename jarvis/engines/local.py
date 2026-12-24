@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import sys
 import threading
@@ -155,6 +156,7 @@ class LocalEngines:
         self._picked = ""       # the model last seen in the voice service's own form
         self._downloading = False
         self._on_card: set[str] = set()                 # parts of the voice that use the graphics card
+        self._voice_model = ""                          # which Qwen3 model speaks
         self._gave_up_on_voice = False
         self._swap = _Swap()                # held by whoever changes which model is in memory
         self._count = threading.Lock()
@@ -807,11 +809,25 @@ class LocalEngines:
             parts.add("whisper")
         return parts
 
+    def _speaks_with(self) -> str:
+        if "qwen3_tts" not in self._voice_on_card():
+            return ""
+        cm = self._config()
+        from providers.tts_qwen3 import wanted_model
+
+        return wanted_model(cm.get_provider_config(str(cm.get_pipeline().get("tts"))))
+
     def _missing_voice(self) -> set[str]:
         return {p for p in self._voice_on_card() if route.voice.get(p) != "ready"}
 
     def _reserve_for_voice(self) -> str:
-        return magnitude.VRAM_FOR_VOICE if self._missing_voice() else magnitude.VRAM_MARGIN
+        """Its whole size until it has loaded, then what it takes on top while it speaks."""
+        if self._missing_voice():
+            return magnitude.VRAM_FOR_VOICE
+        if "qwen3_tts" not in self._voice_on_card():
+            return magnitude.VRAM_MARGIN
+        needs = route.voice_needs.get("qwen3_tts", magnitude.VOICE_SPEAKS)
+        return f"{int(magnitude.VRAM_MARGIN[:-1]) + math.ceil(needs / 10**9)}G"
 
     def _await_voice(self, say: Callable[[str], None], stop: Callable[[], Any]) -> None:
         end = time.monotonic() + (0 if self._gave_up_on_voice else VOICE_WAIT_S)
@@ -866,7 +882,7 @@ class LocalEngines:
 
     def _load_ahead(self) -> None:
         """Load the talking model in the background, when it is the voice's. Questions wait from now on."""
-        self._on_card = self._voice_on_card()
+        self._on_card, self._voice_model = self._voice_on_card(), self._speaks_with()
         if not self.talking and self.conf.get("model") is not None:
             self._nobody_talks()
         if not self.talking or not self._talks_with_magnitude() or (self._ahead and self._ahead.is_alive()):
@@ -1016,7 +1032,14 @@ class LocalEngines:
             self._instead = ""
             self._save(model=picked, brain=brain)
         self._picked = picked
-        added = (self._voice_on_card() - self._on_card) & self._missing_voice()
+        speaks = self._speaks_with()
+        if self._voice_model and speaks and speaks != self._voice_model:
+            route.voice.pop("qwen3_tts", None)      # another size: it loads like a new voice
+            route.voice_needs.pop("qwen3_tts", None)
+            added = {"qwen3_tts"}
+        else:
+            added = (self._voice_on_card() - self._on_card) & self._missing_voice()
+        self._voice_model = speaks
         self._on_card, self._gave_up_on_voice, route.blocked = self._voice_on_card(), False, ""
         with self._swap:
             if self._jobs or self._away:            # the end of the job sees to it

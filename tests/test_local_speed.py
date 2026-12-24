@@ -280,3 +280,63 @@ def test_a_call_that_only_read_the_status_is_not_learned_or_kept(tmp_path) -> No
     assert len(book) == 1                     # the status read was dropped on load
     assert not book.learn("what about the fan", "chu_lai", {"action": "read", "kind": "fan"})
     assert book.learn("dim the light to 20", "chu_lai", {"action": "brightness 20%", "device": "light"})
+
+
+# ── a reply that makes no sound says why ───────────────────────────────────
+class _Voice:
+    """Speaks each sentence, or fails with what it is given."""
+    caps: dict = {}
+
+    def __init__(self, *turns):
+        self.turns, self.said = list(turns), []
+
+    async def speak(self, text, language="", **kw):
+        self.said.append(text)
+        turn = self.turns.pop(0) if self.turns else b"\x01\x00" * 2400
+        if isinstance(turn, Exception):
+            raise turn
+        if turn:
+            yield turn
+
+
+def _reply(capsys, tts, llm=None) -> tuple[list[str], list[str]]:
+    """The console's and the HUD's lines about sound, for one reply."""
+    ep = _prov("engine_pipeline")
+    logs: list[str] = []
+    llm = llm or _LLM([[{"text": "Good evening, sir."}]])
+    eng = ep.PipelineEngine(llm, stt=_STT("hello"), tts=tts, log=logs.append)
+    capsys.readouterr()
+    _run_turn(eng, ep, "")
+    printed = [x for x in capsys.readouterr().out.splitlines() if "no sound" in x]
+    return printed, [x for x in logs if "No sound" in x]
+
+
+def test_a_voice_out_of_graphics_memory_is_named(capsys) -> None:
+    printed, shown = _reply(capsys, _Voice(*[RuntimeError("CUDA out of memory. Tried to allocate 1 GiB")] * 9))
+    assert len(printed) == 1 and len(shown) == 1
+    assert printed[0].startswith("[Pipeline] no sound for this reply: the graphics card is full")
+    assert shown[0].startswith("ERR: No sound for this reply: the graphics card is full")
+
+
+def test_a_voice_that_returns_nothing_is_named(capsys) -> None:
+    printed, _ = _reply(capsys, _Voice(b"", b""))
+    assert printed == ["[Pipeline] no sound for this reply: the voice returned no sound"]
+
+
+def test_a_reply_that_is_heard_says_nothing(capsys) -> None:
+    assert _reply(capsys, _Voice()) == ([], [])
+
+
+def test_a_failed_language_model_is_spoken(capsys) -> None:
+    class Broken:
+        caps: dict = {}
+
+        async def stream(self, *a, **kw):
+            raise RuntimeError("connection refused")
+            yield
+
+        chat = generate = stream
+
+    voice = _Voice()
+    _reply(capsys, voice, Broken())
+    assert voice.said

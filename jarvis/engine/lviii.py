@@ -1108,7 +1108,11 @@ class Panels:
             self.publish_voice(f"Volume {value}%." if ok else "This computer didn't take the volume change.")
         elif kind == "voice.test":
             if m.get("what") == "output":
-                r = ad.play_tone(str(m.get("device") or cm.get_output_device()))
+                device = str(m.get("device") if m.get("device") is not None else cm.get_output_device())
+                play = getattr(self.live, "test_speaker", None)     # the replies' own way out
+                where = play() if play and device == cm.get_output_device() else ""
+                r = ({"ok": True, "verdict": f"Tone sent to {where}. Did you hear it?"} if where
+                     else ad.play_tone(device))
                 r.setdefault("verdict", "Did you hear a tone?")
                 self.publish_voice(test={"what": "output", **r})
             else:
@@ -1142,6 +1146,7 @@ class Panels:
                         continue
                     value = stored.get(f.key, f.default)
                     item = {"key": f.key, "label": f.label, "kind": f.kind, "choices": list(f.choices or ()),
+                            "labels": list(f.labels or ()),
                             "required": bool(f.required), "hint": f.hint, "advanced": bool(f.advanced)}
                     if f.kind == "secret":
                         item["set"] = bool(str(value or "").strip())

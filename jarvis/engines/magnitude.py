@@ -27,6 +27,7 @@ DATA = Path.home() / ".magnitude"
 # all of Whisper and Qwen3-TTS before they are loaded, a small margin once they are (or don't use the card).
 VRAM_FOR_VOICE = "5G"
 VRAM_MARGIN = "1G"
+VOICE_SPEAKS = 2 * 10**9     # what a voice needs to speak, until it has been measured
 # A voice reply waits on the model, so an idle one stays loaded longer than Magnitude's default hour.
 IDLE_MINUTES = 240
 # Never fill the disk to the brim: Windows and the page file need room.

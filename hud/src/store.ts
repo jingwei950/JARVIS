@@ -28,6 +28,7 @@ export interface HudStore {
   maximised: boolean;
   clipboard: { preview: string; chars: number };
   engine: EngineInfo | null;
+  noSound: string;         // why the last reply was not heard
   engines: LocalEnginesInfo | null; // Magnitude and Hermes, run by JARVIS
   phone: { ready: boolean; url?: string; key?: string; qr?: string; expires?: number; note?: string; connected?: boolean } | null;
   memory: { items: MemoryItem[]; shared: string; note: string; ready: boolean };
@@ -58,6 +59,7 @@ const clock = () => {
 
 export const useHud = create<HudStore>((set, get) => ({
   connected: false,
+  noSound: '',
   state: 'initialising',
   muted: false,
   heard: '',
@@ -239,6 +241,13 @@ export const useHud = create<HudStore>((set, get) => ({
         const { type: _e, ...en } = e;
         void _e;
         set({ engine: en });
+        return;
+      }
+      case 'log': {
+        if (!e.text.startsWith('ERR: No sound')) return;
+        const noSound = e.text.slice(5);
+        set({ noSound });
+        setTimeout(() => { if (get().noSound === noSound) set({ noSound: '' }); }, 15000);
         return;
       }
       case 'engines': {

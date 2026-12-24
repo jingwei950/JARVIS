@@ -48,6 +48,7 @@ def boot(pc, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
 
     def gpu_voice(state: str = "") -> None:
         pc.providers.save_providers(pipeline={"llm": local.SERVICE, "tts": "qwen3_tts"})
+        route.voice_needs["qwen3_tts"] = 0
         if state:
             route.voice["qwen3_tts"] = state
 
@@ -197,6 +198,35 @@ def test_a_voice_switched_on_later_loads_before_the_model_comes_back(boot) -> No
     boot.engines.voice_moved()                      # saving again changes nothing
     until(boot.idle)
     assert len(boot.loads()) == 3
+
+
+@pytest.mark.parametrize(("needs", "kept"), [(1_500_000_000, "3G"), (300_000_000, "2G"), (None, "3G")])
+def test_the_voice_keeps_what_it_takes_to_speak(boot, needs: int | None, kept: str) -> None:
+    """Idle, it holds less than while it speaks. A model that filled the difference made every reply silent."""
+    boot.gpu_voice("ready")
+    route.voice_needs.clear()
+    if needs is not None:
+        route.voice_needs["qwen3_tts"] = needs
+    boot.start(limits={"vram": {"reserveBytes": 5 * G}}, card={"total": 24, "voice": 4})
+    assert boot.reserves() == [kept] and boot.in_memory() == ["quick"]
+
+
+def test_a_lighter_voice_loads_into_a_free_card_and_the_reserve_follows(boot) -> None:
+    big, small = "Qwen/Qwen3-TTS-12Hz-1.7B-Base", "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+    boot.providers.save_providers(creds={"qwen3_tts": {"model": big}})
+    boot.gpu_voice("ready")
+    route.voice_needs["qwen3_tts"] = 2 * 10**9
+    boot.start(card={"total": 24, "voice": 6})
+    boot.engines.voice_moved()
+    until(boot.idle)
+    assert boot.reserves() == ["3G"] and boot.loads() == ["quick"]
+    boot.providers.save_providers(creds={"qwen3_tts": {"model": small}})
+    boot.engines.voice_moved()
+    assert boot.in_memory() == [] and "qwen3_tts" not in route.voice        # free before the voice reconnects
+    route.voice_needs["qwen3_tts"] = 900_000_000
+    route.voice["qwen3_tts"] = "ready"
+    until(boot.idle)
+    assert boot.reserves() == ["3G", "2G"] and boot.in_memory() == ["quick"]
 
 
 # --- switching --------------------------------------------------------------------------------------

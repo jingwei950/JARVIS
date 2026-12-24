@@ -61,6 +61,7 @@ BASE_MODELS = (
     "Qwen/Qwen3-TTS-12Hz-1.7B-Base",    # best quality, about 4-6 GB of VRAM
     "Qwen/Qwen3-TTS-12Hz-0.6B-Base",    # lighter, leaves more room for the LLM
 )
+BASE_LABELS = ("1.7B, best voice", "0.6B, lighter")
 DESIGN_MODEL = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
 
 BUTLER = (
@@ -107,6 +108,9 @@ INSTALL_HINT = (
 _EXEC = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qwen3-tts")
 _models: dict[str, object] = {}
 _END = object()
+# Spoken once in silence after loading, to see how much more the card has to hold while the voice speaks.
+# Longer than the 25 frames (2 s) after which the decoder's work stops growing.
+REHEARSAL = "Good evening. All systems are ready, and I am at your service whenever you need me."
 
 
 def language_name(code: str) -> str:
@@ -209,6 +213,16 @@ def _release() -> None:
         pass
 
 
+def _card_is_full(e: BaseException) -> bool:
+    return type(e).__name__ == "OutOfMemoryError" or "out of memory" in str(e).lower()
+
+
+def wanted_model(cfg: dict) -> str:
+    """The one model these settings keep on the card."""
+    tts = Qwen3TTS(cfg)
+    return tts.model_name if tts.consistent else DESIGN_MODEL
+
+
 def _say_memory(when: str) -> None:
     try:
         import torch
@@ -256,13 +270,31 @@ class Qwen3TTS:
         what loading and warming up left behind. Windows counts both towards the commit limit."""
         wanted = self.model_name if self.consistent else DESIGN_MODEL
         fresh = wanted not in _models
-        self._prepare()
-        for name in set(_models) - {wanted}:
+        for name in set(_models) - {wanted}:        # first, or both have to fit
             _unload(name)
+        self._prepare()
         if fresh:
             _say_memory("before clean-up")
             _release()
+            self._rehearse()
             _say_memory("ready")
+
+    def _rehearse(self) -> None:
+        """Measure what speaking takes on top, so that the language model leaves it free."""
+        try:
+            import torch
+            idle = torch.cuda.memory_reserved()
+            torch.cuda.reset_peak_memory_stats()
+        except Exception:
+            return
+        out: list = []
+        self._generate(REHEARSAL, "English", out.append, threading.Event())
+        needs = max(0, torch.cuda.max_memory_reserved() - idle)
+        _release()
+        if any(isinstance(x, BaseException) for x in out) or not any(isinstance(x, bytes) for x in out):
+            return                      # not measured: more is kept free instead
+        route.voice_needs["qwen3_tts"] = needs
+        print(f"[Engines] voice: speaking takes {needs / 1e9:.1f} GB more on the graphics card", flush=True)
 
     def _stream(self, text: str, language: str):
         """The model's chunk generator for one sentence."""
@@ -277,20 +309,40 @@ class Qwen3TTS:
             text=text, instruct=self.description, language=language,
             chunk_size=self.chunk_size)
 
-    def _generate(self, text: str, language: str, put, stop: threading.Event) -> None:
+    def _say(self, text: str, language: str, put, stop: threading.Event) -> None:
+        gen = self._stream(text, language)
         try:
-            gen = self._stream(text, language)
+            for samples, rate, _timing in gen:
+                if stop.is_set():
+                    break
+                pcm = audio.resample(audio.to_pcm16(samples), int(rate), audio.SPEAKER_RATE)
+                if pcm:
+                    put(pcm)
+        finally:
+            close = getattr(gen, "close", None)
+            if close:
+                close()
+
+    def _generate(self, text: str, language: str, put, stop: threading.Event) -> None:
+        heard = []
+
+        def sound(pcm) -> None:
+            heard.append(True)
+            put(pcm)
+
+        try:
+            again = False
             try:
-                for samples, rate, _timing in gen:
-                    if stop.is_set():
-                        break
-                    pcm = audio.resample(audio.to_pcm16(samples), int(rate), audio.SPEAKER_RATE)
-                    if pcm:
-                        put(pcm)
-            finally:
-                close = getattr(gen, "close", None)
-                if close:
-                    close()
+                self._say(text, language, sound, stop)
+            except Exception as e:
+                # Once more with the room this process can free itself, unless half the sentence was heard.
+                if not _card_is_full(e) or heard or stop.is_set():
+                    raise
+                again = True
+            if again:                   # outside the handler, which keeps the failed try's tensors alive
+                print("[Pipeline] the graphics card is full: trying the sentence once more", flush=True)
+                _release()
+                self._say(text, language, sound, stop)
         except BaseException as e:  # noqa: BLE001 - handed to the event loop, re-raised there
             put(e)
         finally:
@@ -396,9 +448,9 @@ PROVIDER = {
     "needs": (
         Field("voice", "Voice description", default=BUTLER, required=False,
               hint="Describe the voice in words; changing it designs a new one"),
-        Field("model", "Model", kind="choice", choices=BASE_MODELS,
+        Field("model", "Model", kind="choice", choices=BASE_MODELS, labels=BASE_LABELS,
               default=BASE_MODELS[0], required=False,
-              hint="0.6B uses less VRAM, leaving more for the language model"),
+              hint="0.6B uses less VRAM, leaving more for the language model. The voice stays the same"),
         Field("consistent", "Keep one consistent voice", kind="bool", default="1",
               required=False, advanced=True,
               hint="Off = design the voice fresh each sentence (it will drift)"),

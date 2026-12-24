@@ -85,6 +85,7 @@ from core                      import audio_devices
 from core.action_loader        import discover_actions
 from core.echo                 import EchoGuard
 from core.kept_stream          import KeptStream
+from core.reply_sound import ReplySound
 from core.system_sleep         import SleepDetector, TICK_SECONDS, retry_delay
 from core.viseme               import VisemeStream
 from core.wake_word            import (
@@ -652,6 +653,9 @@ class JarvisLive:
         self._hush_until           = 0.0     # drop the model's audio until this turn ends (or then)
         self._mic_kept             = KeptStream("mic")   # audio streams outlive a session
         self._spk_kept             = KeptStream("spk")
+        self._spk_where            = ""      # the speaker in use, in words
+        self._spk_used             = None    # and its number, None for PortAudio's default
+        self._sound                = ReplySound(RECEIVE_SAMPLE_RATE)
         # Which engine is holding the conversation, and what it can do.
         # None means Gemini Live — the default and, unless somebody has gone to
         # the providers settings and chosen otherwise, always the case. Every
@@ -1517,6 +1521,7 @@ class JarvisLive:
 
     def interrupt(self) -> None:
         """Stop JARVIS mid-speech: drain queued audio and open mic immediately."""
+        self._sound.reset()     # this silence was asked for
         self._interrupted = True
         q = self.audio_in_queue
         if q:
@@ -2261,12 +2266,16 @@ class JarvisLive:
 
                     if response.data:
                         if self._interrupted:
-                            pass  # discard: interrupted
+                            # Live is still sending the reply that was cut off. A local reply is cancelled
+                            # instead, without a turn_complete, so this is the one after it.
+                            if self._engine is not None:
+                                self._sound.lost(len(response.data), "the interruption before it was still in effect")
                         elif time.monotonic() < self._hush_until:
                             pass  # discard: a line that has already been said (go_to_sleep)
                         else:
                             self._last_reply_audio_at = time.monotonic()
                             self._spoke_this_turn = True
+                            self._sound.made += len(response.data)
                             if self._turn_done_event and self._turn_done_event.is_set():
                                 self._turn_done_event.clear()
                             # Split into ~50 ms chunks so interrupt() stops audio within 50 ms
@@ -2372,13 +2381,53 @@ class JarvisLive:
             traceback.print_exc()
             raise
 
+    def test_speaker(self) -> str:
+        """A tone through the stream the replies use. Returns the speaker's name, or "" with none open."""
+        if not (self._loop and self.audio_in_queue and self._spk_where):
+            return ""
+        for i in range(0, len(sound := audio_devices.tone()), 2400):
+            self._loop.call_soon_threadsafe(self.audio_in_queue.put_nowait, sound[i:i + 2400])
+        self._loop.call_soon_threadsafe(self._turn_done_event.set)
+        return self._spk_where
+
+    def _check_reply_sound(self) -> None:
+        line, why = self._sound.finish(self._spk_where or "the speaker")
+        if line:
+            print(line)
+        if why:
+            print(f"[Pipeline] no sound for this reply: {why}")
+            self.ui.write_log(f"ERR: No sound for this reply: {why}")
+
+    async def _keep_playing(self) -> None:
+        """The speaker's task. Without it every reply is made and none is heard, so it is started again."""
+        failed = []
+        while True:
+            try:
+                await self._play_audio()
+                why = "the worker threads were stopped"
+                self._ensure_executor()
+            except Exception as e:
+                why = str(e) or type(e).__name__
+                now = time.monotonic()
+                failed = [t for t in failed if now - t < 60] + [now]
+                if len(failed) > 3:
+                    raise           # the session starts over, with its own pauses
+            self._spk_where = ""
+            self._spk_kept.drop()
+            print(f"[Audio] the speaker stopped: {why}. Opening it again")
+            self.ui.write_log(f"SYS: The speaker stopped ({why[:120]}). Opening it again.")
+            await asyncio.sleep(0.5)
+
     async def _play_audio(self):
         print("[JARVIS] 🔊 Play started")
 
         _spk_name = get_output_device()
         _spk_dev  = audio_devices.resolve(_spk_name, "output")
-        if _spk_dev is not None:
-            print(f"[JARVIS] 🔊 Output device: {_spk_name}")
+        _spk_auto = _spk_dev is None        # nothing chosen, or it is gone
+        if _spk_auto:
+            _spk_dev = audio_devices.default_output()
+            if _spk_name:
+                self.ui.write_log(f"SYS: Speaker '{_spk_name}' is not there. Using the system default.")
 
         def _open_spk(dev):
             st = sd.RawOutputStream(
@@ -2392,6 +2441,7 @@ class JarvisLive:
             return st
 
         def _open_chosen_spk():
+            self._spk_used = _spk_dev
             try:
                 return _open_spk(_spk_dev)
             except Exception as _e:
@@ -2402,11 +2452,15 @@ class JarvisLive:
                     raise
                 print(f"[JARVIS] ⚠️  Output device '{_spk_name}' failed: {_e} — using default")
                 self.ui.write_log(f"SYS: Speaker '{_spk_name}' unavailable — using system default.")
-                return _open_spk(None)
+                self._spk_used = None if _spk_auto else audio_devices.default_output()
+                return _open_spk(self._spk_used)
 
         # Kept open across reconnects and never stopped on this thread:
         # stopping a stream can deadlock in CoreAudio (core/kept_stream.py).
-        stream = self._spk_kept.get(_spk_name, _open_chosen_spk)
+        # The device is part of the key, so a saved speaker that comes back is used again.
+        stream = self._spk_kept.get((_spk_name, _spk_dev), _open_chosen_spk)
+        self._spk_where = audio_devices.describe_output(self._spk_used)
+        print(f"[Audio] output device: {self._spk_where}, {RECEIVE_SAMPLE_RATE} Hz")
 
         # Ask the device how far behind the speakers actually are, rather than
         # assuming. This is what the echo tail is sized from, so a machine with a
@@ -2436,6 +2490,7 @@ class JarvisLive:
                     ):
                         self.set_speaking(False)
                         self._turn_done_event.clear()
+                        self._check_reply_sound()
                     continue
 
                 self.set_speaking(True)
@@ -2500,10 +2555,15 @@ class JarvisLive:
                 except Exception:
                     pass
 
+                _began = time.monotonic()
                 try:
-                    await asyncio.to_thread(stream.write, bytes(batch))
-                except (RuntimeError, asyncio.CancelledError):
-                    break   # executor shutting down — exit cleanly
+                    # A batch is 200 ms long. A speaker that was unplugged can hold it for good.
+                    await asyncio.wait_for(asyncio.to_thread(stream.write, bytes(batch)), 5)
+                except TimeoutError:
+                    raise OSError(f"{self._spk_where} took no sound for 5 seconds") from None
+                except RuntimeError:
+                    break   # executor shut down — _keep_playing replaces it
+                self._sound.wrote(bytes(batch), _began)
         except Exception as e:
             print(f"[JARVIS] ❌ Play: {e}")
             raise
@@ -3179,7 +3239,7 @@ class JarvisLive:
                     tg.create_task(self._send_realtime())
                     tg.create_task(self._listen_audio())
                     tg.create_task(self._receive_audio())
-                    tg.create_task(self._play_audio())
+                    tg.create_task(self._keep_playing())
                     tg.create_task(self._run_system_monitor())
                     if self._routines is None:
                         # Routines did not load: the fixed schedules they replaced.

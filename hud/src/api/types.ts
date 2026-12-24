@@ -196,7 +196,7 @@ export interface VoiceInfo {
   language?: string; languages?: { id: string; label: string }[];
   volume?: number | null; inputs: string[]; outputs: string[]; note: string; test: { what: string; ok: boolean; verdict: string; level?: number } | null;
 }
-export interface ProviderField { key: string; label: string; kind: string; choices: string[]; required: boolean; hint: string; advanced: boolean; value?: string; set?: boolean }
+export interface ProviderField { key: string; label: string; kind: string; choices: string[]; labels?: string[]; required: boolean; hint: string; advanced: boolean; value?: string; set?: boolean }
 export interface Service { sid: string; label: string; note: string; local: boolean | null; available: boolean; requires: string[]; install: string; fields: ProviderField[] }
 /** Magnitude and Hermes, run by JARVIS (jarvis/engines/local.py). */
 export interface LocalStep { id: string; name: string; what: string; state: 'todo' | 'doing' | 'done' | 'failed'; detail: string; pct: number | null }

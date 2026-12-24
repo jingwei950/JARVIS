@@ -37,6 +37,7 @@ DEFAULT_VALUE = ""
 
 _cache: dict[str, list[str]] | None = None
 _cache_lock = threading.Lock()
+_query_lock = threading.Lock()      # one look at a time: PortAudio is not made for two
 
 # Which host API each direction settled on, so resolve() opens the same endpoint
 # the picker listed. Filled in by _query().
@@ -320,14 +321,20 @@ def _query() -> dict[str, list[str]]:
     return out
 
 
+def _query_into_cache() -> dict[str, list[str]]:
+    global _cache
+    result = _query()
+    with _cache_lock:
+        _cache = result
+    return result
+
+
 def prefetch() -> None:
     """Warm the cache on a background thread. Called once at startup so the
     settings drawer never pays for enumeration on the Qt thread."""
     def _work():
-        global _cache
-        result = _query()
-        with _cache_lock:
-            _cache = result
+        with _query_lock:
+            result = _query_into_cache()
         print(f"[Audio] {len(result['input'])} input / "
               f"{len(result['output'])} output devices found")
     threading.Thread(target=_work, daemon=True, name="audio-devices").start()
@@ -336,14 +343,50 @@ def prefetch() -> None:
 def list_devices(kind: str, refresh: bool = False) -> list[str]:
     """Device names for 'input' or 'output'. Falls back to a synchronous query
     if the prefetch has not landed yet — correctness over the cache."""
-    global _cache
     with _cache_lock:
         cached = None if refresh else _cache
     if cached is None:
-        cached = _query()
-        with _cache_lock:
-            _cache = cached
+        with _query_lock:
+            with _cache_lock:       # the look we waited for may have been this one
+                cached = None if refresh else _cache
+            if cached is None:
+                cached = _query_into_cache()
     return list(cached.get(kind, []))
+
+
+def default_output():
+    """The device for "System default": the one Windows plays through now.
+
+    PortAudio's own default is the speaker that was the default when JARVIS started (pa_win_wmme.c reads it
+    once), so a headset picked later was never used. Windows' Sound Mapper follows the choice."""
+    if _platform_is() != "Windows":
+        return None
+    try:
+        import sounddevice as sd
+
+        for idx, dev in enumerate(sd.query_devices()):
+            if "sound mapper" in str(dev.get("name")).lower() and dev.get("max_output_channels", 0) > 0:
+                return idx if _usable(idx, "output") else None
+    except Exception as e:
+        print(f"[Audio] the Windows default could not be looked up: {e}")
+    return None
+
+
+def describe_output(idx) -> str:
+    """"Speakers (Realtek(R) Audio) via MME", for the log and the panel."""
+    try:
+        import sounddevice as sd
+
+        dev = sd.query_devices(idx, "output")
+        api = sd.query_hostapis(dev["hostapi"])["name"]
+        name = str(dev["name"]).strip()
+        if "sound mapper" in name.lower():
+            name = "the Windows default speaker"
+        elif idx is None:
+            name += " (system default)"
+        return f"{name} via {api}"
+    except Exception:
+        return "the system default speaker" if idx is None else f"speaker {idx}"
 
 
 def resolve(name: str, kind: str):
@@ -509,6 +552,16 @@ def measure_input(name: str, seconds: float = 3.0, on_level=None) -> dict:
             "level": min(1.0, peak / 12000.0), "verdict": verdict}
 
 
+def tone(seconds: float = 0.6) -> bytes:
+    """660 Hz, well inside every speaker's range and unmistakable against room noise. Quiet enough not to
+    startle somebody wearing headphones."""
+    import numpy as np
+
+    rate = _RATES.get("output", 24000)
+    t = np.linspace(0, seconds, int(rate * seconds), endpoint=False)
+    return (np.sin(2 * np.pi * 660 * t) * 6000).astype(np.int16).tobytes()
+
+
 def play_tone(name: str, seconds: float = 0.6) -> dict:
     """Play a short tone through one output so the user can confirm they hear it.
 
@@ -518,20 +571,16 @@ def play_tone(name: str, seconds: float = 0.6) -> dict:
     sound for them to answer about.
     """
     idx = resolve(name, "output")
+    idx = default_output() if idx is None else idx
     try:
         import numpy as np
         import sounddevice as sd
 
-        rate = _RATES.get("output", 24000)
-        t = np.linspace(0, seconds, int(rate * seconds), endpoint=False)
-        # 660 Hz, well inside every speaker's range and unmistakable against
-        # room noise. Quiet enough not to startle somebody wearing headphones.
-        tone = (np.sin(2 * np.pi * 660 * t) * 6000).astype(np.int16)
-        sd.play(tone, samplerate=rate, device=idx)
+        sd.play(np.frombuffer(tone(seconds), dtype=np.int16), samplerate=_RATES.get("output", 24000), device=idx)
         sd.wait()
     except Exception as e:
         return {"ok": False, "verdict": f"This output could not be played: {e}"}
-    return {"ok": True, "verdict": "Tone played. Did you hear it?"}
+    return {"ok": True, "verdict": f"Tone sent to {describe_output(idx)}. Did you hear it?"}
 
 
 # ─────────────────────────────────────────────────────────────────────────────

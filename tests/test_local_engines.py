@@ -171,7 +171,7 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unused_port: int):
     monkeypatch.setattr(route, "BASE_URL", base)
     for name, value in (("stand_in", ""), ("effort", ""), ("known", {}), ("on_ignored", None), ("_loading", 0),
                         ("moved", {}), ("blocked", ""), ("_logged", False), ("_said_at", float("-inf")),
-                        ("voice", {}), ("_running", 0)):
+                        ("voice", {}), ("voice_needs", {}), ("_running", 0)):
         monkeypatch.setattr(route, name, value)
     monkeypatch.setattr(magnitude, "helper", process.Helper("Magnitude", f"http://127.0.0.1:{unused_port}/health"))
 

@@ -191,6 +191,9 @@ class PipelineEngine:
         self._vad_started = False
         # Per-turn stage timings, printed to the console when the turn ends.
         self._timing: dict = {}
+        self._told_voiceless = False
+        self._sounded = False       # this reply was heard, at least in part
+        self._no_sound = ""         # why this reply, or a part of it, was not
 
     # ── configuration ────────────────────────────────────────────────────────
     def _read_config(self, config) -> None:
@@ -555,10 +558,19 @@ class PipelineEngine:
 
     async def _generate(self) -> None:
         alive = asyncio.create_task(self._stay_alive())
+        self._sounded, self._no_sound = False, ""
         try:
             await self._generate_reply()
+            self._explain_silence()
         finally:
             alive.cancel()
+
+    def _explain_silence(self) -> None:
+        """Words in the log and none in the room: say why, on the console and on the HUD."""
+        if self._no_sound:
+            which = "part of this reply" if self._sounded else "this reply"
+            _console(f"[Pipeline] no sound for {which}: {self._no_sound}")
+            self._log(f"ERR: No sound for {which}: {self._no_sound}")
 
     async def _generate_reply(self) -> None:
         said: list[str] = []
@@ -715,9 +727,7 @@ class PipelineEngine:
             # engine whose only problem was one bad request.
             self._report("the language model", self._llm, e)
             line = _failure_line("the language model", e)
-            if not isinstance(e, route.NotLoaded):
-                await self._emit(Msg.said(line))
-            elif route.worth_saying(self._was_typed()):
+            if not isinstance(e, route.NotLoaded) or route.worth_saying(self._was_typed()):
                 await self._emit(Msg.said(line))
                 await self._speak(line)
             await self._emit(Msg.turn_end())
@@ -729,6 +739,8 @@ class PipelineEngine:
 
     async def _speak(self, text: str) -> None:
         if self._tts is None:
+            self._no_sound = "" if self._told_voiceless else "no voice is chosen in the ENGINE tab"
+            self._told_voiceless = True
             return
         text = _speakable(text)
         if not text.strip():
@@ -759,8 +771,17 @@ class PipelineEngine:
             # in a way that cost real time: with a broken voice the assistant
             # reported "I could not reach the model", which sent the search to
             # the language model — the one part that was working.
-            self._report("the voice", self._tts, e)
+            if not self._no_sound:      # the first sentence's traceback is enough
+                self._report("the voice", self._tts, e)
+            full = "out of memory" in str(e).lower()
+            self._no_sound = ("the graphics card is full. Choose the 0.6B voice or a smaller TALKING model" if full
+                              else " ".join(str(e).split())[:160] or type(e).__name__)
+            self._sounded = self._sounded or total > 0
             return
+        if total:
+            self._sounded = True
+        elif not self._no_sound:
+            self._no_sound = "the voice returned no sound"
 
         # Accumulated rather than assigned: a turn that calls a tool speaks
         # twice, and the report should show what the voice cost for the whole
