@@ -38,8 +38,8 @@ function facts(m: LocalModel): string {
   if (m.checking) return 'measuring…';
   if (!m.fits) return 'too big for this computer';
   return [
-    m.smart != null ? `smart ${Math.round(m.smart)}%` : '', m.tps != null ? `${Math.round(m.tps)} tokens/s` : 'measuring speed…',
-    WHERE[m.where], m.installed ? (m.from_ollama ? 'from Ollama' : 'downloaded') : `${(m.size / 1e9).toFixed(1)} GB download`,
+    m.smart != null ? `smart ${Math.round(m.smart)}%` : '', m.tps != null ? `${Math.round(m.tps)} tokens/s` : 'speed not known yet',
+    WHERE[m.where], m.ram >= 5e8 ? `about ${Math.round(m.ram / 1e9)} GB RAM` : '', m.installed ? (m.from_ollama ? 'from Ollama' : 'downloaded') : `${(m.size / 1e9).toFixed(1)} GB download`,
     m.room ? '' : 'not enough free disk',
   ].filter(Boolean).join(' · ');
 }
@@ -90,6 +90,25 @@ function Thinking({ role, label, en }: { role: LocalRole; label: string; en: Loc
   );
 }
 
+/** RAM to leave for the browser and everything else. */
+function KeepFree({ en }: { en: LocalEnginesInfo }) {
+  const k = en.keep_free;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <div role="group" aria-label="Keep free for other apps" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+        <span style={small}>KEEP FREE FOR OTHER APPS</span>
+        {k.options.map((gb) => (
+          <button key={gb} type="button" className="jv-chip" aria-pressed={gb === k.using}
+            style={{ ...mini, flex: 'none', color: gb === k.using ? GOOD : undefined, borderColor: gb === k.using ? GOOD : undefined }}
+            onClick={() => send({ type: 'engines.keep', size: gb })}>{gb} GB</button>
+        ))}
+      </div>
+      {k.own && <span style={small}>Not used: you gave Magnitude your own RAM limit of {k.own}.</span>}
+      {en.tight && <span role="status" style={{ ...small, color: WARN }}>{en.tight}</span>}
+    </div>
+  );
+}
+
 export function LocalEngines({ talksWithGemini }: { talksWithGemini: boolean }) {
   const en = useHud((s) => s.engines);
   useEffect(() => { send({ type: 'engines.refresh' }); }, []);
@@ -102,6 +121,7 @@ export function LocalEngines({ talksWithGemini }: { talksWithGemini: boolean }) 
       <span style={text}>Magnitude runs the model, across the graphics card, memory and SSD. Hermes does long jobs with it: say “ask Hermes to…”.</span>
       {en.steps.map((s) => <Step key={s.id} s={s} />)}
       {ROLES.map(([role, label]) => <Thinking key={role} role={role} label={label} en={en} />)}
+      {en.models.length > 0 && <KeepFree en={en} />}
       {en.models.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 4 }}>
           <span style={small}>MODELS</span>

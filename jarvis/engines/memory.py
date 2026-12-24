@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import shutil
 
 import psutil
@@ -50,6 +51,59 @@ def _biggest(count: int = 5) -> list[tuple[str, int]]:
     return sorted(held.items(), key=lambda x: -x[1])[:count]
 
 
+def available() -> int:
+    """RAM that programs could take now."""
+    return int(psutil.virtual_memory().available)
+
+
+def total() -> int:
+    return int(psutil.virtual_memory().total)
+
+
+def room() -> int:
+    """What Windows would give a program now: the smaller of the free RAM and what is left to commit."""
+    return min([available(), *(c["left"] for c in [_commit()] if c)])
+
+
+def _registry() -> list[str]:
+    """Windows' own list of page files: those in use, then those set up."""
+    import winreg
+
+    found: list[str] = []
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                        r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management") as key:
+        for name in ("ExistingPageFiles", "PagingFiles"):
+            with contextlib.suppress(OSError):
+                found += winreg.QueryValueEx(key, name)[0]
+    return found
+
+
+def page_file_drives() -> list[str]:
+    """The drives that hold a page file, "C:" first. There can be more than one."""
+    if not WINDOWS:
+        return []
+    drives: set[str] = set()
+    with contextlib.suppress(Exception):
+        drives = {m[1].upper() + ":" for f in _registry() if (m := re.search(r"([A-Za-z]):\\", f))}
+    return sorted(drives) or [os.environ.get("SystemDrive", "C:")]
+
+
+def _free_on(drives: list[str]) -> str:
+    parts = []
+    for d in drives:
+        try:
+            parts.append(f"{d} ({shutil.disk_usage(d + os.sep).free / GB:.0f} GB free)")
+        except OSError:
+            parts.append(d)
+    return " and ".join(parts)
+
+
+def page_file_advice() -> str:
+    drives = page_file_drives()
+    where = f" on {_free_on(drives)}" if drives else ""
+    return f"Close some apps or make the page file{where} bigger."
+
+
 def shortage_line() -> str:
     parts = []
     with contextlib.suppress(Exception):
@@ -58,10 +112,7 @@ def shortage_line() -> str:
     with contextlib.suppress(Exception):
         if c := _commit():
             parts.append(f"commit {c['left'] / GB:.1f} of {c['limit'] / GB:.1f} GB left")
-            parts.append(f"page file {c['page_file'] / GB:.1f} GB")
-    with contextlib.suppress(Exception):
-        drive = os.environ.get("SystemDrive", "C:") + "\\" if WINDOWS else "/"
-        parts.append(f"system drive {shutil.disk_usage(drive).free / GB:.1f} GB free")
+            parts.append(f"page file {c['page_file'] / GB:.1f} GB on {_free_on(page_file_drives())}")
     with contextlib.suppress(Exception):
         parts.append("most held by " + ", ".join(f"{name} {size / GB:.1f} GB" for name, size in _biggest()))
     return "[Engines] memory: " + "; ".join(parts)

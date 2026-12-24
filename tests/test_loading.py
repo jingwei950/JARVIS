@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import time
 from pathlib import Path
@@ -44,7 +45,11 @@ def boot(pc, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
         return next(s for s in pc.card.seen[-1]["steps"] if s["id"] == "model")
 
     def reserves() -> list[str]:
-        return [c.split()[-1] for c in pc.fake.read()["calls"] if c.startswith("memory set")]
+        return limits_set("--vram-reserve")
+
+    def limits_set(flag: str) -> list[str]:
+        said = [c.split() for c in pc.fake.read()["calls"] if c.startswith("memory set")]
+        return [c[c.index(flag) + 1] for c in said if flag in c]
 
     def gpu_voice(state: str = "") -> None:
         pc.providers.save_providers(pipeline={"llm": local.SERVICE, "tts": "qwen3_tts"})
@@ -53,7 +58,7 @@ def boot(pc, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
             route.voice["qwen3_tts"] = state
 
     pc.start, pc.idle, pc.push, pc.model_step = start, idle, press, model_step
-    pc.reserves, pc.gpu_voice = reserves, gpu_voice
+    pc.reserves, pc.gpu_voice, pc.ram_limits = reserves, gpu_voice, lambda: limits_set("--ram-max")
     yield pc
     pc.fake.write(slow=0, stuck=0)
 
@@ -648,3 +653,139 @@ def test_with_both_switched_off_a_job_says_what_to_press(boot) -> None:
         boot.engines.start_job(lambda: False, lambda m: None)
     boot.engines.end_job()
     assert boot.in_memory() == []
+
+
+# --- a page file that Windows is still making bigger ------------------------------------------------
+
+
+def _short_page_file(boot, monkeypatch: pytest.MonkeyPatch, room: list[float]) -> None:
+    monkeypatch.setattr(local, "COMMIT_WAIT_S", 1.5)
+    monkeypatch.setattr(local, "COMMIT_LOOK_S", 0.1)
+    monkeypatch.setattr(local.memory, "page_file_short", lambda: True)
+    monkeypatch.setattr(local.memory, "room", lambda: int((room.pop(0) if len(room) > 1 else room[0]) * G))
+
+
+def test_a_page_file_shortage_is_waited_out_once(boot, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    room = [5.9, 5.9, 5.9, 10.2]
+
+    def left() -> int:
+        now = room.pop(0) if len(room) > 1 else room[0]
+        if now > 6.2:
+            boot.fake.write(short=[])
+        return int(now * G)
+
+    _short_page_file(boot, monkeypatch, [0])
+    monkeypatch.setattr(local.memory, "room", left)
+    boot.start(short=["quick"], short_gb=6.2)
+    assert boot.loads() == ["quick", "quick"] and boot.in_memory() == ["quick"] and not route.blocked
+    assert any("Waiting for Windows to free memory" in (e["loading"] or {}).get("stage", "") for e in boot.card.seen)
+    assert "10.2 GB can be used after" in capsys.readouterr().out
+
+
+def test_a_page_file_that_stays_short_is_said_and_not_tried_again(boot, monkeypatch: pytest.MonkeyPatch) -> None:
+    _short_page_file(boot, monkeypatch, [5.9])
+    boot.start(short=["quick"], short_gb=6.2)
+    assert boot.loads() == ["quick"] and "page file" in route.blocked
+
+
+def test_only_one_more_try_is_made(boot, monkeypatch: pytest.MonkeyPatch) -> None:
+    _short_page_file(boot, monkeypatch, [50])
+    boot.start(short=["quick"], short_gb=6.2)
+    assert boot.loads() == ["quick", "quick"] and "page file" in route.blocked
+
+
+# --- room for other apps ----------------------------------------------------------------------------
+
+
+def _ram(monkeypatch: pytest.MonkeyPatch, gb: float) -> None:
+    monkeypatch.setattr(local.memory, "available", lambda: int(gb * G))
+
+
+def test_magnitude_may_use_what_the_other_apps_leave(boot, monkeypatch: pytest.MonkeyPatch) -> None:
+    _ram(monkeypatch, 24)
+    boot.start()
+    assert boot.ram_limits() == []                          # on the graphics card alone
+    boot.push("clever")                                     # 5 GB of RAM
+    until(lambda: boot.engines.talking == "clever" and boot.idle())
+    assert boot.ram_limits() == ["16G"] and boot.in_memory() == ["clever"]      # 18 GB, in 1024s
+    assert boot.fake.read()["killed"] == [] and boot.card.seen[-1]["tight"] == ""
+    assert boot.fake.read()["limits"]["vram"]["reserveBytes"] == G
+
+
+def test_a_model_that_needs_the_room_loads_and_says_what_is_left(boot, monkeypatch: pytest.MonkeyPatch) -> None:
+    _ram(monkeypatch, 7)
+    boot.start()
+    boot.push("clever")
+    until(lambda: boot.engines.talking == "clever" and boot.idle())
+    assert boot.ram_limits() == ["5G"] and boot.in_memory() == ["clever"]
+    assert boot.card.seen[-1]["tight"] == "CLEVER uses about 5 GB of RAM and leaves only 2 GB for other apps."
+    boot.push("quick")
+    until(lambda: boot.engines.talking == "quick" and boot.idle())
+    assert boot.card.seen[-1]["tight"] == ""
+
+
+def test_the_room_can_be_chosen_and_counts_from_the_next_load(boot, monkeypatch: pytest.MonkeyPatch) -> None:
+    _ram(monkeypatch, 24)
+    boot.start()
+    assert boot.card.seen[-1]["keep_free"] == {"options": (4, 6, 8), "using": 6, "own": ""}
+    for size, using in ((8, 8), (5, 8), ("4", 8)):
+        asyncio.run(boot.engines.handle({"type": "engines.keep", "size": size}))
+        assert boot.engines.keep_free == using
+    assert boot.ram_limits() == [] and boot.loads() == ["quick"]
+    boot.push("clever")
+    until(lambda: boot.engines.talking == "clever" and boot.idle())
+    assert boot.ram_limits() == ["14G"]
+
+
+def test_the_users_own_ram_limit_stays_and_the_voice_still_gets_its_room(boot, monkeypatch: pytest.MonkeyPatch) -> None:
+    _ram(monkeypatch, 24)
+    boot.gpu_voice("ready")
+    boot.start(limits={"vram": {"reserveBytes": 5 * G}, "host": {"maxBytes": 7 * 1024**3}})
+    boot.push("clever")
+    until(lambda: boot.engines.talking == "clever" and boot.idle())
+    assert boot.ram_limits() == [] and boot.fake.read()["limits"]["host"] == {"maxBytes": 7 * 1024**3}
+    assert boot.reserves() == ["1G"] and boot.card.seen[-1]["keep_free"]["own"] == "7 GB"
+
+
+def test_jarvis_own_ram_limit_hides_no_model_and_is_raised_for_it(boot, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under a limit Magnitude calls a bigger model too big for the computer."""
+    _ram(monkeypatch, 12)
+    boot.start(host={"clever": 3 * G, "huge": 20 * G})
+    boot.push("clever")
+    until(lambda: boot.engines.talking == "clever" and boot.idle())
+    assert boot.ram_limits() == ["5G"]
+    assert magnitude.find_model("huge")["fits"] is False
+    row = next(m for m in boot.card.seen[-1]["models"] if m["id"] == "huge")
+    assert row["fits"] and row["ram"] == 20 * G
+    _ram(monkeypatch, 30)
+    boot.push("huge")
+    until(lambda: boot.engines.talking == "huge" and boot.idle())
+    assert boot.ram_limits() == ["5G", "22G"] and boot.in_memory() == ["huge"]
+
+
+def test_the_best_model_leaves_other_apps_their_room(boot) -> None:
+    def best(spare: int) -> str:
+        return next(m["id"] for m in magnitude.models(spare=spare) if m["best"])
+
+    assert best(20 * G) == "clever"
+    assert best(4 * G) == "quick"
+
+
+def test_free_disk_is_that_of_the_models_own_folder(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home, other = tmp_path / "home", tmp_path / "drive_d"
+    home.mkdir()
+    other.mkdir()
+    monkeypatch.setattr(magnitude, "DATA", home)
+    asked: list[Any] = []
+    monkeypatch.setattr(magnitude.shutil, "disk_usage", lambda p: asked.append(p) or SimpleNamespace(free=9))
+    assert magnitude.models_dir() == home / "models"
+    config = home / "config.json"
+    config.write_text(json.dumps({"modelsDirectory": str(other / "models")}))      # not made yet
+    assert magnitude.models_dir() == (other / "models").resolve()
+    assert magnitude.free_disk() == 9 and asked == [other.resolve()]
+    (other / "file").write_text("")
+    for ignored in ("models", "", str(other / "file")):        # as Magnitude ignores them
+        config.write_text(json.dumps({"modelsDirectory": ignored}))
+        assert magnitude.models_dir() == home / "models"
+    config.write_text("{broken")
+    assert magnitude.models_dir() == home / "models"

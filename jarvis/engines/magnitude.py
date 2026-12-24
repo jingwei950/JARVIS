@@ -118,16 +118,16 @@ def cli(*args: str, timeout: float = 60) -> dict[str, Any]:
         raise EngineError(f"Magnitude: {message}") from e
 
 
-def reserve() -> int | None:
-    """The bytes kept free on the graphics card: 0 for no limit, None when there are limits of another kind,
-    which only the user can have set."""
+def limits() -> tuple[int | None, int]:
+    """(bytes kept free on the graphics card, the most RAM Magnitude may hold), 0 for no limit. The first is None
+    when there are limits of another kind, which only the user can have set."""
     said = cli("memory", "show")
-    limits = {k: v for k, v in (said.get("limits") or {}).items() if v}
-    if said.get("mode") != "custom" and not limits:
-        return 0
-    if set(limits) == {"vram"} and set(limits["vram"]) == {"reserveBytes"}:
-        return int(limits["vram"]["reserveBytes"])
-    return None
+    found = {k: v for k, v in (said.get("limits") or {}).items() if v}
+    host, vram = found.pop("host", {}), found.pop("vram", {})
+    ram = int(host.get("maxBytes") or 0)
+    if found or set(host) - {"maxBytes"} or set(vram) - {"reserveBytes"}:
+        return None, ram
+    return int(vram.get("reserveBytes") or 0), ram
 
 
 def is_size(count: int | None, size: str) -> bool:
@@ -136,9 +136,10 @@ def is_size(count: int | None, size: str) -> bool:
     return bool(n) and count in (n * 1000**3, n * 1024**3)
 
 
-def set_reserve(size: str) -> None:
+def set_limits(vram: str = "", ram: str = "") -> None:
     """Magnitude stops the model in memory for this, along with any reply it is giving."""
-    cli("memory", "set", "--vram-reserve", size, timeout=120)
+    flags = [x for flag, size in (("--vram-reserve", vram), ("--ram-max", ram)) if size for x in (flag, size)]
+    cli("memory", "set", *flags, timeout=120)
 
 
 # --- models ------------------------------------------------------------------------------------
@@ -158,6 +159,25 @@ def _smart(explore: dict[str, Any]) -> float | None:
     """A plain percentage in Magnitude 0.3.45; other shapes wrap it in {"percent": n}."""
     score = explore.get("intelligence")
     return score.get("percent") if isinstance(score, dict) else score
+
+
+def _ram_need(assessment: dict[str, Any]) -> int:
+    """RAM a model must have: its weights there, the conversation and the rest. Not the spare RAM that Magnitude
+    fills with more of the model when it may."""
+    memory = assessment.get("memory") or {}
+    place = assessment.get("placement") or {}
+    return int(memory.get("requiredSystemMemoryBytes") or place.get("hostBytes") or 0)
+
+
+def _short_of_ram_only(assessment: dict[str, Any]) -> int:
+    """For a model that doesn't fit: the RAM it needs when nothing else is short, else 0."""
+    needs = 0
+    for d in assessment.get("memoryDomains") or []:
+        if d.get("memoryDomainId") == "system":
+            needs = int(d.get("requiredBytes") or 0)
+        elif int(d.get("remainingBytes") or 0) < 0:
+            return 0
+    return needs
 
 
 def _failure(f: dict[str, Any]) -> str:
@@ -214,7 +234,8 @@ def row(model: dict[str, Any]) -> dict[str, Any]:
         "id": str(model.get("modelId") or ""), "name": str(look.get("displayName") or model.get("modelId") or ""),
         "quant": str(look.get("variantLabel") or ""), "license": str(look.get("license") or ""),
         "size": int(model.get("storageBytes") or 0),
-        "ram": int((place.get("hostBytes") if fits else model.get("storageBytes")) or 0), "smart": _smart(explore),
+        "ram": _ram_need(assessment) if fits else int(model.get("storageBytes") or 0),
+        "ram_only": 0 if fits else _short_of_ram_only(assessment), "smart": _smart(explore),
         "fits": fits, "checking": _tag(serving) == "Assessing", "where": where,
         "tps": _speed(assessment) if fits else None,
         "context": int((assessment.get("served") or {}).get("contextLength") or 0),
@@ -249,8 +270,12 @@ def on_disk() -> list[dict[str, Any]]:
     return [row(m) for m in cli("models", "list").get("models") or []]
 
 
-def models(limit: int = 6) -> list[dict[str, Any]]:
-    """What is on this computer first, then what Magnitude suggests for it. One is marked `best`."""
+def models(limit: int = 6, spare: int | None = None, most: int = 0) -> list[dict[str, Any]]:
+    """What is on this computer first, then what Magnitude suggests for it. One is marked `best`: when it can be,
+    one that leaves the other apps their room, `spare` being the RAM that is there to use.
+
+    `most` is the computer's RAM while JARVIS limits what Magnitude may hold. That limit is raised for a model
+    that needs it, so the model isn't "too big for this computer", as Magnitude then says."""
     here = [m for m in on_disk() if m["installed"] or m["progress"] or m["error"]]
     known = {m["id"] for m in here}
     suggested = [row(r["model"]) for r in cli("models", "recommend", "--limit", str(limit)).get("models") or []]
@@ -258,18 +283,43 @@ def models(limit: int = 6) -> list[dict[str, Any]]:
     free = free_disk()
     for m in rows:
         m["room"] = m["installed"] or m["size"] <= free - DISK_HEADROOM
+        if 0 < m["ram_only"] <= most:
+            m.update(fits=True, ram=m["ram_only"], where="ram")
     # The voice model must be quick, so nothing read from the SSD; of those, the cleverest.
     quick = [m for m in rows if m["fits"] and m["room"] and m["where"] != "ssd"
              and (m["tps"] or 0) >= VOICE_TOKENS_PER_S]
+    if spare is not None:
+        quick = [m for m in quick if m["ram"] <= spare] or quick
     best = max(quick, key=lambda m: (m["smart"] or 0, m["tps"]), default=None)
     for m in rows:
         m["best"] = m is best
     return rows
 
 
+def models_dir() -> Path:
+    """Where the models are: the folder chosen in Magnitude, which may be on another drive, or its own. A choice
+    Magnitude would ignore is ignored here too."""
+    try:
+        config = json.loads((DATA / "config.json").read_text("utf-8-sig"))
+        chosen = Path(str(config.get("modelsDirectory") or "").strip())
+        if chosen.is_absolute() and Path(chosen.anchor).exists() and (chosen.is_dir() or not chosen.exists()):
+            return chosen.resolve()
+    except (OSError, ValueError, AttributeError):
+        pass
+    return DATA / "models"
+
+
+def models_drive() -> str:
+    """"D:" on Windows, "the disk" elsewhere."""
+    return models_dir().drive or "the disk"
+
+
 def free_disk() -> int:
-    DATA.mkdir(parents=True, exist_ok=True)
-    return shutil.disk_usage(DATA).free
+    """On the drive the models are on. Their folder may not be there yet."""
+    folder = models_dir()
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    return shutil.disk_usage(folder).free
 
 
 def find_model(model_id: str) -> dict[str, Any] | None:

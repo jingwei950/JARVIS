@@ -70,6 +70,14 @@ def _effort_name(effort: str) -> str:
     return {"none": "OFF", "": "its own default"}.get(effort, effort.upper())
 
 
+# GB of RAM to leave for the browser and the rest, as offered on the card.
+KEEP_FREE = (4, 6, 8)
+KEEP_FREE_DEFAULT = 6
+# How long Windows gets to make its page file bigger, and how often to look.
+COMMIT_WAIT_S = 45.0
+COMMIT_LOOK_S = 3.0
+
+
 class NoRoom(EngineError):
     """Not enough memory for a model; `lack` has the numbers when Magnitude gave them."""
 
@@ -158,6 +166,8 @@ class LocalEngines:
         self._on_card: set[str] = set()                 # parts of the voice that use the graphics card
         self._voice_model = ""                          # which Qwen3 model speaks
         self._gave_up_on_voice = False
+        self._own_ram = ""                              # a RAM limit the user gave Magnitude
+        self._tight = ("", "")                          # (model, warning) when it leaves other apps too little
         self._swap = _Swap()                # held by whoever changes which model is in memory
         self._count = threading.Lock()
         self._jobs = 0                      # Hermes jobs that want the brain
@@ -244,7 +254,10 @@ class LocalEngines:
             "blocked": bool(route.blocked), "loading": self.loading,
             "switching": self._using is not None and not self._downloading,
             "model": self.talking, "brain": self.brain, "brain_chosen": bool(self._chosen_brain()),
-            "retry": bool(self.talking and (route.blocked or self._instead)), "models": self._models, "note": self.note,
+            "retry": bool(self.talking and (route.blocked or self._instead)), "models": self._models,
+            "note": self.note,
+            "keep_free": {"options": KEEP_FREE, "using": self.keep_free, "own": self._own_ram},
+            "tight": "" if route.blocked or self._tight[0] != (route.stand_in or self.answering) else self._tight[1],
             "thinking": {role: self._thinking(role) for role in ("talking", "brain")},
             "steps": [{"id": i, "name": n, "what": w, **self._steps[i]} for i, n, w in STEPS]})
 
@@ -271,6 +284,8 @@ class LocalEngines:
                 await asyncio.to_thread(self._begin, lambda: self._clear(role))
         elif kind == "engines.effort":
             await asyncio.to_thread(self._set_effort, str(m.get("role") or ""), str(m.get("effort") or ""))
+        elif kind == "engines.keep":
+            await asyncio.to_thread(self._keep_free, m.get("size"))
         elif kind == "engines.cancel":
             self._cancel.set()
         elif kind == "engines.off":
@@ -373,7 +388,7 @@ class LocalEngines:
         self._looking = True
         end = time.monotonic() + 10 * 60
         while True:
-            self._models = magnitude.models()
+            self._models = self._all_models()
             self._learn_abilities()
             self._show_model()
             settled = self._models and not any(m["checking"] or (m["fits"] and m["tps"] is None) for m in self._models)
@@ -419,9 +434,9 @@ class LocalEngines:
             self._check_cancel()
         self._start_magnitude()
         magnitude.pin()
-        if magnitude.reserve() == 0:
+        if magnitude.limits()[0] == 0:
             with self._quiet("magnitude"):
-                self._set_reserve(self._reserve_for_voice())
+                self._set_limits(self._reserve_for_voice())
             self._step("magnitude", "done", self._running())
         self._save(enabled=True)
         if not hermes.installed():
@@ -468,10 +483,12 @@ class LocalEngines:
         self._step("model", "doing", "Preparing")
         model = magnitude.find_model(model_id)
         if model is None or not model["installed"]:
-            wanted = next((m for m in self._models or magnitude.models() if m["id"] == model_id), None)
+            listed = self._models or self._all_models()
+            wanted = next((m for m in listed if m["id"] == model_id), None)
             if wanted and not wanted["room"]:
-                raise EngineError(f"{wanted['name']} needs {wanted['size'] / 1e9:.0f} GB and the disk has "
-                                  f"{magnitude.free_disk() / 1e9:.0f} GB free. Some must stay free for Windows.")
+                raise EngineError(f"{wanted['name']} needs {wanted['size'] / 1e9:.0f} GB and "
+                                  f"{magnitude.models_drive()} has {magnitude.free_disk() / 1e9:.0f} GB free. "
+                                  "Some of it must stay free.")
             self._downloading = True
             try:
                 self._download(model_id)
@@ -508,7 +525,7 @@ class LocalEngines:
                     else:
                         self._wire(model_id)
                         self._picked = model_id
-                self._models = magnitude.models()
+                self._models = self._all_models()
                 self._learn_abilities()
                 if failed:
                     log.warning("local engines: %s", failed)
@@ -539,7 +556,7 @@ class LocalEngines:
                     if old:
                         magnitude.unload(old)
                     self._nobody_talks()        # a load that was going on may have finished
-                    self._models = magnitude.models()
+                    self._models = self._all_models()
                     self._show_model()
                     self._tell_hermes()
 
@@ -714,16 +731,38 @@ class LocalEngines:
                     self._clock = None
                 if not (m and (m["loaded"] or m["stage"])):
                     self._report(model_id, title, STAGES["queued"])
-                    self._make_room(lambda words: self._report(model_id, title, words), stop)
+                    self._make_room(m, lambda words: self._report(model_id, title, words), stop)
                     print(f"{memory.before_line()}\n[Engines] loading {title}: {why}", flush=True)
                     self._clock = _Clock(model_id, title)
                     magnitude.load(model_id)
                 elif m["stage"] and not self._clock:
                     self._clock = _Clock(model_id, title)
-                self._follow(model_id, title, stop)
+                try:
+                    self._follow(model_id, title, stop)
+                except NoRoom as e:
+                    if not (e.lack and e.lack.get("page_file") and self._await_commit(model_id, title, e.lack, stop)):
+                        raise
+                    self._clock = _Clock(model_id, title)
+                    magnitude.load(model_id)
+                    self._follow(model_id, title, stop)
         finally:
             self.loading = None
             self.publish()
+
+    def _await_commit(self, model_id: str, title: str, lack: dict[str, Any], stop: Callable[[], Any]) -> bool:
+        """After a page file shortage: Windows makes the page file bigger by itself, a little after it was short."""
+        began = time.monotonic()
+        self._report(model_id, title, "Waiting for Windows to free memory")
+        while time.monotonic() - began < COMMIT_WAIT_S:
+            if stop():
+                raise EngineError("Stopped.")
+            if (free := memory.room()) >= lack["needs"] * 1e9:
+                print(f"[Engines] {free / 1e9:.1f} GB can be used after {time.monotonic() - began:.0f} s, "
+                      f"loading {title} once more", flush=True)
+                return True
+            time.sleep(COMMIT_LOOK_S)
+        print(f"[Engines] still only {memory.room() / 1e9:.1f} GB can be used after {COMMIT_WAIT_S:.0f} s", flush=True)
+        return False
 
     def _follow(self, model_id: str, title: str, stop: Callable[[], Any]) -> None:
         """Until the model is in memory. Slow is fine as long as something moves."""
@@ -737,7 +776,7 @@ class LocalEngines:
                 lack = {**lack, "page_file": True}
                 why = (f"{self._name(model_id)} couldn't load: Windows has run out of page file space "
                        f"({lack['needs']:g} GB needed, {lack['free']:g} GB left). "
-                       "Close some apps or make the page file bigger.")
+                       f"{memory.page_file_advice()}")
             short = f"; short of {_which(lack)}" if lack else ""
             print(f"[Engines] {title} gave up after {took:.0f} s: {why} (last state: {last}{short})", flush=True)
             if lack and lack["ram"]:
@@ -840,24 +879,84 @@ class LocalEngines:
             say("Waiting for the voice, which loads first")
             time.sleep(0.2)
 
-    def _make_room(self, say: Callable[[str], None], stop: Callable[[], Any]) -> None:
-        """Before a load: the voice first, then have Magnitude keep free only what the voice still needs."""
+    def _make_room(self, model: dict[str, Any] | None, say: Callable[[str], None], stop: Callable[[], Any]) -> None:
+        """Before a load: the voice first, then have Magnitude keep free only what the voice still needs on the
+        graphics card, and the RAM that other apps are to have."""
         self._await_voice(say, stop)
-        want, now = self._reserve_for_voice(), magnitude.reserve()
-        ours = any(magnitude.is_size(now, size) for size in (magnitude.VRAM_FOR_VOICE, self.conf.get("reserve") or ""))
-        if not ours or magnitude.is_size(now, want):
-            return                  # the user's own limit, or nothing to change
+        card, ram = magnitude.limits()
+        self._own_ram = "" if not ram or self._set_by_jarvis(ram) else f"{ram / 1024**3:.0f} GB"
+        self._tight = ("", "")
+        want = self._reserve_for_voice()
+        ours = any(magnitude.is_size(card, size) for size in (magnitude.VRAM_FOR_VOICE, self.conf.get("reserve") or ""))
+        if not ours or magnitude.is_size(card, want):
+            want = ""               # the user's own limit, or nothing to change
+        # A model that is on the graphics card alone leaves the RAM as it is.
+        needs = (model["ram"] if model["fits"] else model["ram_only"]) if model else 0
+        unknown = bool(model and ram and not model["fits"] and not needs)     # JARVIS's limit may be in its way
+        shares = card is not None and not self._own_ram and (needs or unknown or (model and model["where"] == "ssd"))
+        if not want and not shares and not needs:
+            return
         if self._jobs and not self._away:
             return                  # Hermes is thinking with the model in memory
-        self._set_reserve(want, stop)
+        self._set_limits(want, (model, None if unknown else needs) if shares else None, stop)
+        if needs:
+            self._warn_if_tight(model["id"], model["name"], needs)
 
-    def _set_reserve(self, size: str, stop: Callable[[], Any] = lambda: False) -> None:
-        """Magnitude stops its model to change this, so it happens between replies and with none in memory."""
+    def _set_by_jarvis(self, ram: int) -> bool:
+        return magnitude.is_size(ram, self.conf.get("ram_max") or "")
+
+    def _set_limits(self, card: str = "", share: tuple[dict[str, Any], int | None] | None = None,
+                    stop: Callable[[], Any] = lambda: False) -> None:
+        """Magnitude stops its model to change these, so it happens between replies and with none in memory. Only
+        then can be seen how much RAM there is."""
         with route.hold():
-            if route.quiet(REPLY_WAIT_S, stop):
-                magnitude.unload()
-                magnitude.set_reserve(size)
-                self._save(reserve=size)
+            if not route.quiet(REPLY_WAIT_S, stop):
+                return
+            magnitude.unload()
+            ram = ""
+            if share and share[1] is None:
+                ram = "auto"
+            elif share:
+                free, needs = memory.available(), share[1]
+                most = max(1, (free - self.keep_free * 10**9) // 1024**3, math.ceil(needs / 1024**3))
+                print(f"[Engines] {free / 1e9:.1f} GB RAM free, {self.keep_free} GB to stay free for other apps: "
+                      f"{share[0]['name']} may use up to {most} GB and needs {needs / 1e9:.1f} GB", flush=True)
+                ram = f"{most}G"
+                if magnitude.is_size(magnitude.limits()[1], ram):
+                    ram = ""
+            if card or ram:
+                magnitude.set_limits(card, ram)
+                self._save(**{k: v for k, v in (("reserve", card), ("ram_max", ram)) if v})
+                if ram == "auto":
+                    self._save(ram_max="")
+
+    def _warn_if_tight(self, model_id: str, name: str, needs: int) -> None:
+        left = memory.available() - needs
+        if left < self.keep_free * 1e9:
+            leaves = f"only {left / 1e9:.0f} GB" if left >= 5e8 else "nothing"
+            self._tight = (model_id, f"{name} uses about {needs / 1e9:.0f} GB of RAM and leaves {leaves} "
+                                     "for other apps.")
+            print(f"[Engines] {self._tight[1]}", flush=True)
+
+    @property
+    def keep_free(self) -> int:
+        """GB of RAM for the other apps."""
+        saved = self.conf.get("keep_free")
+        return saved if saved in KEEP_FREE else KEEP_FREE_DEFAULT
+
+    def _keep_free(self, size: Any) -> None:
+        if size in KEEP_FREE and size != self.keep_free:
+            self._save(keep_free=size)
+            self.publish("Used from the next time a model loads.")
+        else:
+            self.publish()
+
+    def _all_models(self) -> list[dict[str, Any]]:
+        """The list on the card. RAM that the loaded model holds is there for the next one."""
+        held = sum(m["ram"] for m in self._models if m["loaded"])
+        limited = bool(self.conf.get("ram_max")) and not self._own_ram
+        return magnitude.models(spare=memory.available() + held - self.keep_free * 10**9,
+                                most=memory.total() if limited else 0)
 
     # --- ahead of the first question ---------------------------------------------------------------
 

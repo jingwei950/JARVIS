@@ -47,7 +47,11 @@ def pc(card, providers, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
                 if (m.get("residencyState") or {}).get("_tag") in ("Ready", "Loading")]
 
     def loads() -> list[str]:
-        return [c.split()[-1] for c in card.fake.read()["calls"] if c.startswith(("models load", "models stop"))]
+        """What was loaded, and what was stopped with nothing loaded in its place. A model that is replaced may be
+        stopped first, for a look at how much RAM there is."""
+        said = [c.split()[1:] for c in card.fake.read()["calls"] if c.startswith(("models load", "models stop"))]
+        return [c[1] for i, c in enumerate(said)
+                if not (c[0] == "stop" and said[i + 1:] and said[i + 1][0] == "load" and said[i + 1][1] != c[1])]
 
     def ask(script: Any) -> Any:
         """Start a job. `seen` is what was in memory when Hermes got it."""

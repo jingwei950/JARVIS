@@ -43,10 +43,15 @@ SERVED = [{{"id": "quick", "reasoning": think("none", "high"),
           {{"id": "huge", "architecture": {{"input_modalities": ["text"]}}}}]
 
 def model(id, size, smart, tps, disk=0, host=0):
+    host = state.get("host", {{}}).get(id, host)
+    most = (state.get("limits", {{}}).get("host") or {{}}).get("maxBytes")
     s = state["models"].get(id, {{"_tag": "NotInstalled"}})
     return {{"modelId": id, "presentation": {{"displayName": id.upper(), "variantLabel": "Q4", "license": "MIT"}},
             "explore": {{"intelligence": smart}}, "storageBytes": size, "acquisitionState": s,
-            "servingState": {{"_tag": "Assessed", "assessment": {{"_tag": "Fits", "served": {{"contextLength": 65536}},
+            "servingState": {{"_tag": "Assessed", "assessment": {{"_tag": "DoesNotFit", "memoryDomains": [
+                {{"memoryDomainId": "system", "requiredBytes": host, "remainingBytes": most - host}},
+                {{"memoryDomainId": "cuda:0", "requiredBytes": 1, "remainingBytes": 8}}]}}
+                if most and host > most else {{"_tag": "Fits", "served": {{"contextLength": 65536}},
                 "placement": {{"deviceBytes": 1, "hostBytes": host, "diskBytes": disk}},
                 "residency": {{"performance": {{"_tag": "Estimated",
                     "samples": [{{"contextTokens": 1, "estimatedTokensPerSecond": tps}}]}}}}}}}}}}
@@ -83,7 +88,13 @@ elif args[0] == "--version":
 elif args[:2] == ["memory", "show"]:
     out = {{"mode": state["mode"], "limits": state.get("limits", {{}})}}
 elif args[:2] == ["memory", "set"]:
-    state["mode"], state["limits"] = "custom", {{"vram": {{"reserveBytes": int(args[3][:-1]) * 10**9}}}}
+    state["mode"], limits = "custom", state.setdefault("limits", {{}})
+    for flag, size in zip(args[2::2], args[3::2]):
+        home, field = {{"--vram-reserve": ("vram", "reserveBytes"), "--ram-max": ("host", "maxBytes")}}[flag]
+        if size == "auto":
+            limits.pop(home, None)
+        else:
+            limits.setdefault(home, {{}})[field] = int(size[:-1]) * 1024**3
     for id, s in state["models"].items():
         if (s.get("residencyState") or {{}}).get("_tag") in ("Loading", "Ready"):
             state.setdefault("killed", []).append(id)
@@ -226,6 +237,9 @@ def card(fake, providers, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(local.LocalEngines, "_unload_ollama", lambda self: asked.append("ollama unloaded") or False)
     monkeypatch.setattr(local.LocalEngines, "_load_ollama", lambda self: asked.append("ollama loaded"))
     monkeypatch.setattr(local, "LOAD_GRACE_S", 0.0)
+    monkeypatch.setattr(local, "COMMIT_WAIT_S", 0.0)
+    monkeypatch.setattr(local.memory, "available", lambda: 64 * 10**9)
+    monkeypatch.setattr(local.memory, "total", lambda: 96 * 10**9)
     monkeypatch.setattr(local, "current", None)
     bus, seen = Bus(), []
     bus.subscribe(lambda e: seen.append(e) if e["type"] == "engines" else None)
