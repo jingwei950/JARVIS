@@ -656,6 +656,7 @@ class JarvisLive:
         self._spk_where            = ""      # the speaker in use, in words
         self._spk_used             = None    # and its number, None for PortAudio's default
         self._sound                = ReplySound(RECEIVE_SAMPLE_RATE)
+        self._searched: dict[str, str] = {}  # this turn's web searches and what they found
         # Which engine is holding the conversation, and what it can do.
         # None means Gemini Live — the default and, unless somebody has gone to
         # the providers settings and chosen otherwise, always the case. Every
@@ -1522,6 +1523,7 @@ class JarvisLive:
     def interrupt(self) -> None:
         """Stop JARVIS mid-speech: drain queued audio and open mic immediately."""
         self._sound.reset()     # this silence was asked for
+        self._searched.clear()
         self._interrupted = True
         q = self.audio_in_queue
         if q:
@@ -1982,19 +1984,31 @@ class JarvisLive:
                         "response": None, "session_memory": None}
                 # web_search: the HUD shows a progress widget and starts fetching pictures and a
                 # TikTok now, so its widgets are ready when the answer is spoken.
+                _again = None
                 if name == "web_search":
-                    self.ui.search_started(args.get("mode", "search"),
-                                           args.get("query") or ", ".join(args.get("items", [])))
-                r = await loop.run_in_executor(None, lambda: self._action_registry.run(name, args, _ctx))
+                    # What the search will really do, so the cards and the model's text are about the same thing.
+                    from actions.web_search import plan
+                    args = plan(args)
+                    _key = json.dumps(args, sort_keys=True).lower()
+                    _again = self._searched.get(_key)
+                    if _again is None:
+                        self.ui.search_started(args["mode"], args["query"])
+                    else:
+                        print(f"[WebSearch] already searched in this turn: {args['query']!r}")
+                r = _again or await loop.run_in_executor(None, lambda: self._action_registry.run(name, args, _ctx))
                 result = r or "Done."
-                if name == "web_search" and (not r or r.startswith(("No results", "Search failed"))):
-                    self.ui.search_failed(args.get("query") or ", ".join(args.get("items", [])))
+                if _again:
+                    result = ("You already ran this search in this turn and these are its results. Answer from them, "
+                              "or search for something else.\n" + r)
+                elif name == "web_search" and (not r or r.startswith(("No results", "Search failed"))):
+                    self.ui.search_failed(args["query"])
+                elif name == "web_search" and "<<<UNTRUSTED" in r:      # not a failure, which may pass
+                    self._searched[_key] = r
                 # web_search: mirror results to the on-screen content panel
-                if (name == "web_search" and r
+                if (name == "web_search" and r and not _again
                         and not r.startswith("No results")
                         and not r.startswith("Search failed")):
-                    _mode  = args.get("mode", "search")
-                    _query = args.get("query") or ", ".join(args.get("items", []))
+                    _mode, _query = args["mode"], args["query"]
                     _label = f"{_mode.upper()} — {_query[:38]}" if _query else _mode.upper()
                     # unwrap: the untrusted markers are for the MODEL. Showing
                     # them to the person who asked for the search is the
@@ -2315,6 +2329,7 @@ class JarvisLive:
                         if sc.turn_complete:
                             self._hush_until = 0.0
                             self._spoke_this_turn = False
+                            self._searched.clear()
                             if self._turn_done_event:
                                 self._turn_done_event.set()
 

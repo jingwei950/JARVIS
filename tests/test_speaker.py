@@ -109,7 +109,7 @@ def live(monkeypatch: pytest.MonkeyPatch, capsys):
     j._sound = reply_sound.ReplySound(RATE)
     j._visemes, j._echo = VisemeStream(), EchoGuard()
     j._out_latency, j._play_cursor, j._out_level, j._tail_until = 0.2, 0.0, 0.0, 0.0
-    j._engine, j._interrupted, j._loop = None, False, None
+    j._engine, j._interrupted, j._loop, j._searched = None, False, None, {}
 
     async def reply(pcm: bytes, whole: Any = None) -> None:
         """What the receive loop does with one reply, then time to play it."""
