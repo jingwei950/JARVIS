@@ -329,8 +329,9 @@ def test_a_failed_load_at_start_loads_nothing_else_and_answers_with_the_reason(b
         llm.complete([])
     assert boot.loads() == ["quick"] and asked(boot) == [] and boot.engines.talking == "quick"
     assert boot.card.seen[-1]["blocked"] is True
-    memory = [x for x in capsys.readouterr().out.splitlines() if x.startswith("[Engines] memory:")]
-    assert len(memory) == 1 and "GB available. Most held by " in memory[0] and "/" not in memory[0]
+    out = capsys.readouterr().out
+    assert out.count("[Engines] memory: RAM ") == 1 and "; most held by " in out
+    assert out.index("[Engines] before loading: JARVIS uses ") < out.index("[Engines] loading QUICK Q4")
 
     boot.press(type="engines.refresh")                              # opening the ENGINE tab keeps the reason
     assert boot.model_step()["state"] == "failed"

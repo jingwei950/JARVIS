@@ -236,6 +236,12 @@ class Qwen3TTS:
         else:
             _load(DESIGN_MODEL)
 
+    def _prepare_alone(self) -> None:
+        """For the voice in use: a model from another choice or a TEST would only hold memory."""
+        self._prepare()
+        for name in set(_models) - {self.model_name if self.consistent else DESIGN_MODEL}:
+            _unload(name)
+
     def _stream(self, text: str, language: str):
         """The model's chunk generator for one sentence."""
         if self.consistent:
@@ -276,7 +282,7 @@ class Qwen3TTS:
         try:
             t0 = time.monotonic()
             route.voice.setdefault("qwen3_tts", "loading")
-            await asyncio.get_running_loop().run_in_executor(_EXEC, self._prepare)
+            await asyncio.get_running_loop().run_in_executor(_EXEC, self._prepare_alone)
             route.voice["qwen3_tts"] = "ready"
             self._log(f"SYS: Qwen3 voice ready in {time.monotonic() - t0:.1f}s")
         except Exception as e:

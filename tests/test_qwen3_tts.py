@@ -162,3 +162,11 @@ def test_a_broken_transformers_stops_before_loading(qwen, monkeypatch: pytest.Mo
     with pytest.raises(RuntimeError, match="pip install"):
         asyncio.run(_collect(qwen.Qwen3TTS({}), "Hello."))
     assert not FakeModel.loaded
+
+
+def test_the_voice_in_use_keeps_only_its_own_model(qwen) -> None:
+    """Another model, from an earlier choice, held its memory until JARVIS closed."""
+    small, big = qwen.BASE_MODELS[1], qwen.BASE_MODELS[0]
+    for cfg, left in (({"model": big}, big), ({"model": small}, small), ({"consistent": ""}, qwen.DESIGN_MODEL)):
+        asyncio.run(qwen.Qwen3TTS(cfg).warmup())
+        assert list(qwen._models) == [left]

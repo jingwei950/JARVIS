@@ -1,0 +1,81 @@
+"""What the computer's memory went to, for the console. Names and sizes only; a figure that can't be read is
+left out.
+
+Windows refuses memory at its commit limit (RAM plus page file) even while RAM looks free, and what a program
+takes on the graphics card counts towards it too. So both are shown.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import shutil
+
+import psutil
+
+from .process import WINDOWS
+
+GB = 1e9
+
+
+def _commit() -> dict[str, int]:
+    """Windows' commit limit, what is left of it, and the page file's size. Empty elsewhere."""
+    if not WINDOWS:
+        return {}
+    import ctypes
+
+    class Status(ctypes.Structure):     # MEMORYSTATUSEX
+        _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32), *(
+            (name, ctypes.c_uint64) for name in (
+                "ram", "ram_free", "limit", "left", "virtual", "virtual_free", "extended"))]
+
+    s = Status()
+    s.length = ctypes.sizeof(s)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s)):
+        return {}
+    return {"limit": s.limit, "left": s.left, "page_file": max(0, s.limit - s.ram)}
+
+
+def _private(info: object) -> int:
+    """Memory of this program alone, where the system tells it apart (Windows)."""
+    return int(getattr(info, "private", 0) or getattr(info, "rss", 0))
+
+
+def _biggest(count: int = 5) -> list[tuple[str, int]]:
+    held: dict[str, int] = {}
+    for p in psutil.process_iter(["name", "memory_info"]):
+        if p.info["memory_info"]:       # None for programs JARVIS may not look at
+            name = os.path.basename(p.info["name"] or "?")
+            held[name] = held.get(name, 0) + _private(p.info["memory_info"])
+    return sorted(held.items(), key=lambda x: -x[1])[:count]
+
+
+def shortage_line() -> str:
+    parts = []
+    with contextlib.suppress(Exception):
+        ram = psutil.virtual_memory()
+        parts.append(f"RAM {ram.available / GB:.1f} of {ram.total / GB:.1f} GB available")
+    with contextlib.suppress(Exception):
+        if c := _commit():
+            parts.append(f"commit {c['left'] / GB:.1f} of {c['limit'] / GB:.1f} GB left")
+            parts.append(f"page file {c['page_file'] / GB:.1f} GB")
+    with contextlib.suppress(Exception):
+        drive = os.environ.get("SystemDrive", "C:") + "\\" if WINDOWS else "/"
+        parts.append(f"system drive {shutil.disk_usage(drive).free / GB:.1f} GB free")
+    with contextlib.suppress(Exception):
+        parts.append("most held by " + ", ".join(f"{name} {size / GB:.1f} GB" for name, size in _biggest()))
+    return "[Engines] memory: " + "; ".join(parts)
+
+
+def before_line() -> str:
+    parts = []
+    with contextlib.suppress(Exception):
+        own = psutil.Process().memory_info()
+        commit = f" ({_private(own) / GB:.1f} GB commit)" if WINDOWS else ""
+        parts.append(f"JARVIS uses {own.rss / GB:.1f} GB{commit}")
+    with contextlib.suppress(Exception):
+        parts.append(f"{psutil.virtual_memory().available / GB:.1f} GB RAM free")
+    with contextlib.suppress(Exception):
+        if c := _commit():
+            parts.append(f"{c['left'] / GB:.1f} GB commit left")
+    return "[Engines] before loading: " + ", ".join(parts)

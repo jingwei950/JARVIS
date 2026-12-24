@@ -22,8 +22,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from typing import Any
 
-from . import hermes, magnitude, route
-from .process import EngineError, memory_line
+from . import hermes, magnitude, memory, route
+from .process import EngineError
 
 log = logging.getLogger("jarvis.engines")
 
@@ -594,7 +594,7 @@ class LocalEngines:
                 if not (m and (m["loaded"] or m["stage"])):
                     self._report(model_id, title, STAGES["queued"])
                     self._make_room(lambda words: self._report(model_id, title, words), stop)
-                    print(f"[Engines] loading {title}: {why}", flush=True)
+                    print(f"{memory.before_line()}\n[Engines] loading {title}: {why}", flush=True)
                     self._clock = _Clock(model_id, title)
                     magnitude.load(model_id)
                 elif m["stage"] and not self._clock:
@@ -614,7 +614,7 @@ class LocalEngines:
             took = time.monotonic() - (self._clock.began if self._clock else began)
             print(f"[Engines] {title} gave up after {took:.0f} s: {why} (last state: {last})", flush=True)
             if lack and lack["ram"]:
-                print(memory_line(), flush=True)
+                print(memory.shortage_line(), flush=True)
             self._clock = None
             return NoRoom(why, lack)
 

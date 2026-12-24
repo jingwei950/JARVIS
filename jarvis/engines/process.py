@@ -68,20 +68,6 @@ def run(cmd: Sequence[str], timeout: float, env: Mapping[str, str] | None = None
     return out
 
 
-def memory_line() -> str:
-    """What the computer's memory went to: names and sizes only."""
-    held: dict[str, int] = {}
-    for p in psutil.process_iter(["name", "memory_info"]):
-        used = p.info["memory_info"]        # None for programs JARVIS may not look at
-        if used:
-            name = p.info["name"] or "?"
-            held[name] = held.get(name, 0) + used.rss
-    top = sorted(held.items(), key=lambda x: -x[1])[:5]
-    mem = psutil.virtual_memory()
-    return (f"[Engines] memory: {mem.available / 1e9:.1f} of {mem.total / 1e9:.1f} GB available. Most held by "
-            + ", ".join(f"{name} {size / 1e9:.1f} GB" for name, size in top))
-
-
 class Helper:
     """A long-running program, identified by the health address it serves."""
 
