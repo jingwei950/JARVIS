@@ -332,6 +332,9 @@ def test_a_failed_load_at_start_loads_nothing_else_and_answers_with_the_reason(b
     memory = [x for x in capsys.readouterr().out.splitlines() if x.startswith("[Engines] memory:")]
     assert len(memory) == 1 and "GB available. Most held by " in memory[0] and "/" not in memory[0]
 
+    boot.press(type="engines.refresh")                              # opening the ENGINE tab keeps the reason
+    assert boot.model_step()["state"] == "failed"
+    assert boot.model_step()["detail"] == f"{reason} No model is loaded. Press TALKING to try again."
     boot.fake.write(short=[])
     boot.press(type="engines.use", id="quick", role="talking")      # TALKING again is the retry
     assert boot.card.seen[-1]["blocked"] is False and hear(llm) == "quick/none"

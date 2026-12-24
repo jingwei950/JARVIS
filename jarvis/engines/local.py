@@ -353,6 +353,8 @@ class LocalEngines:
         now = next((m for m in self._models if m["id"] == self.talking), None)
         if now is None or not now["installed"]:
             self._step("model", "todo", "Choose one below")
+        elif route.blocked and not now["loaded"]:
+            self._step("model", "failed", route.blocked + self._retry())
         else:
             self._step("model", "done", _title(now) + ("" if now["loaded"] else ", loads when needed"))
 

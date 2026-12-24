@@ -55,7 +55,6 @@ ALL = [model("quick", 8_000_000, 21, 70), model("clever", 9_000_000, 43, 35, hos
        model("huge", 9_000_000, 60, 6, disk=9), model("nospace", 10**17, 70, 90)]
 out = {{}}
 if args[0] == "serve":
-    json.dump(state, open(here, "w"))
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_response(200); self.end_headers()
@@ -174,8 +173,19 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unused_port: int):
                         ("moved", {}), ("blocked", ""), ("voice", {}), ("_running", 0)):
         monkeypatch.setattr(route, name, value)
     monkeypatch.setattr(magnitude, "helper", process.Helper("Magnitude", f"http://127.0.0.1:{unused_port}/health"))
-    yield SimpleNamespace(read=lambda: json.loads(state.read_text()), dir=tmp_path,
-                          write=lambda **p: state.write_text(json.dumps({**json.loads(state.read_text()), **p})))
+
+    def turn(**patch: Any) -> dict[str, Any]:
+        """Read or change the state between the CLI's calls, never during one."""
+        import fcntl
+
+        with open(f"{state}.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            now = {**json.loads(state.read_text()), **patch}
+            if patch:
+                state.write_text(json.dumps(now))
+            return now
+
+    yield SimpleNamespace(read=turn, write=turn, dir=tmp_path)
     magnitude.helper.stop()
 
 
