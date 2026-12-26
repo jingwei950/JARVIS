@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from jarvis.core.bus import Bus
+from jarvis.core.config import _merge
 from jarvis.engines import hermes, local, magnitude, process, route
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="the fake CLI is a shebang script")
@@ -194,8 +195,7 @@ class Settings:
         return self.data.get(key, default)
 
     def update(self, patch: dict[str, Any]) -> None:
-        for k, v in patch.items():
-            self.data[k] = {**self.data.get(k, {}), **v}
+        self.data = _merge(self.data, patch)        # as the real settings do
 
 
 @pytest.fixture

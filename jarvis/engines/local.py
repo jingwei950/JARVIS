@@ -255,6 +255,9 @@ class LocalEngines:
         return dict(self.a.settings.get(SETTING) or {})
 
     def _save(self, **patch: Any) -> None:
+        if self.conf.get("contexts") and "contexts" in patch:
+            # The settings merge what they get, so what is gone from it would stay.
+            self.a.settings.update({SETTING: {"contexts": None}})
         self.a.settings.update({SETTING: patch})
 
     @property

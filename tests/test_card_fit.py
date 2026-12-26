@@ -87,6 +87,7 @@ def test_reset_to_automatic_clears_every_limit_and_loads_again(small) -> None:
     end = small.press(type="engines.reset")
     until_idle(small)
     assert end["own"] == [] and small.in_memory() == ["quick"]
+    assert small.card.seen[-1]["contexts"] == [] and pinned(small) == []
     assert small.fake.read()["limits"].keys() <= {"vram", "host"} and small.reserves()[-1] == "1.6"
     saved = small.providers.get_provider_config(local.SERVICE)
     assert not saved.get("max_tools") and not saved.get("max_tool_chars") and saved["model"] == "quick"
@@ -438,3 +439,13 @@ def test_every_button_of_the_card_reaches_jarvis() -> None:
     sent = set(re.findall(r"'(engines\.\w+)'", (root / "hud/src/api/types.ts").read_text(encoding="utf-8")))
     known = set(re.findall(r'"(engines\.\w+)"', (root / "jarvis/core/assistant.py").read_text(encoding="utf-8")))
     assert "engines.reset" in sent and sent <= known
+
+
+def test_reset_forgets_the_smaller_context(small) -> None:
+    """It was cleared in Magnitude only: the card went on saying 24K, and no load looked at the context again."""
+    small.start(limits={"vram": {"reserveBytes": 3 * GIB}}, card={"total": 8.3 + 2.6 + 3 * GIB / G, "voice": 2.6},
+                rungs={"quick": rungs(8.8, 0.2)})
+    assert [c["size"] for c in small.card.seen[-1]["contexts"]] == [24576]
+    small.press(type="engines.reset")
+    until_idle(small)
+    assert small.in_memory() == ["quick"] and small.card.seen[-1]["contexts"] == []
