@@ -24,19 +24,19 @@ LONGEST_WAIT_S = 11 * 60
 STILL_LOADING = "the model is still loading"
 
 stand_in = ""                           # the brain, while it answers for the talking model too
-effort = ""                             # THINKING chosen for TALKING; "" means the default
+efforts: dict[str, str] = {}             # model -> how hard it thinks when the user talks with it, as chosen
 known: dict[str, dict[str, Any]] = {}   # what Magnitude says each model can do (magnitude.abilities)
 on_ignored: Callable[[str, str], None] | None = None    # told (model, effort) when a model refuses one
 
 facts: dict[str, dict[str, int]] = {}   # model -> {"context": tokens it is served with, "params": its size}
 moved: dict[str, str] = {}              # a talking model the user left -> the one chosen instead
 voice: dict[str, str] = {}              # parts of the voice on the graphics card -> "loading", "ready", "failed"
+voice_holds: dict[str, int] = {}        # bytes a part holds on the card while idle
 voice_needs: dict[str, int] = {}        # bytes a part takes on the card while it speaks, beyond what it holds idle
 
 blocked = ""                            # why no model is loaded, when asking again would only fail again
-SAY_AGAIN_S = 30                        # speech in the room gets that reason at most this often
 _logged = False                         # the reason is in the log already
-_said_at = float("-inf")
+_said = False                           # and it was said out loud
 
 _lock = threading.Lock()
 _loading = 0                            # above 0, requests wait
@@ -49,6 +49,8 @@ SMALL_PARAMS = 20 * 10**9
 SMALL_TOOLS, SMALL_TOOL_CHARS = 20, 16_000
 CONTEXT_FOR_THE_REST = 17_000           # tokens
 LEAST_TOOL_CHARS = 8_000
+HISTORY_CHARS = 24_000
+CONTEXT_WITHOUT_HISTORY = 12_500        # tokens: the instructions, the fewest tools, notes and a reply
 CHARS_PER_TOKEN = 3                     # tool descriptions are JSON, which takes more tokens than prose
 USUAL_CONTEXT = 32_768                  # until Magnitude has said what the model gets
 
@@ -118,8 +120,8 @@ def chosen(old: str, new: str) -> None:
 
 
 def talking_effort(model: str) -> str:
-    """The chosen effort where the model has it, otherwise no thinking, otherwise the model's own default."""
-    can = known.get(model)
+    """The effort chosen for this model, otherwise no thinking, otherwise the model's own default."""
+    can, effort = known.get(model), efforts.get(model, "")
     if can is None:                     # not read yet: ask, and the provider copes with a refusal
         return effort or "none"
     if effort in can["efforts"]:
@@ -133,12 +135,23 @@ def _size_in_name(model: str) -> int:
     return int(float(m[1]) * 10**9) if m else 0
 
 
-def tool_limits(model: str) -> tuple[int | None, int]:
-    """(most tools, most characters of them) for a model of Magnitude's. None means any number."""
+def _context(model: str) -> int:
+    return (facts.get(moved.get(model, model)) or {}).get("context") or USUAL_CONTEXT
+
+
+def history_chars(model: str) -> int:
+    """How much of the conversation goes along: less where the context is under 20K."""
+    return min(HISTORY_CHARS, max(6_000, (_context(model) - CONTEXT_WITHOUT_HISTORY) * CHARS_PER_TOKEN))
+
+
+def tool_limits(model: str, tools: int | None = None, chars: int | None = None) -> tuple[int | None, int]:
+    """(most tools, most characters of them) for a model of Magnitude's. None means any number. `tools` and
+    `chars` are the user's own limits. They win, but never past what the context has room for."""
     model = moved.get(model, model)
     fact = facts.get(model) or {}
-    room = ((fact.get("context") or USUAL_CONTEXT) - CONTEXT_FOR_THE_REST) * CHARS_PER_TOKEN
-    room = max(room, LEAST_TOOL_CHARS)
+    room = max((_context(model) - CONTEXT_FOR_THE_REST) * CHARS_PER_TOKEN, LEAST_TOOL_CHARS)
+    if tools or chars:
+        return tools, min(room, chars or room)
     if (fact.get("params") or _size_in_name(model)) < SMALL_PARAMS:     # also when the size isn't known
         return SMALL_TOOLS, min(room, SMALL_TOOL_CHARS)
     return None, room
@@ -157,13 +170,13 @@ def target(base: str, model: str, spoken: bool) -> Target:
         return Target(base, model, "")
     model = moved.get(model, model)
     # Side work thinks as the model likes, unless the user chose an effort.
-    return Target(base, model, talking_effort(model) if spoken or effort else "")
+    return Target(base, model, talking_effort(model) if spoken or efforts.get(model) else "")
 
 
-def block(reason: str) -> None:
-    """A load failed, and another try would fail the same way."""
-    global blocked, _logged, _said_at
-    blocked, _logged, _said_at = reason, False, float("-inf")
+def block(reason: str, logged: bool = False) -> None:
+    """A load failed, and another try would fail the same way. `logged`: the console has the reason already."""
+    global blocked, _logged, _said
+    blocked, _logged, _said = reason, logged, False
 
 
 def first_refusal() -> bool:
@@ -174,13 +187,16 @@ def first_refusal() -> bool:
 
 
 def worth_saying(typed: bool) -> bool:
-    """Whether to give the reason now. Someone who typed always gets it; the microphone also hears the room."""
-    global _said_at
-    now = time.monotonic()
-    if not typed and now - _said_at < SAY_AGAIN_S:
-        return False
-    _said_at = now
-    return True
+    """Whether to give the reason now. Someone who typed always gets it; speech gets it once for each failed
+    load, and after that it is on the card."""
+    global _said
+    first, _said = not _said, True
+    return typed or first
+
+
+def deaf(base: str) -> bool:
+    """Speech would only be told again that no model is loaded."""
+    return bool(blocked) and _said and not stand_in and not held() and base == BASE_URL
 
 
 def _refuse(base: str) -> None:

@@ -225,7 +225,7 @@ def test_the_brain_answers_the_voice_while_it_works(pc) -> None:
     with pytest.raises(RuntimeError, match="cannot see"):
         llm.complete(picture)
     asyncio.run(pc.engines.handle({"type": "engines.effort", "role": "talking", "effort": "high"}))
-    assert hear(llm) == "clever/high"
+    assert hear(llm) == "clever/none"       # HIGH is for the TALKING model
     # Another service on another address is never sent here.
     assert route.target("https://api.groq.com/openai/v1", "m", True) == route.Target(
         "https://api.groq.com/openai/v1", "m", "")
@@ -311,12 +311,12 @@ def test_the_pickers_offer_what_each_model_has(pc) -> None:
     pc.press(type="engines.effort", role="talking", effort="max")       # not one of quick's
     assert hear(voice(pc)) == "quick/none"
 
-    # A new brain without MAX falls back, and says so.
+    # A new brain has a choice of its own.
     think = pc.press(type="engines.use", id="quick", role="brain")["thinking"]
-    assert think["brain"]["using"] == "high" and think["brain"]["note"] == "This model has no MAX, so it uses HIGH."
+    assert think["brain"]["using"] == "high" and think["brain"]["note"] == ""      # MAX was for the other one
     assert ("quick", 65536, "") in pc.asked
     think = pc.press(type="engines.use", id="huge", role="brain")["thinking"]
-    assert think["brain"]["options"] == [] and think["brain"]["note"] == "This model has no thinking setting."
+    assert think["brain"]["options"] == [] and think["brain"]["note"] == ""
 
 
 def test_an_ignored_effort_shows_on_the_card(pc) -> None:

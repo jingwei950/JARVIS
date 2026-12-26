@@ -34,12 +34,19 @@ function Step({ s }: { s: LocalStep }) {
   );
 }
 
+/** Graphics memory and RAM apart: a smaller model that must fit on the card can be the harder one to load. */
+function takes(m: LocalModel): string {
+  const card = m.card >= 5e7 ? `${(m.card / 1e9).toFixed(1)} GB graphics memory` : '';
+  const ram = m.ram >= 5e8 ? `${(m.ram / 1e9).toFixed(1)} GB RAM` : card && 'no RAM';
+  return [card, ram].filter(Boolean).join(' + ').replace('+ no', 'and no');
+}
+
 function facts(m: LocalModel): string {
   if (m.checking) return 'measuring…';
   if (!m.fits) return 'too big for this computer';
   return [
     m.smart != null ? `smart ${Math.round(m.smart)}%` : '', m.tps != null ? `${Math.round(m.tps)} tokens/s` : 'speed not known yet',
-    WHERE[m.where], m.ram >= 5e8 ? `about ${Math.round(m.ram / 1e9)} GB RAM` : '', m.installed ? (m.from_ollama ? 'from Ollama' : 'downloaded') : `${(m.size / 1e9).toFixed(1)} GB download`,
+    WHERE[m.where], takes(m), m.installed ? (m.from_ollama ? 'from Ollama' : 'downloaded') : `${(m.size / 1e9).toFixed(1)} GB download`,
     m.room ? '' : 'not enough free disk',
   ].filter(Boolean).join(' · ');
 }
@@ -90,6 +97,27 @@ function Thinking({ role, label, en }: { role: LocalRole; label: string; en: Loc
   );
 }
 
+/** Models that run with less context, and limits set by hand: each with the way back. */
+function Limits({ en }: { en: LocalEnginesInfo }) {
+  const row = { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 } as const;
+  return (
+    <>
+      {en.contexts.map((c) => (
+        <div key={c.id} style={row}>
+          <span style={small}>{c.name} got a smaller context, {c.size / 1024}K, to fit on the graphics card. It remembers less of a long talk.</span>
+          <button type="button" className="jv-chip" disabled={en.busy} style={{ ...mini, flex: 'none' }} onClick={() => send({ type: 'engines.context', id: c.id })}>TRY NORMAL CONTEXT</button>
+        </div>
+      ))}
+      {en.own.length > 0 && (
+        <div style={row}>
+          <span style={small}>Set by hand: {en.own.join('; ')}.</span>
+          <button type="button" className="jv-chip" disabled={en.busy} style={{ ...mini, flex: 'none', borderColor: 'var(--accent)' }} onClick={() => send({ type: 'engines.reset' })}>RESET TO AUTOMATIC</button>
+        </div>
+      )}
+    </>
+  );
+}
+
 /** RAM to leave for the browser and everything else. */
 function KeepFree({ en }: { en: LocalEnginesInfo }) {
   const k = en.keep_free;
@@ -122,6 +150,13 @@ export function LocalEngines({ talksWithGemini }: { talksWithGemini: boolean }) 
       <span style={text}>Magnitude runs the model, across the graphics card, memory and SSD. Hermes does long jobs with it: say “ask Hermes to…”.</span>
       {en.steps.map((s) => <Step key={s.id} s={s} />)}
       {ROLES.map(([role, label]) => <Thinking key={role} role={role} label={label} en={en} />)}
+      {en.loaded && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <span style={small}>IN MEMORY NOW: {en.loaded.name}{en.loaded.where && ` · ${en.loaded.where}`}</span>
+          {en.loaded.other && <span role="status" style={{ ...small, color: WARN }}>{en.loaded.other}</span>}
+        </div>
+      )}
+      <Limits en={en} />
       {en.models.length > 0 && <KeepFree en={en} />}
       {en.models.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 4 }}>

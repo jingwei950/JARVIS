@@ -213,6 +213,15 @@ def _release() -> None:
         pass
 
 
+def release() -> None:
+    """Another voice was chosen: give the card back. After the sentence being spoken."""
+    def drop() -> None:
+        for name in list(_models):
+            _unload(name)
+
+    _EXEC.submit(drop).result(30)
+
+
 def _card_is_full(e: BaseException) -> bool:
     return type(e).__name__ == "OutOfMemoryError" or "out of memory" in str(e).lower()
 
@@ -277,7 +286,16 @@ class Qwen3TTS:
             _say_memory("before clean-up")
             _release()
             self._rehearse()
+            self._note_what_it_holds()
             _say_memory("ready")
+
+    @staticmethod
+    def _note_what_it_holds() -> None:
+        try:
+            import torch
+            route.voice_holds["qwen3_tts"] = torch.cuda.memory_reserved()
+        except Exception:
+            pass
 
     def _rehearse(self) -> None:
         """Measure what speaking takes on top, so that the language model leaves it free."""

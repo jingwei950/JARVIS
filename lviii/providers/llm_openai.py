@@ -379,6 +379,21 @@ class _ToolCallBuffer:
 # ─────────────────────────────────────────────────────────────────────────────
 #  The provider
 # ─────────────────────────────────────────────────────────────────────────────
+def _count(stats: dict, frame: dict, delta: dict) -> None:
+    """What the server says about a reply's cost. Only what it does say ends up in `stats`."""
+    if delta.get("reasoning_content"):
+        stats["thought"] = stats.get("thought", 0) + len(delta["reasoning_content"])
+    usage, timed = frame.get("usage") or {}, frame.get("timings") or {}
+    known = {
+        "read": usage.get("prompt_tokens"),
+        "cached": (usage.get("prompt_tokens_details") or {}).get("cached_tokens", timed.get("cache_n")),
+        "wrote": usage.get("completion_tokens", timed.get("predicted_n")),
+        "thought_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
+        "read_s": timed["prompt_ms"] / 1000 if timed.get("prompt_ms") is not None else None,
+        "per_s": timed.get("predicted_per_second")}
+    stats.update({k: v for k, v in known.items() if v is not None})
+
+
 class OpenAICompatLLM:
     """Speaks to anything that serves /v1/chat/completions."""
 
@@ -409,10 +424,9 @@ class OpenAICompatLLM:
         # is a loss for no gain.
         max_tools = _int_or(cfg.get("max_tools"), None)
         max_chars = _int_or(cfg.get("max_tool_chars"), None)
-        self._fits_tools = (self.base == route.BASE_URL and max_tools is None
-                            and max_chars is None)
-        if self._fits_tools:
-            max_tools, max_chars = route.tool_limits(self.model)
+        self._chosen_limits = (max_tools, max_chars)
+        if self.base == route.BASE_URL:
+            max_tools, max_chars = route.tool_limits(self.model, *self._chosen_limits)
         elif _is_own_hardware(self.base) and max_tools is None and max_chars is None:
             max_tools = int(_LOCAL_BUDGET["max_tools"])
             max_chars = int(_LOCAL_BUDGET["max_tool_chars"])
@@ -443,9 +457,10 @@ class OpenAICompatLLM:
 
     def fit_tools(self) -> None:
         """Before a session: the model's context may have been learned since."""
-        if self._fits_tools:
-            tools, chars = route.tool_limits(self.model)
-            self.caps.update(max_tools=tools, max_tool_chars=chars)
+        if self.base == route.BASE_URL:
+            tools, chars = route.tool_limits(self.model, *self._chosen_limits)
+            self.caps.update(max_tools=tools, max_tool_chars=chars,
+                             history_chars=route.history_chars(self.model))
 
     # -- headers ------------------------------------------------------------
     def _headers(self) -> dict:
@@ -467,6 +482,8 @@ class OpenAICompatLLM:
             body["tool_choice"] = "auto"
         if temperature is not None:
             body["temperature"] = temperature
+        if stream and to.base == route.BASE_URL:
+            body["stream_options"] = {"include_usage": True}
         if "minimax" in self.base:
             # MiniMax's M2 models put their thinking inline as <think>…</think>
             # unless asked not to. The pipeline filters that out of speech, but
@@ -575,7 +592,7 @@ class OpenAICompatLLM:
                         yield {"tool_calls": buf.drain()}
                     return
 
-                buf = _ToolCallBuffer()
+                buf, stats = _ToolCallBuffer(), {}
                 request = cl.build_request("POST", f"{to.base}/chat/completions",
                                            headers=self._headers(), json=body)
                 r = await cl.send(request, stream=True)
@@ -596,8 +613,10 @@ class OpenAICompatLLM:
                         if payload == "[DONE]":
                             break
                         try:
-                            delta = ((json.loads(payload).get("choices") or [{}])[0]
+                            frame = json.loads(payload)
+                            delta = ((frame.get("choices") or [{}])[0]
                                      .get("delta") or {})
+                            _count(stats, frame, delta)
                         except Exception:
                             # One malformed frame must not end the answer. Servers
                             # do emit keepalives and comments that are not JSON.
@@ -609,6 +628,11 @@ class OpenAICompatLLM:
                 finally:
                     await r.aclose()
 
+                if stats.get("thought") and body.get("reasoning_effort") == "none":
+                    if route.on_ignored is not None:
+                        route.on_ignored(to.model, "none")
+                if stats:
+                    yield {"stats": stats}
                 calls = buf.drain()
                 if calls:
                     yield {"tool_calls": calls}
@@ -675,6 +699,8 @@ class OpenAICompatLLM:
             if log:
                 log(f"SYS: thinking model warm ({to.model}, "
                     f"{time.monotonic() - t0:.1f}s, paid once)")
+        except route.NotLoaded:
+            pass                        # the failed load has said why
         except Exception as e:
             if log:
                 log(f"SYS: thinking model not warmed - {type(e).__name__}: {str(e)[:100]}")

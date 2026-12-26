@@ -49,7 +49,7 @@ import sys
 import time
 from typing import Any, AsyncIterator, Optional
 
-from jarvis.engines import route
+from jarvis.engines import memory, route
 
 from . import schema
 from .base import DEFAULT_CAPS, FunctionCall, Msg
@@ -133,10 +133,11 @@ class PipelineEngine:
         self._stt = stt
         self._tts = tts
         self._log = log or (lambda m: None)
-        self._history_chars = history_chars
 
         self.caps = dict(DEFAULT_CAPS)
         llm_caps = getattr(llm, "caps", {}) or {}
+        self._history_chars = history_chars
+        self._cut = 0              # where the part of the history that is sent begins
         self.caps.update({
             "tools": bool(llm_caps.get("tools")),
             "tool_format": llm_caps.get("tool_format"),
@@ -260,15 +261,28 @@ class PipelineEngine:
         servers reject outright, and a model that keeps the result without the
         request reads it as something the user said.
         """
-        total, cut = 0, 0
-        for i in range(len(self._history) - 1, -1, -1):
+        most = min(self._history_chars, (getattr(self._llm, "caps", None) or {}).get(
+            "history_chars") or self._history_chars)        # less for a small context
+        if self._start_within(most) > self._cut:
+            # Down to half, not to the brim: a local model reads everything after the first
+            # change again, and this way the start stays the same for many turns.
+            asked = max((i for i, m in enumerate(self._history) if m.get("role") == "user"),
+                        default=0)
+            half = self._start_within(most // 2)
+            self._cut = half if half <= asked else self._start_within(most)
+        return self._history[self._cut:]
+
+    def _start_within(self, most: int) -> int:
+        """Where the tail of the conversation begins that has at most this many characters."""
+        total, cut = 0, self._cut
+        for i in range(len(self._history) - 1, self._cut - 1, -1):
             total += len(json.dumps(self._history[i], ensure_ascii=False))
-            if total > self._history_chars:
+            if total > most:
                 cut = i + 1
                 break
         while cut < len(self._history) and self._history[cut].get("role") == "tool":
             cut += 1
-        return self._history[cut:]
+        return cut
 
     # ── the four methods main.py calls ───────────────────────────────────────
     async def send_realtime_input(self, *, audio) -> None:
@@ -578,6 +592,7 @@ class PipelineEngine:
         said: list[str] = []
         calls: list[FunctionCall] = []
         t0 = time.monotonic()
+        spoke = self._timing.get("tts", 0.0)
         first_word = None
         thinking = _ReasoningFilter()
         pending = ""            # visible text not yet a whole sentence
@@ -602,6 +617,8 @@ class PipelineEngine:
                         said.append(sentence)
                         await self._emit(Msg.said(sentence))
                         await self._speak(sentence)
+                if ev.get("stats"):
+                    self._timing.setdefault("model", []).append(ev["stats"])
                 if ev.get("tool_calls"):
                     calls.extend(ev["tool_calls"])
 
@@ -699,7 +716,7 @@ class PipelineEngine:
                 # whole point of the instant-acknowledgement behaviour; it is
                 # worth more here than anywhere else, because a tool call is
                 # exactly when the wait is long enough to need one.
-                self._tick("llm", time.monotonic() - t0, first_word, text)
+                self._tick("llm", self._thought_for(t0, spoke), first_word, text)
                 # Already spoken, sentence by sentence, as it arrived.
                 self._timing["tool_at"] = time.monotonic()
                 await self._emit(Msg.calls(calls))
@@ -708,11 +725,13 @@ class PipelineEngine:
                 # if it were the whole reply.
                 return
 
-            self._tick("llm", time.monotonic() - t0, first_word, text)
+            self._tick("llm", self._thought_for(t0, spoke), first_word, text)
             if text:
                 self._history.append({"role": "assistant", "content": text})
 
             self._log(f"SYS: replied in {time.monotonic() - t0:.1f}s")
+            if self._timing.get("model"):
+                self._timing["graphics"] = await asyncio.to_thread(memory.graphics_words)
             self._print_timing()
             await self._emit(Msg.turn_end())
             self._keep_warm()
@@ -732,6 +751,8 @@ class PipelineEngine:
             if not isinstance(e, route.NotLoaded) or route.worth_saying(self._was_typed()):
                 await self._emit(Msg.said(line))
                 await self._speak(line)
+            if isinstance(e, route.NotLoaded) and self._history and self._history[-1]["role"] == "user":
+                self._history.pop()     # or the next model answers it, long after it was asked
             await self._emit(Msg.turn_end())
 
     def _was_typed(self) -> bool:
@@ -815,6 +836,10 @@ class PipelineEngine:
         if text:
             t["chars"] = t.get("chars", 0) + len(text)
 
+    def _thought_for(self, t0: float, spoke: float) -> float:
+        """The voice speaks each sentence while the reply is still coming in: its seconds are its own."""
+        return max(0.0, time.monotonic() - t0 - (self._timing.get("tts", 0.0) - spoke))
+
     def _print_timing(self) -> None:
         import os
 
@@ -845,6 +870,7 @@ class PipelineEngine:
                              f"{detail}{t.get('chars', 0)} chars"
                              + (f"  |  {hidden} thought (hidden)" if hidden else "")
                              + f"  |  {_name_of(self._llm)}"))
+        lines += [f"[Pipeline]   {'model':<7}{_cost(s)}" for s in t.get("model", ()) if _cost(s)]
         if "tools" in t:
             total += t["tools"]
             lines.append(row("tools", t["tools"], t.get("tool_names", "")))
@@ -853,8 +879,10 @@ class PipelineEngine:
             first = t.get("tts_first")
             detail = (f"first sound {first:.2f}s  |  " if first else "")
             lines.append(row("speak", t["tts"],
-                             f"{detail}{t.get('spoke_s', 0):.1f}s of audio"
+                             f"{detail}{t['tts']:.1f}s to make {t.get('spoke_s', 0):.1f}s of audio"
                              f"  |  {_name_of(self._tts)}"))
+        if t.get("graphics"):
+            lines.append(f"[Pipeline]   {'memory':<7}{t['graphics']}")
         lines.append("[Pipeline]   " + "-" * 68)
         lines.append(f"[Pipeline]   {'total':<7}{total:>7.2f}s")
         _console("\n".join(lines))
@@ -939,6 +967,9 @@ class PipelineEngine:
             return ""
         self._timing["stt"] = time.monotonic() - t0
         if text:
+            hit = self._shortcuts.match(text) if self._shortcuts is not None else None
+            if not hit and route.deaf(getattr(self._llm, "base", "")):
+                return ""           # said once already; the card has it
             # THIS is what the user said, and the only thing that should reach
             # the activity log as "You:". Emitted here rather than in
             # `send_client_content`, which is also how the app injects system
@@ -947,7 +978,6 @@ class PipelineEngine:
             # It also clears main.py's stall watchdog immediately, so a local
             # model taking its time never looks like a dead connection.
             await self._emit(Msg.heard(text))
-            hit = self._shortcuts.match(text) if self._shortcuts is not None else None
             if hit:
                 await self._run_shortcut(text, *hit)
                 return text
@@ -1233,6 +1263,21 @@ def _target_of(provider) -> str:
         if value:
             return str(value)
     return provider.__class__.__name__ if provider is not None else ""
+
+
+def _cost(s: dict) -> str:
+    """One request to the model, in the server's own figures; what it didn't say is left out."""
+    read = f"read {s['read']:,} tokens" if "read" in s else ""
+    if read and "cached" in s:
+        read += f" ({s['cached']:,} from the cache)"
+    if read and "read_s" in s:
+        read += f" in {s['read_s']:.2f}s"
+    thought = (f"{s['thought_tokens']:,} tokens" if "thought_tokens" in s
+               else f"{s['thought']:,} characters" if s.get("thought") else "")
+    return "  |  ".join(filter(None, (
+        read, f"wrote {s['wrote']:,} tokens" if "wrote" in s else "",
+        f"{s['per_s']:.0f} tokens/s" if "per_s" in s else "",
+        f"thinking {thought}" if thought else "")))
 
 
 def _failure_line(what: str, exc: Exception) -> str:

@@ -46,13 +46,20 @@ def model(id, size, smart, tps, disk=0, host=0):
     host = state.get("host", {{}}).get(id, host)
     most = (state.get("limits", {{}}).get("host") or {{}}).get("maxBytes")
     s = state["models"].get(id, {{"_tag": "NotInstalled"}})
+    if id in state.get("experts", []):
+        kind = {{"_tag": "MixtureOfExperts", "totalParameters": 26 * 10**9, "activeParameters": 5 * 10**9}}
+    else:
+        kind = {{}}
     return {{"modelId": id, "presentation": {{"displayName": id.upper(), "variantLabel": "Q4", "license": "MIT"}},
-            "explore": {{"intelligence": smart}}, "storageBytes": size, "acquisitionState": s,
+            "explore": {{"intelligence": state.get("smart", {{}}).get(id, smart), "parameterization": kind}},
+            "storageBytes": size, "acquisitionState": s,
             "servingState": {{"_tag": "Assessed", "assessment": {{"_tag": "DoesNotFit", "memoryDomains": [
                 {{"memoryDomainId": "system", "requiredBytes": host, "remainingBytes": most - host}},
                 {{"memoryDomainId": "cuda:0", "requiredBytes": 1, "remainingBytes": 8}}]}}
-                if most and host > most else {{"_tag": "Fits", "served": {{"contextLength": 65536}},
-                "placement": {{"deviceBytes": 1, "hostBytes": host, "diskBytes": disk}},
+                if most and host > most else {{"_tag": "Fits",
+                "served": {{"contextLength": state.get("pinned", {{}}).get(id) or 65536}},
+                "placement": {{"deviceBytes": state.get("device", {{}}).get(id, 1),
+                              "hostBytes": host, "diskBytes": disk}},
                 "residency": {{"performance": {{"_tag": "Estimated",
                     "samples": [{{"contextTokens": 1, "estimatedTokensPerSecond": tps}}]}}}}}}}}}}
 
@@ -74,11 +81,14 @@ if args[0] == "serve":
                 self.wfile.write(json.dumps({{"error": {{"code": "model_instance_stopped",
                                                         "message": "model instance was stopped"}}}}).encode())
                 return
+            json.dump(body, open(here + ".body", "w"))
             said = body["model"] + "/" + body.get("reasoning_effort", "-")
             self.send_response(200); self.end_headers()
             if body["stream"]:
                 event = json.dumps({{"choices": [{{"delta": {{"content": said}}}}]}})
                 self.wfile.write(b"data: " + event.encode() + b"\\n\\n")
+                if os.path.exists(here + ".end"):       # what the server says about the reply's cost
+                    self.wfile.write(b"data: " + open(here + ".end", "rb").read() + b"\\n\\n")
             else:
                 self.wfile.write(json.dumps({{"choices": [{{"message": {{"content": said}}}}]}}).encode())
         def log_message(self, *a): pass
@@ -99,6 +109,20 @@ elif args[:2] == ["memory", "set"]:
         if (s.get("residencyState") or {{}}).get("_tag") in ("Loading", "Ready"):
             state.setdefault("killed", []).append(id)
             s["residencyState"] = {{"_tag": "Stopped", "reason": "user_stop"}}
+elif args[:2] == ["memory", "reset"]:
+    state["mode"], state["limits"] = "automatic", {{}}
+elif args[:2] == ["models", "context"]:
+    pinned, sizes = state.setdefault("pinned", {{}}), state.get("rungs", {{}}).get(args[2], {{}})
+    if len(args) > 3:
+        pinned[args[2]] = 0 if args[3] == "auto" else int(args[3])
+        s = state["models"][args[2]]
+        if (s.get("residencyState") or {{}}).get("_tag") == "Ready":
+            s["residencyState"] = {{"_tag": "Unloaded"}}
+    now = pinned.get(args[2])
+    out = {{"modelId": args[2], "current": {{"_tag": "Fixed", "tokens": now}} if now else {{"_tag": "Auto"}},
+           "nativeLimit": 262144, "rungs": [{{"tokens": int(t), "memoryBytes": n}} for t, n in sizes.items()]}}
+    if sizes:
+        out["autoRung"] = 65536
 elif args[:2] == ["models", "recommend"]:
     out = {{"models": [{{"model": m}} for m in ALL]}}
 elif args[:2] == ["models", "list"]:
@@ -111,7 +135,7 @@ elif args[:2] == ["models", "list"]:
             if 0 <= home["left"] < len(stages):
                 home["stage"], home["fraction"] = stages[-1 - home["left"]]
             if home["left"] < 0:
-                s["residencyState"] = {{"_tag": "Ready"}}
+                s["residencyState"] = {{"_tag": "Ready", "allocation": state.get("allocation") or {{}}}}
         p = s.get("progress")
         if p:
             p["completedBytes"] += 4_000_000
@@ -130,19 +154,28 @@ elif args[:2] == ["models", "load"]:
         if "residencyState" in s:
             s["residencyState"] = {{"_tag": "Unloaded"}}
     needs = {{"quick": 8, "clever": 9, "huge": 9}}[args[2]]
+    sizes = state.get("rungs", {{}}).get(args[2], {{}})
+    now = str(state.get("pinned", {{}}).get(args[2]) or 65536)
+    needs = state.get("needs", {{}}).get(args[2], {{}}).get(now, sizes[now] / 1e9 if now in sizes else needs)
     card = state.get("card")
     reserve = state.get("limits", {{}}).get("vram", {{}}).get("reserveBytes", 0) / 1e9
     free = card and card["total"] - card["voice"] - reserve
     state["models"][args[2]]["residencyState"] = (
         {{"_tag": "Failed", "failure": {{"_tag": "MemoryShortage", "message": "Not enough GPU memory (VRAM) right now.",
-          "shortage": {{"_tag": "Blocked", "domain": "gpu_memory", "requiredBytes": needs * 10**9,
+          "shortage": {{"_tag": "Blocked", "domain": "gpu_memory", "requiredBytes": int(needs * 10**9),
                         "availableBytes": int(free * 10**9)}}}}}}
-        if card and needs > free else
+        if card and needs > free and args[2] not in state.get("experts", []) else
         {{"_tag": "Stopped", "reason": "replacement"}} if state.get("lost") else
         {{"_tag": "Loading", "stage": "queued", "fraction": 0, "left": 10**9}} if state.get("stuck") else
         {{"_tag": "Failed", "failure": {{"_tag": "MemoryShortage", "message": "Not enough system memory right now.",
           "shortage": {{"requiredBytes": int(state.get("short_gb", 61) * 10**9), "availableBytes": 20_500_000_000}}}}}}
         if args[2] in state.get("short", []) else {{"_tag": "Loading", "left": state.get("slow", 0)}})
+    refuse = state.get("ram_refusal", 0)        # a limit under this many bytes makes the load fail
+    most = (state.get("limits", {{}}).get("host") or {{}}).get("maxBytes") or refuse
+    if most < refuse:
+        state["models"][args[2]]["residencyState"] = {{"_tag": "Failed", "failure": {{"_tag": "MemoryShortage",
+            "message": "Not enough system memory right now.",
+            "shortage": {{"requiredBytes": refuse, "availableBytes": most}}}}}}
     state["lost"] = max(0, state.get("lost", 0) - 1)
 elif args[:2] == ["models", "stop"]:
     state["models"][args[2]]["residencyState"] = {{"_tag": "Unloaded"}}
@@ -180,9 +213,9 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unused_port: int):
     base = f"http://127.0.0.1:{unused_port}/inference/v1"
     monkeypatch.setattr(magnitude, "BASE_URL", base)    # never the Magnitude this computer may be running
     monkeypatch.setattr(route, "BASE_URL", base)
-    for name, value in (("stand_in", ""), ("effort", ""), ("known", {}), ("on_ignored", None), ("_loading", 0),
-                        ("moved", {}), ("blocked", ""), ("_logged", False), ("_said_at", float("-inf")),
-                        ("voice", {}), ("voice_needs", {}), ("_running", 0)):
+    for name, value in (("stand_in", ""), ("efforts", {}), ("known", {}), ("on_ignored", None), ("_loading", 0),
+                        ("moved", {}), ("blocked", ""), ("_logged", False), ("_said", False),
+                        ("voice", {}), ("voice_needs", {}), ("voice_holds", {}), ("_running", 0)):
         monkeypatch.setattr(route, name, value)
     monkeypatch.setattr(magnitude, "helper", process.Helper("Magnitude", f"http://127.0.0.1:{unused_port}/health"))
 

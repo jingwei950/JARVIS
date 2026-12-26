@@ -28,6 +28,7 @@ def boot(pc, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
     for m in models.values():
         m["residencyState"] = {"_tag": "Unloaded"}
     pc.fake.write(models=models, calls=[], killed=[], limits={"vram": {"reserveBytes": G}})
+    pc.engines._save(reserve="")        # as the first versions left it: they always set 5G
 
     def start(wait: bool = True, **state: Any) -> None:
         pc.fake.write(**state)
@@ -45,7 +46,9 @@ def boot(pc, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
         return next(s for s in pc.card.seen[-1]["steps"] if s["id"] == "model")
 
     def reserves() -> list[str]:
-        return limits_set("--vram-reserve")
+        said = [int(s) for s in limits_set("--vram-reserve")]
+        assert all(magnitude.set_by_jarvis(n) for n in said)
+        return [f"{n / 1e9:.1f}" for n in said]
 
     def ram_limits() -> list[str]:
         said = [int(s) for s in limits_set("--ram-max")]
@@ -159,17 +162,17 @@ def test_the_voice_loads_first_and_then_only_a_margin_is_kept_free(boot) -> None
     boot.fake.write(card={"total": 16, "voice": 5})     # 8 GB would not fit beside another 5 kept free
     route.voice["qwen3_tts"] = "ready"
     until(boot.idle)
-    assert boot.reserves() == ["1G"] and boot.in_memory() == ["quick"] and boot.fake.read()["killed"] == []
+    assert boot.reserves() == ["0.5"] and boot.in_memory() == ["quick"] and boot.fake.read()["killed"] == []
     boot.push("clever")
     until(lambda: boot.engines.talking == "clever" and boot.idle())
-    assert boot.reserves() == ["1G"]        # it has the right value already
+    assert boot.reserves() == ["0.5"]        # it has the right value already
 
 
 @pytest.mark.parametrize("state", ["failed", "loading"])
 def test_a_voice_that_never_comes_keeps_its_room(boot, monkeypatch: pytest.MonkeyPatch, state: str) -> None:
     monkeypatch.setattr(local, "VOICE_WAIT_S", 0.5)
     boot.gpu_voice(state)
-    boot.start(limits={"vram": {"reserveBytes": 5 * G}})
+    boot.start(limits={"vram": {"reserveBytes": 5 * 1024**3}})
     assert boot.reserves() == [] and boot.in_memory() == ["quick"]
 
 
@@ -191,7 +194,7 @@ def test_the_reserve_never_changes_during_a_reply(boot) -> None:
         time.sleep(1.5)
         assert boot.reserves() == [] and boot.in_memory() == ["quick"]
     until(lambda: boot.engines.talking == "huge" and boot.idle())
-    assert boot.reserves() == ["1G"] and boot.fake.read()["killed"] == []
+    assert boot.reserves() == ["1.1"] and boot.fake.read()["killed"] == []
 
 
 def test_a_voice_switched_on_later_loads_before_the_model_comes_back(boot) -> None:
@@ -210,7 +213,7 @@ def test_a_voice_switched_on_later_loads_before_the_model_comes_back(boot) -> No
     assert len(boot.loads()) == 3
 
 
-@pytest.mark.parametrize(("needs", "kept"), [(1_500_000_000, "3G"), (300_000_000, "2G"), (None, "3G")])
+@pytest.mark.parametrize(("needs", "kept"), [(1_100_000_000, "1.6"), (300_000_000, "0.8"), (None, "2.6")])
 def test_the_voice_keeps_what_it_takes_to_speak(boot, needs: int | None, kept: str) -> None:
     """Idle, it holds less than while it speaks. A model that filled the difference made every reply silent."""
     boot.gpu_voice("ready")
@@ -226,17 +229,17 @@ def test_a_lighter_voice_loads_into_a_free_card_and_the_reserve_follows(boot) ->
     boot.providers.save_providers(creds={"qwen3_tts": {"model": big}})
     boot.gpu_voice("ready")
     route.voice_needs["qwen3_tts"] = 2 * 10**9
-    boot.start(card={"total": 24, "voice": 6})
+    boot.start(card={"total": 24, "voice": 6}, limits={"vram": {"reserveBytes": 5 * G}})
     boot.engines.voice_moved()
     until(boot.idle)
-    assert boot.reserves() == ["3G"] and boot.loads() == ["quick"]
+    assert boot.reserves() == ["2.6"] and boot.loads() == ["quick"]
     boot.providers.save_providers(creds={"qwen3_tts": {"model": small}})
     boot.engines.voice_moved()
     assert boot.in_memory() == [] and "qwen3_tts" not in route.voice        # free before the voice reconnects
     route.voice_needs["qwen3_tts"] = 900_000_000
     route.voice["qwen3_tts"] = "ready"
     until(boot.idle)
-    assert boot.reserves() == ["3G", "2G"] and boot.in_memory() == ["quick"]
+    assert boot.reserves() == ["2.6", "1.4"] and boot.in_memory() == ["quick"]
 
 
 # --- switching --------------------------------------------------------------------------------------
@@ -248,7 +251,9 @@ def test_a_model_that_does_not_fit_leaves_the_old_one_answering(boot) -> None:
     end = boot.press(type="engines.use", id="clever", role="talking")
     assert boot.model_step()["state"] == "failed"
     assert boot.model_step()["detail"] == (
-        "CLEVER doesn't fit next to the voice (needs 9 GB of graphics memory, 8.5 GB free). "
+        "CLEVER doesn't fit next to the voice: it needs 9 GB of graphics memory and 8.5 GB is free. "
+        "1.0 GB more is kept free for speaking, as you set in Magnitude. A smaller context, down to 16K, "
+        "was not enough. Press RESET TO AUTOMATIC below. "
         "QUICK is only standing in: CLEVER is tried again at the next start.")
     assert end["model"] == "clever" and boot.in_memory() == ["quick"] and boot.card.wired == ["quick"]
     assert hear(voice(boot)) == "quick/none" and not route.held()
@@ -377,7 +382,8 @@ def test_a_failed_load_at_start_loads_nothing_else_and_answers_with_the_reason(b
 
     boot.press(type="engines.refresh")                              # opening the ENGINE tab keeps the reason
     assert boot.model_step()["state"] == "failed"
-    assert boot.model_step()["detail"] == f"{reason} No model is loaded. Press TALKING to try again."
+    assert boot.model_step()["detail"] == (
+        "QUICK doesn't fit (needs 6.2 GB of RAM, 20.5 GB free). No model is loaded. Press TALKING to try again.")
     boot.fake.write(short=[])
     boot.press(type="engines.use", id="quick", role="talking")      # TALKING again is the retry
     assert boot.card.seen[-1]["blocked"] is False and hear(llm) == "quick/none"
@@ -455,7 +461,7 @@ def test_the_page_file_is_named_when_windows_ran_out_of_it(boot, monkeypatch, ca
     said: list[str] = []
     PipelineEngine._report(SimpleNamespace(_log=said.append), "the language model", None, e.value)
     out = capsys.readouterr()
-    assert said == [f"SYS: {reason}"] and out.out.strip() == f"[Pipeline] no answer: {reason}" and not out.err
+    assert said == [] and not out.out and not out.err           # the failed load has said it
     PipelineEngine._report(SimpleNamespace(_log=said.append), "the language model", None, ValueError("odd"))
     assert "ValueError: odd" in capsys.readouterr().err         # anything else keeps its traceback
 
@@ -502,8 +508,6 @@ def test_the_room_hears_the_reason_once_and_the_keyboard_every_time(monkeypatch,
             self.said.append(text)
             yield b"00"
 
-    clock = [1000.0]
-    monkeypatch.setattr(route.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(route, "blocked", "")
     route.block("QUICK couldn't load: 4.5 GB of RAM needed, 4 GB free.")
     log: list[str] = []
@@ -521,11 +525,10 @@ def test_the_room_hears_the_reason_once_and_the_keyboard_every_time(monkeypatch,
         return len(speaker.said) - before
 
     assert ask("hello", heard=True) == 1
-    clock[0] += 10
     assert ask("the radio", heard=True) == 0 and ask("[SYSTEM_ALERT] GPU load is at 96%", heard=False) == 0
     assert ask("typed", heard=False) == 1
-    clock[0] += 31
-    assert ask("hello again", heard=True) == 1
+    assert ask("hello again", heard=True) == 0          # the card has it
+    assert engine._history == []        # the next model doesn't answer what was asked of this one
     out = capsys.readouterr()
     assert log == [f"SYS: {route.blocked}"] and out.out.count("no answer") == 1 and not out.err
 
@@ -750,7 +753,7 @@ def test_the_users_own_ram_limit_stays_and_the_voice_still_gets_its_room(boot, m
     boot.push("clever")
     until(lambda: boot.engines.talking == "clever" and boot.idle())
     assert boot.ram_limits() == [] and boot.fake.read()["limits"]["host"] == {"maxBytes": 7 * 1024**3}
-    assert boot.reserves() == ["1G"] and boot.card.seen[-1]["keep_free"]["own"] == "7 GB"
+    assert boot.reserves() == ["0.5"] and boot.card.seen[-1]["keep_free"]["own"] == "7 GB"
 
 
 def test_jarvis_own_ram_limit_hides_no_model_and_is_raised_for_it(boot, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -831,8 +834,9 @@ def test_the_memory_is_shown_after_a_load_and_once_more(boot, monkeypatch, capsy
     boot.push("clever")
     until(lambda: boot.engines.talking == "clever" and boot.idle())
     time.sleep(1)
-    lines = [x for x in capsys.readouterr().out.splitlines() if x.startswith("[Engines] memory")]
-    assert len(lines) == 2 and "CLEVER" in lines[0] and "later" in lines[1]
+    lines = [x for x in capsys.readouterr().out.splitlines()
+             if x.startswith("[Engines] memory") and "CLEVER" in x]
+    assert len(lines) == 2 and "later" not in lines[0] and "later" in lines[1]
     for line in lines:
         assert said in line and "24.0 of 96.0 GB RAM free (6 GB wanted for other apps)" in line
         assert "Magnitude uses" in line and "JARVIS uses" in line

@@ -25,8 +25,9 @@ DATA = Path.home() / ".magnitude"
 
 # Magnitude takes its reserve off the memory that is free at that moment. So it is what the voice still needs:
 # all of Whisper and Qwen3-TTS before they are loaded, a small margin once they are (or don't use the card).
-VRAM_FOR_VOICE = "5G"
-VRAM_MARGIN = "1G"
+VRAM_FOR_VOICE = 5 * 1024**3
+VRAM_MARGIN = 1024**3        # without such a voice
+VOICE_MARGIN = 500 * 10**6   # on top of what the voice was measured to need
 VOICE_SPEAKS = 2 * 10**9     # what a voice needs to speak, until it has been measured
 # A voice reply waits on the model, so an idle one stays loaded longer than Magnitude's default hour.
 IDLE_MINUTES = 240
@@ -137,22 +138,29 @@ def is_size(count: int | None, size: str) -> bool:
 
 
 GIB = 1024**3
-# Added to every RAM limit JARVIS sets. Nobody types such a number, so a limit without it is the user's.
-RAM_MARK = 7411
+STEP = 64 * 1024**2
+# Added to every limit JARVIS sets. Nobody types such a number, so a limit without it is the user's.
+MARK = 7411
 
 
-def ram_limit(gib: int) -> str:
-    return str(gib * GIB + RAM_MARK)
+def marked(size: int) -> str:
+    """This many bytes, rounded up, as a limit of JARVIS's own."""
+    return str(-(-size // STEP) * STEP + MARK)
 
 
-def set_by_jarvis(ram: int) -> bool:
-    return ram % GIB == RAM_MARK
+def set_by_jarvis(size: int | None) -> bool:
+    return bool(size) and size % STEP == MARK
 
 
 def set_limits(vram: str = "", ram: str = "") -> None:
     """Magnitude stops the model in memory for this, along with any reply it is giving."""
     flags = [x for flag, size in (("--vram-reserve", vram), ("--ram-max", ram)) if size for x in (flag, size)]
     cli("memory", "set", *flags, timeout=120)
+
+
+def reset_limits() -> None:
+    """Every memory limit back to Magnitude's own. It stops the model in memory for this."""
+    cli("memory", "reset", timeout=120)
 
 
 # --- models ------------------------------------------------------------------------------------
@@ -248,14 +256,17 @@ def row(model: dict[str, Any]) -> dict[str, Any]:
         "quant": str(look.get("variantLabel") or ""), "license": str(look.get("license") or ""),
         "size": int(model.get("storageBytes") or 0),
         "ram": _ram_need(assessment) if fits else int(model.get("storageBytes") or 0),
+        "card": int(place.get("deviceBytes") or 0) if fits else 0,
         "ram_only": 0 if fits else _short_of_ram_only(assessment), "smart": _smart(explore),
         "fits": fits, "checking": _tag(serving) == "Assessing", "where": where,
         "tps": _speed(assessment) if fits else None,
         "context": int((assessment.get("served") or {}).get("contextLength") or 0),
+        "experts": "activeParameters" in (explore.get("parameterization") or {}),
         "params": int((explore.get("parameterization") or {}).get("totalParameters") or 0),
         "installed": "installation" in state and _tag(state) != "Unavailable",
         "loaded": _tag(state.get("residencyState")) == "Ready",
         "in_memory": _tag(state.get("residencyState")) in ("Requested", "Loading", "Ready", "Stopping"),
+        "holds": _holds(state.get("residencyState") or {}),
         "progress": None, "error": "", "load_error": "", "lack": None, "stage": "", "fraction": None,
         "state": " ".join(filter(None, (_tag(state.get("residencyState")),
                                         str((state.get("residencyState") or {}).get("reason") or "")))),
@@ -279,14 +290,38 @@ def row(model: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _holds(residency: dict[str, Any]) -> dict[str, int] | None:
+    """What the loaded model really has: bytes on the graphics card and in RAM. None when Magnitude doesn't say."""
+    allocation = residency.get("allocation") or {}
+    parts = [(d.get("memoryDomainId"), sum(int(d.get(k) or 0) for k in (
+        "modelBytes", "contextBytes", "computeBytes", "auxiliaryBytes")))
+        for d in allocation.get("memoryDomains") or []]
+    if _tag(residency) != "Ready" or not parts:
+        return None
+    ram = sum(n for where, n in parts if where == "system")
+    # A mixture of experts keeps the rest of itself in RAM, which grows after the load.
+    tier = int(((allocation.get("streaming") or {}).get("host") or {}).get("bytes") or 0)
+    return {"card": sum(n for where, n in parts if where != "system"), "ram": max(ram, tier)}
+
+
 def on_disk() -> list[dict[str, Any]]:
     """Models already here, or on their way (Ollama's own files included)."""
     return [row(m) for m in cli("models", "list").get("models") or []]
 
 
-def models(limit: int = 6, spare: int | None = None, most: int = 0) -> list[dict[str, Any]]:
+def _worth(m: dict[str, Any], spare: int | None, room: int | None) -> float | None:
+    """How good a talking model this is here, beside the voice and the other apps. None when it doesn't go: all of
+    it must be on the card, or in RAM the other apps can do without. Each GB off the card costs a point."""
+    over = 0 if room is None else max(0, m["card"] - room)
+    if (spare is not None and m["ram"] + over > spare) or (over > 10**9 and not m["experts"]):
+        return None
+    return (m["smart"] or 0) - over / 1e9
+
+
+def models(limit: int = 6, spare: int | None = None, most: int = 0, room: int | None = None) -> list[dict[str, Any]]:
     """What is on this computer first, then what Magnitude suggests for it. One is marked `best`: when it can be,
-    one that leaves the other apps their room, `spare` being the RAM that is there to use.
+    one that leaves the other apps and the voice their room, `spare` being the RAM and `room` the graphics memory
+    that is there to use.
 
     `most` is the computer's RAM while JARVIS limits what Magnitude may hold. That limit is raised for a model
     that needs it, so the model isn't "too big for this computer", as Magnitude then says."""
@@ -302,12 +337,57 @@ def models(limit: int = 6, spare: int | None = None, most: int = 0) -> list[dict
     # The voice model must be quick, so nothing read from the SSD; of those, the cleverest.
     quick = [m for m in rows if m["fits"] and m["room"] and m["where"] != "ssd"
              and (m["tps"] or 0) >= VOICE_TOKENS_PER_S]
-    if spare is not None:
-        quick = [m for m in quick if m["ram"] <= spare] or quick
-    best = max(quick, key=lambda m: (m["smart"] or 0, m["tps"]), default=None)
+    worth = {m["id"]: w for m in quick if (w := _worth(m, spare, room)) is not None}
+    best = max([m for m in quick if m["id"] in worth] or quick,
+               key=lambda m: (worth.get(m["id"], m["smart"] or 0), m["tps"]), default=None)
     for m in rows:
         m["best"] = m is best
     return rows
+
+
+SMALLER_CONTEXTS = (32_768, 24_576, 16_384)     # below that the instructions and tools hardly fit
+
+
+def set_context(model_id: str, tokens: int) -> None:
+    """How much context a model gets; 0 leaves it to Magnitude, which never goes below 32K by itself."""
+    cli("models", "context", model_id, str(tokens) if tokens else "auto", timeout=120)
+
+
+def context_for(model_id: str, room: int, ours: bool = False) -> tuple[int, int] | None:
+    """(the context this model does best with in this much graphics memory, the one Magnitude would give it). None
+    when Magnitude doesn't say, or has a choice of the user's (one that isn't `ours`).
+
+    A mixture of experts loads anyway, with the rest of it in RAM, and is slower for every GB there. So it gets
+    less context when that keeps it on the card, or, down to 32K, when that keeps a third of the rest there."""
+    said = cli("models", "context", model_id, timeout=20)
+    auto = int(said.get("autoRung") or 0)
+    over = {int(r["tokens"]): max(0, int(r["memoryBytes"]) - room) for r in said.get("rungs") or []}
+    if auto not in over or ((said.get("current") or {}).get("tokens") and not ours):
+        return None
+    steps = [t for t in SMALLER_CONTEXTS if t < auto and t in over]
+    small = 500 * 10**6
+    if over[auto] <= small:
+        return auto, auto
+    fits = next((t for t in steps if over[t] <= small), 0)
+    if fits:
+        return fits, auto
+    first = SMALLER_CONTEXTS[0]
+    return (first if first in steps and over[first] <= over[auto] * 2 / 3 else auto), auto
+
+
+def smaller_contexts(model_id: str, lack: dict[str, Any]) -> tuple[list[int], int]:
+    """(the contexts to try, largest first, for a model that was short of graphics memory; the size the user had
+    chosen in Magnitude, or 0). Those that would save far too little by Magnitude's own figures are left out."""
+    said = cli("models", "context", model_id)
+    sizes = {int(r["tokens"]): int(r["memoryBytes"]) for r in said.get("rungs") or []}
+    chosen = int((said.get("current") or {}).get("tokens") or 0)
+    now = chosen or int(said.get("autoRung") or 32_768)
+    steps = [t for t in SMALLER_CONTEXTS if t < now]
+    if now not in sizes or not all(t in sizes for t in steps):
+        return steps, chosen
+    spare = (lack["needs"] - lack["free"]) * 1e9
+    # The figures are estimates, so the smallest is tried even when it seems to be a little short.
+    return [t for t in steps if sizes[now] - sizes[t] >= (spare if t != steps[-1] else spare / 2)], chosen
 
 
 def models_dir() -> Path:

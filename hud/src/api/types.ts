@@ -147,7 +147,7 @@ export type Command =
   | { type: 'quiz.answer'; given: string } | { type: 'quiz.next' } | { type: 'quiz.close' } | { type: 'claude.cancel' }
   | { type: 'hermes.cancel' } | { type: 'hermes.approve'; yes: boolean }
   | { type: 'engines.refresh' | 'engines.setup' | 'engines.cancel' | 'engines.off' } | { type: 'engines.use'; id: string; role: LocalRole }
-  | { type: 'engines.clear'; role: LocalRole } | { type: 'engines.keep'; size: number }
+  | { type: 'engines.clear'; role: LocalRole } | { type: 'engines.keep'; size: number } | { type: 'engines.context'; id: string } | { type: 'engines.reset' }
   | { type: 'engines.effort'; role: LocalRole; effort: string }
   | { type: 'file.pick'; folder: boolean } | { type: 'file.clear' }
   | { type: 'confirm.answer'; id: string; yes: boolean }
@@ -201,15 +201,17 @@ export interface Service { sid: string; label: string; note: string; local: bool
 /** Magnitude and Hermes, run by JARVIS (jarvis/engines/local.py). */
 export interface LocalStep { id: string; name: string; what: string; state: 'todo' | 'doing' | 'done' | 'failed'; detail: string; pct: number | null }
 export interface LocalModel {
-  id: string; name: string; quant: string; license: string; size: number; ram: number; smart: number | null; fits: boolean; checking: boolean;
+  id: string; name: string; quant: string; license: string; size: number; card: number; ram: number; smart: number | null; fits: boolean; checking: boolean;
   where: '' | 'gpu' | 'ram' | 'ssd'; tps: number | null; context: number; installed: boolean; loaded: boolean; from_ollama: boolean; room: boolean; best: boolean;
 }
 /** TALKING answers the voice and small side work, BRAIN does Hermes's long jobs. They can be one model. */
 export type LocalRole = 'talking' | 'brain';
 export interface LocalThinking { options: string[]; default: string; using: string; note: string }
+/** A model that JARVIS gave less context, because it was just short of graphics memory. */
+export interface ModelContext { id: string; name: string; size: number }
 export interface ModelLoading { id: string; name: string; stage: string; pct: number | null }
 export interface LocalEnginesInfo {
-  supported: boolean; enabled: boolean; busy: boolean; switching: boolean; blocked: boolean; retry: boolean; tight: string; keep_free: { options: number[]; using: number; own: string }; loading: ModelLoading | null; model: string; brain: string; brain_chosen: boolean; thinking: Record<LocalRole, LocalThinking>; models: LocalModel[]; note: string; steps: LocalStep[];
+  supported: boolean; enabled: boolean; busy: boolean; switching: boolean; blocked: boolean; retry: boolean; tight: string; contexts: ModelContext[]; own: string[]; loaded: { name: string; where: string; other: string } | null; keep_free: { options: number[]; using: number; own: string }; loading: ModelLoading | null; model: string; brain: string; brain_chosen: boolean; thinking: Record<LocalRole, LocalThinking>; models: LocalModel[]; note: string; steps: LocalStep[];
 }
 export interface EngineInfo {
   mode: string; gemini_key: boolean; pipeline: Record<string, string>; sidecar: string; sidecar_first: boolean; sidecar_policy?: string; coding: string;

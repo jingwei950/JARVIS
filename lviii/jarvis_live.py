@@ -1686,7 +1686,10 @@ class JarvisLive:
             ),
         })
 
-        parts = [time_ctx, identity_ctx]
+        # A local model reads everything after the first change again, so for one of
+        # those the time goes near the end.
+        _local = self._engine_caps is not None
+        parts = [identity_ctx] if _local else [time_ctx, identity_ctx]
         if mem_str:
             parts.append(mem_str)
         # What plugins want the model to know every session (their own
@@ -1700,6 +1703,8 @@ class JarvisLive:
         if plugin_ctx:
             parts.append(plugin_ctx + "\n")
         parts.append(sys_prompt)
+        if _local:
+            parts.append(time_ctx)
         # Last, so it is the final word on language — prompt.txt and memory
         # both say "reply in the user's language", which is what let a
         # mis-heard accent pull JARVIS into a third language.
