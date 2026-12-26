@@ -276,6 +276,14 @@ def card(fake, providers, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(local, "current", None)
     bus, seen = Bus(), []
     bus.subscribe(lambda e: seen.append(e) if e["type"] == "engines" else None)
+    made: list[local.LocalEngines] = []
+    real_init = local.LocalEngines.__init__
+
+    def init(self: local.LocalEngines, *args: Any) -> None:
+        real_init(self, *args)
+        made.append(self)
+
+    monkeypatch.setattr(local.LocalEngines, "__init__", init)
     engines = local.LocalEngines(SimpleNamespace(bus=bus, settings=Settings(), engine=None))
     wired: list[str] = []
     real_wire = engines._wire
@@ -290,10 +298,14 @@ def card(fake, providers, monkeypatch: pytest.MonkeyPatch):
 
     yield SimpleNamespace(engines=engines, press=press, asked=asked, wired=wired, seen=seen, fake=fake,
                           wire=real_wire)
-    engines._closing = True
-    engines._stop_watching()
-    if engines._ahead:
-        engines._ahead.join(10)
+    # A watcher that outlives its test writes its next line, a minute later, into another one.
+    monkeypatch.setattr(local.LocalEngines, "_watch_memory", lambda self, title: None)
+    for one in made:
+        one._closing = True
+        for thread in (one._worker, one._ahead):
+            if thread:
+                thread.join(10)
+        one._stop_watching()
 
 
 def states(event: dict[str, Any]) -> dict[str, str]:
