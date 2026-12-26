@@ -1229,7 +1229,10 @@ class LocalEngines:
         def line(later: str = "") -> None:
             """Names what Magnitude has now, which another program may have changed."""
             with suppress(EngineError):
-                now = self._see_loaded(magnitude.on_disk())
+                models = magnitude.on_disk()
+                if stop.is_set():       # another model is loading by now, and has its own lines
+                    return
+                now = self._see_loaded(models)
                 what = f"with {_title(now)} loaded" if now else "with no model loaded"
                 print(memory.after_line(later + what, limit, self.keep_free, now and now["holds"]), flush=True)
 
@@ -1247,8 +1250,11 @@ class LocalEngines:
             if looks % 10 == 0:         # a change made in Magnitude's own app shows within minutes
                 was = self._loaded
                 with suppress(EngineError):
-                    self._see_loaded(magnitude.on_disk())
-                if self._loaded != was and not stop.is_set():
+                    models = magnitude.on_disk()
+                    if stop.is_set():
+                        return
+                    self._see_loaded(models)
+                if self._loaded != was:
                     self.publish()
             free, want = memory.available() / 1e9, self.keep_free
             # Half a GB more before it is taken back, so that it doesn't come and go.
