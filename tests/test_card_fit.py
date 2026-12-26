@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -430,3 +431,10 @@ def test_a_limit_of_jarvis_never_keeps_a_model_out(small, monkeypatch, capsys) -
     until_idle(small, "clever")
     assert small.in_memory() == ["clever"] and "JARVIS's RAM limit was too low for it" in capsys.readouterr().out
     assert "host" not in small.fake.read()["limits"]
+
+
+def test_every_button_of_the_card_reaches_jarvis() -> None:
+    root = Path(__file__).parents[1]
+    sent = set(re.findall(r"'(engines\.\w+)'", (root / "hud/src/api/types.ts").read_text(encoding="utf-8")))
+    known = set(re.findall(r'"(engines\.\w+)"', (root / "jarvis/core/assistant.py").read_text(encoding="utf-8")))
+    assert "engines.reset" in sent and sent <= known
