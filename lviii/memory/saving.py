@@ -89,7 +89,7 @@ def save(args: dict, said: str = "", show=None) -> str:
     category = str(args.get("category") or "").strip().lower()
     if category not in CATEGORIES:
         category = "notes"
-    key, value = slug(args.get("key")), str(args.get("value") or "").strip()
+    key, value = slug(args.get("key"))[:60].strip("_"), str(args.get("value") or "").strip()
 
     if str(args.get("action") or "").strip().lower() == "forget":
         return _forget(category, key, show)

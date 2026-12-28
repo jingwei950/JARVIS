@@ -36,7 +36,7 @@ NOTES = {
 _INTRO = "> JARVIS remembers these. Change a line to correct it, or delete a line to make it forget."
 _BULLET = re.compile(r"^([-*+][ \t]+)(\S.*?)[ \t]*$")
 _CHECKBOX = re.compile(r"^\[.\](\s|$)")
-_LABELLED = re.compile(r"^(.{1,60}?)(:[ \t]+|：[ \t]*)(\S.*)$")
+_LABELLED = re.compile(r"^(.{1,200}?)(:[ \t]+|：[ \t]*)(\S.*)$")
 
 
 # ── Finding the vault ─────────────────────────────────────────────────────────
@@ -127,7 +127,8 @@ def _scan(text: str):
             yield line, "", "", None, None
             continue
         if line.lstrip().startswith(("```", "~~~")):
-            fence = not fence
+            # One that is never closed is a slip, and must not hide every line below it.
+            fence = not fence and any(x.lstrip().startswith(("```", "~~~")) for x in lines[i + 1:])
         m = None if fence else _BULLET.match(line.rstrip("\r\n"))
         if not m or _CHECKBOX.match(m[2]):
             yield line, "", "", None, None
@@ -168,7 +169,10 @@ def render(text: str | None, title: str, facts: dict[str, str], gone: set[str]) 
         out.append(line)
         if key:
             last = len(out)
-    new = [line_for(k, v) + eol for k, v in facts.items() if k not in done]
+    # A line that would not read back as the same fact would be added again at every
+    # sync, so such a fact stays out of the note (JARVIS still remembers it).
+    new = [line_for(k, v) + eol for k, v in facts.items()
+           if k not in done and parse(line_for(k, v)) == {k: v}]
     if new:
         at = len(out) if last is None else last
         if at and not out[at - 1].endswith(("\n", "\r")):

@@ -137,6 +137,8 @@ def _writable(settings: dict) -> list[str]:
 
 
 def _writes_on(settings: dict) -> bool:
+    if os.environ.get("JARVIS_MEMORY_SYNC", "").strip().lower() == "off":
+        return False                    # a test or trial run never writes in the user's vault
     v = settings.get("allow_writes", True)
     if isinstance(v, str):
         return v.strip().lower() in ("1", "true", "yes", "on")

@@ -20,6 +20,7 @@ class Computer:
         self.path.parent.mkdir(parents=True)
 
     def sync(self) -> None:
+        self.mp.setattr(self.ms, "switched_off", lambda: False)
         self.mp.setattr(self.ms, "vault_dir", lambda: (self.vault, self.vault is not None))
         self.mp.setattr(self.ms, "sync_dir", lambda: self.old)
         self.mp.setattr(self.ms, "machine_name", lambda: self.name.split("-")[0])
@@ -43,6 +44,7 @@ class Computer:
         self.sync()
         data = json.loads(self.path.read_text("utf-8"))
         del data[cat][key]
+        self.ms.forget(self.path, f"{cat}/{key}")
         self.path.write_text(json.dumps(data), "utf-8")
         self.sync()
 
@@ -125,6 +127,64 @@ def test_a_forgotten_fact_stays_forgotten_everywhere(make) -> None:
     assert "Wifi" not in (pc.vault / "JARVIS" / "Notes.md").read_text("utf-8")
 
 
+@pytest.mark.parametrize("facts", [1, 3, 12])
+def test_an_emptied_memory_file_forgets_nothing(make, facts) -> None:
+    pc = make("PC")
+    pc.put(**{f"notes__k{i}": str(i) for i in range(facts)})
+    pc.path.write_text("{}", "utf-8")
+    assert len(pc.facts()) == facts
+    pc.path.write_text('{"identity": {}, "notes": {}, "sessions": []}', "utf-8")
+    assert len(pc.facts()) == facts
+
+
+def test_a_copy_that_fell_behind_brings_nothing_back(make) -> None:
+    """Two copies on one computer write the same record file."""
+    real, other = make("Air"), make("Air-worktree")
+    real.put(notes__wifi="old", notes__drink="tea")
+    other.sync()
+    real.drop("notes", "wifi")
+    real.put(notes__drink="coffee")
+    assert other.facts() == real.facts() == {"notes/drink": "coffee"}
+
+
+@pytest.mark.parametrize("in_vault", [True, False])
+def test_facts_marked_forgotten_elsewhere_are_kept_in_a_file(make, tmp_path, in_vault) -> None:
+    old = tmp_path / "old"
+    old.mkdir()
+    gone = {f"notes/k{i}": {"ts": 1_797_999_000.0, "deleted": True} for i in range(15)}
+    (old / "Air.json").write_text(json.dumps({"entries": gone}))
+    air = make("Air", old=old) if in_vault else make("Air", vault=None, old=old)
+    before = {"notes": {f"k{i}": {"value": str(i), "updated": "2026-12-06"} for i in range(15)}}
+    air.path.write_text(json.dumps(before), "utf-8")
+    assert air.facts() == {}
+    kept = list(air.path.parent.glob("long_term.before-*.json"))
+    assert len(kept) == 1 and json.loads(kept[0].read_text("utf-8")) == before
+    assert "15 facts" in air.ms._notice
+
+
+def test_forgetting_while_the_vault_is_away_still_counts(make) -> None:
+    pc, air = make("PC"), make("Air")
+    pc.put(notes__a="1", notes__b="2")
+    air.sync()
+    vault, pc.vault = pc.vault, None
+    data = json.loads(pc.path.read_text("utf-8"))
+    del data["notes"]["a"]
+    pc.ms.forget(pc.path, "notes/a")
+    pc.path.write_text(json.dumps(data), "utf-8")
+    pc.sync()
+    pc.vault = vault
+    assert pc.facts() == air.facts() == {"notes/b": "2"}
+
+
+def test_a_briefing_already_given_does_not_come_back(make) -> None:
+    pc = make("PC")
+    pc.path.write_text(json.dumps({"sessions": [{"date": "2026-12-28", "summary": "x"}]}), "utf-8")
+    pc.sync()
+    pc.path.write_text('{"sessions": []}', "utf-8")
+    pc.sync()
+    assert not json.loads(pc.path.read_text("utf-8")).get("sessions")
+
+
 # --- the vault --------------------------------------------------------------------------------------------
 
 def test_facts_move_from_the_old_folder_which_stays_as_it_was(make, tmp_path) -> None:
@@ -155,6 +215,71 @@ def test_edits_in_obsidian_count(make, clock) -> None:
     assert air.facts() == want
     text = note.read_text("utf-8")
     assert text.startswith("My own words.") and "- [ ] a checkbox is not a fact" in text
+
+
+@pytest.mark.parametrize("cut", [
+    lambda t: t.split("- ")[0],
+    lambda t: "\n".join(t.splitlines()[:6]) + "\n",
+])
+def test_a_note_that_was_cut_off_forgets_nothing(make, clock, cut) -> None:
+    pc = make("PC")
+    pc.put(**{f"notes__k{i}": str(i) for i in range(12)})
+    note = pc.vault / "JARVIS" / "Notes.md"
+    edit(clock, note, cut)
+    assert len(pc.facts()) == 12
+    assert note.read_text("utf-8").count("\n- K") == 12
+    assert "put them back" in pc.ms._notice
+
+
+def test_deleting_several_lines_on_purpose_works(make, clock) -> None:
+    pc = make("PC")
+    pc.put(**{f"notes__k{i}": str(i) for i in range(12)})
+    edit(clock, pc.vault / "JARVIS" / "Notes.md",
+         lambda t: "".join(x for x in t.splitlines(True) if x[:4] not in ("- K1", "- K2", "- K3")))
+    assert len(pc.facts()) == 12 - 5       # K1, K10, K11, K2, K3
+
+
+def test_an_unclosed_code_fence_hides_nothing(make, clock) -> None:
+    pc = make("PC")
+    pc.put(notes__a="1", notes__b="2")
+    edit(clock, pc.vault / "JARVIS" / "Notes.md", lambda t: "```\n" + t)
+    assert pc.facts() == {"notes/a": "1", "notes/b": "2"}
+
+
+def test_a_line_the_user_wrote_beats_an_old_deletion(make, tmp_path, clock) -> None:
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "Air.json").write_text(json.dumps({"entries": {
+        "notes/wifi": {"ts": clock.now + 500, "deleted": True},
+        "identity/name": {"ts": clock.now + 500, "data": {"value": "Samuel"}}}}))
+    pc = make("PC", old=old)
+    folder = pc.vault / "JARVIS"
+    folder.mkdir()
+    (folder / "Notes.md").write_text("- Wifi: under the router\n", "utf-8")
+    (folder / "About me.md").write_text("- Name: Sam\n", "utf-8")
+    for p in folder.iterdir():
+        os.utime(p, (clock.now, clock.now))
+    want = {"notes/wifi": "under the router", "identity/name": "Sam"}
+    assert pc.facts() == want
+    assert make("Air", old=old).facts() == want
+    assert (folder / "Notes.md").read_text("utf-8") == "- Wifi: under the router\n"
+
+
+def test_long_or_odd_keys_do_not_pile_up(make) -> None:
+    pc = make("PC")
+    pc.put(**{"notes__" + "very_long_key_" * 7 + "end": "x", "notes__" + "k" * 230: "y", "notes__Odd-Key!": "z: 1"})
+    note = pc.vault / "JARVIS" / "Notes.md"
+    first = note.read_text("utf-8")
+    for _ in range(3):
+        assert len(pc.facts()) == 3
+    assert note.read_text("utf-8") == first
+
+
+def test_a_trial_run_never_writes_in_the_vault(tmp_path) -> None:
+    from plugins import obsidian_vault as ov
+    settings = {"vault_path": str(tmp_path), "allow_writes": True}
+    assert "switched off" in ov._write(tmp_path, "x", "hello", "create", settings, None)
+    assert not ov._append_log(tmp_path, "x", settings) and list(tmp_path.iterdir()) == []
 
 
 def test_a_new_value_goes_into_the_users_own_line(make, clock) -> None:

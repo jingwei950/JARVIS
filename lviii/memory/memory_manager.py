@@ -14,7 +14,7 @@ try:
     from memory import memory_sync as _sync
 except Exception:                       # pragma: no cover
     class _sync:                         # noqa: N801
-        switched_off = staticmethod(lambda: True)
+        forget = staticmethod(lambda *_a: None)
 
         @staticmethod
         def sync(*_a, **_k):
@@ -137,6 +137,7 @@ def _trim_to_limit(memory: dict) -> dict:
         if len(json.dumps(memory, ensure_ascii=False)) <= MEMORY_MAX_CHARS:
             break
         del memory[cat][key]
+        _sync.forget(MEMORY_PATH, f"{cat}/{key}")
         dropped.append(f"{cat}/{key}")
         print(f"[Memory] 🗑️  Trimmed {cat}/{key}")
     if dropped and _trim_notifier:
@@ -446,6 +447,7 @@ def forget(key: str, category: str = "notes") -> str:
     if key in cat:
         del cat[key]
         memory[category] = cat
+        _sync.forget(MEMORY_PATH, f"{category}/{key}")
         save_memory(memory)
         return f"Forgotten: {category}/{key}"
     return f"Not found: {category}/{key}"
