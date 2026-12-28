@@ -510,7 +510,11 @@ def test_half_of_a_double_command_is_not_learned_as_a_shortcut(pc, tmp_path) -> 
 
     async def story() -> None:
         p.j._engine._shortcuts = book
-        await p.say("turn off the fan and dismiss the widget", [off], [call("news_widget", action="dismiss")], "Done.")
+        for _ in range(2):       # the same words must work twice before they become a shortcut
+            await p.say("turn off the fan and dismiss the widget", [off],
+                        [call("news_widget", action="dismiss")], "Done.")
+            assert len(book) == 0
+        await p.say("turn off the fan", [off], "The fan is off.")
         assert len(book) == 0
         await p.say("turn off the fan", [off], "The fan is off.")
         assert len(book) == 1
