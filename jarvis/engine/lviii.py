@@ -529,10 +529,27 @@ class HudUI:
             return {"cards": list(self._shown), "others": self._others, "board": dict(self._board),
                     "media": str(self._media.get("kind") or ""), "camera": bool(self.camera_open)}
 
+    def _listed(self, cards_: list[dict[str, Any]]) -> list[str]:
+        """Every widget in words, with the number find_card() takes for a story or a picture."""
+        out, stories, pictures = [], 0, 0
+        for c in cards_:
+            source = f" ({c['source']})" if c.get("source") else ""
+            if self._story(c):
+                stories += 1
+                pic = "with a picture" if c.get("src") or c.get("image") else "no picture"
+                out.append(f'article {c.get("n") or stories} "{self._card_name(c)}"{source}, {pic}')
+            elif c.get("kind") == "image":
+                pictures += 1
+                out.append(f'picture {pictures} "{" ".join(str(c.get("body") or self._card_name(c)).split())[:80]}"'
+                           f"{source}")
+            else:
+                out.append(f'widget "{self._card_name(c)}"')
+        return out
+
     def on_screen(self) -> list[str]:
         """What the user is looking at, in words."""
         up = self._open_now()
-        names = [f"widget \"{self._card_name(c)}\"" for c in up["cards"]] + ["a notice"] * bool(up["others"])
+        names = self._listed(up["cards"]) + ["a notice"] * bool(up["others"])
         if up["media"]:
             names.append("a video" if up["media"] == "video" else "a picture")
         if up["board"]:
@@ -646,12 +663,20 @@ class HudUI:
         """A news or web-result widget with a page behind it (not the TikTok, a picture or the summary)."""
         return c.get("kind") == "news" and str(c.get("url") or "").startswith("http")
 
+    _PICTURE = {"picture", "pictures", "image", "images", "photo", "photos", "visual", "visuals"}
+
+    def _linked_media(self) -> list[dict[str, Any]]:
+        """The pictures and videos on screen that come from a page, which can be opened like a story."""
+        with self._wlock:
+            return [c for c in self._shown if c.get("kind") in ("image", "video")
+                    and str(c.get("url") or "").startswith("http")]
+
     _ORD = {"first": 1, "top": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7,
             "eighth": 8, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8}
     _VAGUE = {"", "it", "this", "that", "this one", "that one", "the one", "the article", "the story",
               "the news", "the link", "the page"}
     _STOP = {"the", "a", "an", "of", "on", "about", "one", "story", "article", "news", "in", "to", "and",
-             "for", "with", "that", "this", "it", "more", "tell", "me", "open", "card", "widget", "is"}
+             "for", "with", "that", "this", "it", "more", "tell", "me", "open", "card", "widget", "is", "has", "have"}
 
     def find_card(self, which: Any) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
         """(the card meant, every card that could be meant) for "2", "the second one", "last",
@@ -664,9 +689,23 @@ class HudUI:
         log.info("news_widget which=%r up=%s stories=%s", which, up, [c.get("id") for c in cards_])
         w = re.sub(r"[^\w\s]", " ", str(which or "").lower()).strip()
         w = re.sub(r"\s+", " ", w)
-        if not cards_:
+        linked = self._linked_media()
+        if not cards_ and not linked:
             return None, []
         words = {x for x in w.split() if x not in self._STOP and len(x) > 1}
+        if linked and (words & self._PICTURE or not cards_):
+            # "picture 2", "the one with visuals": a picture's own page, unless the words fit a story better.
+            pictures = [c for c in linked if c.get("kind") == "image"] or linked
+            words -= self._PICTURE
+            at = next((int(x) if x.isdigit() else self._ORD[x] for x in w.split()
+                       if x.isdigit() or x in self._ORD), 0)
+            if at:
+                return (pictures[at - 1] if at <= len(pictures) else None), cards_ + linked
+            if not words:
+                return (pictures[0] if len(pictures) == 1 else None), cards_ + linked
+            cards_ = pictures + cards_
+        elif linked and words:
+            cards_ = cards_ + linked
         if w in self._VAGUE or not words and not re.search(r"\d", w) and not any(
                 re.search(rf"\b{k}\b", w) for k in (*self._ORD, "last", "bottom", "final")):
             hit = next((c for c in cards_ if c.get("id") == (self._expanded or self._focus)), None)
@@ -675,6 +714,10 @@ class HudUI:
             return hit, cards_
         if re.search(r"\b(last|bottom|final)\b", w):
             return cards_[-1], cards_
+        full = [c for c in cards_ if len(words) > 1 and words <= set(
+            re.findall(r"\w+", f"{c.get('title')} {c.get('body')}".lower()))]
+        if len(full) == 1:
+            return full[0], cards_          # "Quest 4 rumours" is a headline, not the fourth story
         m = re.search(r"\b(\d+)(?:st|nd|rd|th)?\b", w)
         n = int(m.group(1)) if m else next((v for k, v in self._ORD.items() if re.search(rf"\b{k}\b", w)), 0)
         if n:

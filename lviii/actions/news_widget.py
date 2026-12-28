@@ -71,8 +71,8 @@ def news_widget(parameters: dict, player=None) -> str:
         return outcome.ask("news_widget", "Which one, sir?",
                            on_screen=_describe(cards), said=which or "(nothing)")
 
-    title = card.get("title") or card.get("label") or "the story"
-    if action in ("open", "browser", "open_in_browser"):
+    title = card.get("title") or card.get("body") or card.get("label") or "the story"
+    if action in ("open", "browser", "open_in_browser") or card.get("kind") == "video":
         url = player.open_card(card)
         if not url:
             return outcome.failed("news_widget", "that widget has no web address", story=title)
@@ -128,7 +128,7 @@ TOOL = {
               "plugins, weather, news, a picture, a video) for 'dismiss it', 'close the widget'; 'clear' closes "
               "everything for 'clear the screen'. Never say it is closed without calling this. 'expand' shows "
               "a NEWS or WEB widget's article ('tell me more about the third'), 'open' opens it in the browser: "
-              "never search again for those. which: empty, the number, or its name, e.g. '3', 'weather'."),
+              "never search again for those. which: empty, the number, or its name, e.g. '3', 'weather', 'picture 1'."),
     "parameters": {
         "type": "OBJECT",
         "properties": {

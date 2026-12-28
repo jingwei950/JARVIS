@@ -121,7 +121,14 @@ HEARD_RULE = (
     "such a guess only when it is harmless, like closing a widget; whatever changes a device, a file or a "
     "message needs clear words, so ask back."
 )
-WIDGET_RULE = " To expand, open, close or dismiss what is on screen, call news_widget."
+WIDGET_RULE = (" To expand, open, close or dismiss what is on screen, call news_widget. Pick the item from the"
+               " list of what is on screen now, by its number or title, without looking at the screen first.")
+
+# What a picture counts for in the conversation's limit, in characters: about the 1,000 tokens a model
+# reads it as. Its base64 text is a hundred times that and would push everything else out.
+PICTURE_CHARS = 4_000
+OLD_PICTURE = "[an earlier picture was here; it is no longer attached]"
+REFUSED_PICTURE = "[a picture was here; the model could not read it]"
 
 
 def _declared_names(config) -> set[str]:
@@ -289,17 +296,38 @@ class PipelineEngine:
         if self._start_within(most) > self._cut:
             # Down to half, not to the brim: a local model reads everything after the first
             # change again, and this way the start stays the same for many turns.
-            asked = max((i for i, m in enumerate(self._history) if m.get("role") == "user"),
-                        default=0)
+            # The turn going on always goes along whole, however big it is.
+            asked = self._turn_start()
             half = self._start_within(most // 2)
-            self._cut = half if half <= asked else self._start_within(most)
+            self._cut = half if half <= asked else min(self._start_within(most), asked)
         return self._history[self._cut:]
+
+    def _turn_start(self) -> int:
+        """Where the turn going on begins: the user's words. A picture a tool took is a message of its own
+        after the tool's result, and belongs to the words before it."""
+        for i in range(len(self._history) - 1, -1, -1):
+            if self._history[i].get("role") == "user" and (
+                    i == 0 or self._history[i - 1].get("role") != "tool"):
+                return i
+        return 0
+
+    def _replace_pictures(self, note: str) -> bool:
+        """Put a few words in the place of every picture in the conversation. True when there was one."""
+        from .llm_openai import _has_picture
+
+        found = False
+        for i, m in enumerate(self._history):
+            if _has_picture(m):
+                found = True
+                words = [p["text"] for p in m["content"] if p.get("type") == "text"]
+                self._history[i] = {**m, "content": "\n".join([note, *words])}
+        return found
 
     def _start_within(self, most: int) -> int:
         """Where the tail of the conversation begins that has at most this many characters."""
         total, cut = 0, self._cut
         for i in range(len(self._history) - 1, self._cut - 1, -1):
-            total += len(json.dumps(self._history[i], ensure_ascii=False))
+            total += _size(self._history[i])
             if total > most:
                 cut = i + 1
                 break
@@ -389,8 +417,8 @@ class PipelineEngine:
             names = []
         if not names:
             return ""
-        shown = "; ".join(" ".join(str(n).split())[:60] for n in names[:4])
-        more = f" and {len(names) - 4} more" if len(names) > 4 else ""
+        shown = "; ".join(" ".join(str(n).split())[:140] for n in names[:8])
+        more = f" and {len(names) - 8} more" if len(names) > 8 else ""
         return f"\n\n[On screen now, not said by the user: {shown}{more}]"
 
     def _reset_vad(self) -> None:
@@ -423,7 +451,9 @@ class PipelineEngine:
         # the MICROPHONE heard and nothing else, so injected text never appears
         # there. The engine matches it — the transcript is emitted where speech
         # is actually recognised, in `flush_microphone`.
-        if self._heard_text and isinstance(content, str):
+        if isinstance(content, list):
+            self._replace_pictures(OLD_PICTURE)     # only the newest one is sent
+        elif self._heard_text or not content.lstrip().startswith("["):     # heard or typed, not the app's own
             content += self._screen_note()
         self._history.append({"role": "user", "content": content})
         self._done_calls.clear()
@@ -652,6 +682,9 @@ class PipelineEngine:
         thinking = _ReasoningFilter()
         pending = ""            # visible text not yet a whole sentence
         try:
+            # Everything that has arrived is in this request. (A picture is added right after its tool's
+            # result, before this starts: a second answer to it would say the same again.)
+            self._followup = False
             async for ev in self._llm.chat(self._messages(), self._tools):
                 if ev.get("text"):
                     visible = thinking.feed(ev["text"])
@@ -804,6 +837,10 @@ class PipelineEngine:
             # engine whose only problem was one bad request.
             self._report("the language model", self._llm, e)
             line = _failure_line("the language model", e)
+            if _refused(e) and self._replace_pictures(REFUSED_PICTURE):
+                # Left in, it would fail every question after this one too.
+                line = ("The language model could not read the picture, so I can't say what is in it. "
+                        "The details are in the log.")
             if not isinstance(e, route.NotLoaded) or route.worth_saying(self._was_typed()):
                 await self._emit(Msg.said(line))
                 await self._speak(line)
@@ -1334,6 +1371,21 @@ def _cost(s: dict) -> str:
         read, f"wrote {s['wrote']:,} tokens" if "wrote" in s else "",
         f"{s['per_s']:.0f} tokens/s" if "per_s" in s else "",
         f"thinking {thought}" if thought else "")))
+
+
+def _size(message: dict) -> int:
+    """What a message counts for in the conversation's limit, in characters."""
+    content = message.get("content")
+    if isinstance(content, list):
+        words = [p for p in content if p.get("type") != "image_url"]
+        return len(json.dumps({**message, "content": words}, ensure_ascii=False)) + PICTURE_CHARS * (
+            len(content) - len(words))
+    return len(json.dumps(message, ensure_ascii=False))
+
+
+def _refused(exc: Exception) -> bool:
+    """The server answered the request with an error ("400 …"), so it is there and did not like it."""
+    return isinstance(exc, RuntimeError) and re.match(r"[45]\d\d\b", str(exc)) is not None
 
 
 def _failure_line(what: str, exc: Exception) -> str:
