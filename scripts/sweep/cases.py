@@ -467,6 +467,7 @@ CASES: list[Case] = [
     _a("game_updater", "cancel_schedule"),
     # --- news_widget -----------------------------------------------------------------
     _a("news_widget", "dismiss", before=_clear_widgets),
+    _a("news_widget", "clear", before=_news_on_screen),
     _a("news_widget", "expand", args={"which": "rockets"}, before=_news_on_screen, events=("hud.report",),
        expect=("rocket",)),
     _a("news_widget", "open", args={"which": "rockets"}, before=_news_on_screen),
