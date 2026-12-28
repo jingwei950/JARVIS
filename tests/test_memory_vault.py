@@ -2,6 +2,7 @@
 
 import json
 import os
+import random
 from pathlib import Path
 
 import pytest
@@ -65,12 +66,13 @@ def clock(monkeypatch):
     monkeypatch.setattr(ms.time, "time", c.tick)
     real = ms._write_text
 
-    def write(path, text):
+    def write(path, text, when=None):
         real(path, text)
-        t = c.tick()
+        t = c.tick() if when is None else when
         os.utime(path, (t, t))
 
     monkeypatch.setattr(ms, "_write_text", write)
+    monkeypatch.setattr(ms, "_notice", "")
     return c
 
 
@@ -387,6 +389,156 @@ def test_with_several_vaults_the_user_chooses(monkeypatch, tmp_path) -> None:
 def test_tests_can_never_reach_the_real_memory() -> None:
     from memory import memory_sync as ms
     assert ms.switched_off() and ms.vault_dir() == (None, False) and ms.sync_dir() is None
+
+
+# --- two computers at once, as Syncthing leaves them -------------------------------------------------------
+
+@pytest.fixture
+def pair(make, tmp_path, clock):
+    """Two computers, each with its own copy of the vault, and an exchange like Syncthing's."""
+    a, b = make("PC", tmp_path / "vault-pc"), make("Air", tmp_path / "vault-air")
+
+    def files(c):
+        return {p.relative_to(c.vault): p for p in c.vault.rglob("*") if p.is_file()}
+
+    def send(src: Path, dst: Path) -> None:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(src.read_bytes())
+        os.utime(dst, ns=(src.stat().st_mtime_ns,) * 2)
+
+    def exchange(base: dict | None = None, late: str = "", winner=None) -> dict:
+        """`base` is what the last exchange returned; `late`: whose records have not arrived."""
+        base, fa, fb = base or {}, files(a), files(b)
+        for rel in sorted({*fa, *fb, *base}):
+            pa, pb = fa.get(rel), fb.get(rel)
+            da, db = (p.read_bytes() if p else None for p in (pa, pb))
+            if da == db or (late and rel.name == f"{late}.json"):
+                continue
+            changed_a, changed_b = da != base.get(rel), db != base.get(rel)
+            if changed_a and changed_b and da is not None and db is not None:
+                win, lose = (a, b) if (winner or b) is a else (b, a)
+                old = lose.vault / rel
+                send(old, old.with_name(f"{old.stem}.sync-conflict-20261228-190000-AAAAAAA{old.suffix}"))
+                send(win.vault / rel, old)
+            else:
+                src, dst = (a, b) if changed_a else (b, a)
+                if (src.vault / rel).exists():
+                    send(src.vault / rel, dst.vault / rel)
+                else:
+                    (dst.vault / rel).unlink()
+        # A file still on its way keeps its old base, or the next exchange would send the old one back.
+        waiting = {rel: data for rel, data in base.items() if late and rel.name == f"{late}.json"}
+        return {rel: p.read_bytes() for rel, p in files(a).items() if not late or rel.name != f"{late}.json"} | waiting
+
+    return a, b, exchange
+
+
+def settle(first, second, exchange, base):
+    for _ in range(3):
+        first.sync()
+        base = exchange(base)
+        second.sync()
+        base = exchange(base)
+
+
+@pytest.mark.parametrize("late", ["", "Air", "PC"])
+@pytest.mark.parametrize("winner", [0, 1])
+@pytest.mark.parametrize("first", [0, 1])
+def test_both_learn_something_before_they_exchange(pair, late, winner, first) -> None:
+    pc, air, exchange = pair
+    pc.put(notes__a="1", notes__drink="tea", notes__wifi="old")
+    base = exchange()
+    air.sync()
+    base = exchange(base)
+    pc.sync()
+    pc.put(notes__pc="learned on the PC")
+    pc.put(notes__drink="coffee")
+    pc.drop("notes", "wifi")
+    air.put(notes__air="learned on the Air")
+    base = exchange(base, late, (pc, air)[winner])
+    order = (pc, air) if first == 0 else (air, pc)
+    order[0].sync()
+    settle(*order, exchange, base)
+    want = {"notes/a": "1", "notes/drink": "coffee", "notes/pc": "learned on the PC",
+            "notes/air": "learned on the Air"}
+    assert pc.facts() == want
+    assert air.facts() == want
+    assert not list(pc.vault.rglob("JARVIS/*conflict*")) and not list(air.vault.rglob("JARVIS/*conflict*"))
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_nothing_is_lost_or_comes_back_whatever_the_order(pair, seed) -> None:
+    pc, air, exchange = pair
+    rng, want, base, n = random.Random(seed), {}, {}, 0
+    for _ in range(6):
+        for c, tag in ((pc, "p"), (air, "a")):      # each its own facts, so the right answer is known
+            for _ in range(rng.randint(0, 3)):
+                n += 1
+                mine = [k for k in want if k.startswith(f"notes/{tag}")]
+                what = rng.choice(["add", "add", "change", "drop"]) if mine else "add"
+                ck = f"notes/{tag}{n}" if what == "add" else rng.choice(mine)
+                if what == "drop":
+                    c.drop("notes", ck.split("/")[1])
+                    del want[ck]
+                else:
+                    c.put(**{ck.replace("/", "__"): str(n)})
+                    want[ck] = str(n)
+        base = exchange(base, winner=rng.choice([pc, air]))
+        for c in rng.sample([pc, air], rng.randint(0, 2)):
+            c.sync()
+    settle(pc, air, exchange, exchange(base))
+    assert pc.facts() == air.facts() == want
+
+
+def test_removing_the_newest_line_counts_though_the_text_was_written_before(pair, clock) -> None:
+    pc, air, exchange = pair
+    pc.put(notes__a="1")
+    pc.put(notes__b="2")
+    base = exchange()
+    air.sync()
+    for _ in range(3):
+        clock.tick()
+    edit(clock, pc.vault / "JARVIS" / "Notes.md", lambda t: t.replace("- B: 2\n", ""))
+    settle(pc, air, exchange, base)
+    assert pc.facts() == air.facts() == {"notes/a": "1"}
+
+
+def overruled(c) -> list[tuple]:
+    path = c.path.with_name("changed_elsewhere.json")
+    changes = json.loads(path.read_text("utf-8"))["changes"] if path.exists() else []
+    return [(e["fact"], e["was"]["value"], (e["now"] or {}).get("value")) for e in changes]
+
+
+def test_the_old_value_is_kept_when_a_note_changes_it(make, clock) -> None:
+    pc = make("PC")
+    pc.put(notes__a="1", notes__long="a sentence that is cut")
+    note = pc.vault / "JARVIS" / "Notes.md"
+    edit(clock, note, lambda t: t.split(" that is cut")[0])
+    assert pc.facts()["notes/long"] == "a sentence"
+    edit(clock, note, lambda t: t.split("- ")[0])
+    assert pc.facts() == {}
+    assert overruled(pc) == [("notes/long", "a sentence that is cut", "a sentence"),
+                             ("notes/a", "1", None), ("notes/long", "a sentence", None)]
+
+
+def test_the_old_value_is_kept_without_a_vault_too(make, tmp_path, monkeypatch, clock) -> None:
+    old = tmp_path / "old"
+    old.mkdir()
+    air = make("Air", vault=None, old=old)
+    air.put(notes__a="1")
+    (old / "PC.json").write_text(json.dumps({"entries": {"notes/a": {"ts": clock.now + 50, "deleted": True}}}))
+    assert air.facts() == {} and overruled(air) == [("notes/a", "1", None)]
+    monkeypatch.setattr(air.ms, "_notice", "15 facts are kept in a file.")
+    monkeypatch.setattr(air.ms.notes, "vaults", lambda: [tmp_path, tmp_path])
+    assert air.ms.where()["note"].startswith("15 facts are kept in a file. You have 2 Obsidian vaults")
+
+
+def test_what_jarvis_was_told_here_is_not_logged(make) -> None:
+    pc = make("PC")
+    pc.put(notes__a="1")
+    pc.put(notes__a="2")
+    pc.drop("notes", "a")
+    assert overruled(pc) == []
 
 
 # --- what is worth remembering ---------------------------------------------------------------------------

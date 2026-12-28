@@ -42,9 +42,20 @@ WHAT COUNTS AS FORGETTING
 
     memory/sync_state.json, beside the working copy, holds what was in it at the
     last sync, so a change made here can be told from a copy that fell behind.
-    When a sync takes facts out of a working copy that never synced before, or
-    more than MAX_AT_ONCE out of any, the file is first kept as
-    long_term.before-<time>.json.
+    Whatever a sync changes or removes without JARVIS being told here (an edit in
+    a note, another computer) is first written to memory/changed_elsewhere.json,
+    with the old value, for KEEP_DAYS. When a sync takes facts out of a working
+    copy that never synced before, or more than MAX_AT_ONCE out of any, the whole
+    file is kept too, as long_term.before-<time>.json.
+
+TWO COMPUTERS WRITING THE SAME NOTE
+    When both learn something before the sync tool has exchanged files, it keeps
+    one note and turns the other into a conflict copy, on the computer that lost.
+    The note then lacks lines this computer wrote, which the user never removed.
+    So each computer lists the notes it wrote (hash and time) beside its records:
+    a note that is exactly as some computer wrote it holds no edits. The list can
+    arrive after the note, so a line that is still in the conflict copy was not
+    removed either, and an earlier value there is not a correction.
 
     Clocks: "newest" is each machine's own clock. Computers that sync time over
     the network are within a second of each other, which is plenty for facts
@@ -84,8 +95,11 @@ SYNCTHING_FOLDER_ID = "jarvis-memory"
 _FALLBACK_DIRS = (DEFAULT_DIR, Path.home() / "JARVIS memory", Path.home() / "JARVIS-memory")
 TOMBSTONE_DAYS = 180          # a forgotten fact's tombstone outlives any offline laptop
 _LIST_PREFIX = "#"            # entry key for an item of a list category: "sessions/#<hash>"
+KEEP_DAYS = 90
+WROTE_KEPT = 20               # how many of its own notes a computer lists, per note
 MAX_AT_ONCE = 3               # more facts than this going at once needs a second look
 STATE_NAME = "sync_state.json"
+OVERRULED_NAME = "changed_elsewhere.json"
 _WHOLE = "*"                  # entry key for a category that is neither dict nor list
 
 _lock = threading.RLock()
@@ -184,19 +198,18 @@ def where() -> dict[str, str]:
         return {"kind": "vault", "path": str(vault / notes.FOLDER), "note": _notice}
     if switched_off():
         return {"kind": "local", "path": "", "note": ""}
+    folder, several = None, 0
     if chosen:
-        return {"kind": "local", "path": "",
-                "note": "Your Obsidian vault can't be found, so JARVIS is using the memory on this computer. "
-                        "It goes into the vault when the vault is back."}
-    folder = sync_dir()
-    several = notes.vaults()
-    if several:
-        note = (f"You have {len(several)} Obsidian vaults, so JARVIS is still using its old memory. Put the folder "
-                "of the one to use in the Obsidian plugin's settings, the same vault on every computer.")
-        return {"kind": "folder" if folder else "local", "path": str(folder or ""), "note": note}
-    return {"kind": "folder" if folder else "local", "path": str(folder or ""),
-            "note": "No Obsidian vault found, so JARVIS is still using its old memory. Set the vault's folder "
-                    "in the Obsidian plugin's settings."}
+        note = ("Your Obsidian vault can't be found, so JARVIS is using the memory on this computer. "
+                "It goes into the vault when the vault is back.")
+    else:
+        folder, several = sync_dir(), len(notes.vaults())
+        note = (f"You have {several} Obsidian vaults, so JARVIS is still using its old memory. Put the folder of "
+                "the one to use in the Obsidian plugin's settings, the same vault on every computer."
+                if several else
+                "No Obsidian vault found, so JARVIS is still using its old memory. Set the vault's folder in the "
+                "Obsidian plugin's settings.")
+    return {"kind": "folder" if folder else "local", "path": str(folder or ""), "note": f"{_notice} {note}".strip()}
 
 
 def sync_dir() -> Path | None:
@@ -319,10 +332,12 @@ def _read_working_copy(path: Path) -> dict | None:
         return None
 
 
-def _write_text(path: Path, text: str) -> None:
+def _write_text(path: Path, text: str, when: float | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(text.encode("utf-8"))
+    if when is not None:
+        os.utime(tmp, (when, when))         # before the rename, so the sync tool sees one change
     for attempt in range(20):
         try:
             os.replace(tmp, path)
@@ -361,8 +376,8 @@ def mark(value) -> str:
 
 
 def tombstone(rec: dict, ts: float) -> dict:
-    """`was` tells the forgotten line, still in an older note, from a new line the
-    user wrote under the same label."""
+    """`was`, here and on a changed fact, is the value before: it tells an old line,
+    still in an older note, from a new one the user wrote under the same label."""
     return {"ts": ts, "deleted": True, "was": mark(rec.get("data"))}
 
 
@@ -400,6 +415,8 @@ def merge(mine: dict[str, dict], local: dict | None, others: list[dict], now: fl
             if known is not None and rec is not None and known.get(ck) == mark(value):
                 continue
             new = {"ts": ts, "data": value}
+            if rec is not None and not rec.get("deleted"):
+                new["was"] = mark(rec.get("data"))
             if rec is not None and "born" in rec and not rec.get("deleted"):
                 new["born"] = rec["born"]
             elif ck.partition("/")[2].startswith(_LIST_PREFIX):
@@ -454,8 +471,13 @@ class _VaultNotes:
     """The notes in <vault>/JARVIS during one sync: what the user changed in them
     since `seen` (what this machine last read there), and writing them back."""
 
-    def __init__(self, folder: Path, seen: dict[str, dict[str, str]], first: bool):
+    def __init__(self, folder: Path, seen: dict[str, dict[str, str]], first: bool,
+                 wrote: dict[str, list], others_wrote: list[dict]):
         self.folder, self.seen = folder, seen
+        self.wrote = {cat: list(v) for cat, v in wrote.items()}        # the notes this computer wrote
+        self.all_wrote = [self.wrote, *(w for w in others_wrote if isinstance(w, dict))]
+        self.held: dict[str, dict[str, set[str]]] = {}      # category -> what the conflict copies say
+        self.plan: dict[str, tuple[Path, str, int, float]] = {}
         self.first = first          # no computer has used this folder yet: the lines are the user's
         self.notice = ""
         self.text: dict[str, tuple[str | None, int]] = {}      # category -> (text, mtime)
@@ -476,21 +498,35 @@ class _VaultNotes:
         return {notes.slug(k): k for c, _, k in (ck.partition("/") for ck in records)
                 if c == cat and not k.startswith(_LIST_PREFIX)}
 
+    def _as_written(self, cat: str, text: str, when: float) -> bool:
+        """Is the note exactly as some computer wrote it, at the time it did? The
+        time matters: removing the newest line gives the text from before it."""
+        digest = _digest(text)
+        return any(isinstance(e, list) and len(e) == 2 and e[0] == digest and abs(e[1] - when) < 2
+                   for w in self.all_wrote for e in w.get(cat) or ())
+
     def take_edits(self, records: dict[str, dict]) -> bool:
         changed = False
-        for cat, (text, stamp) in self.text.items():
-            # A note that is missing or blank was not edited: it is written again.
-            if text is not None and text.strip():
-                changed |= self._take(records, cat, notes.parse(text), stamp / 1e9, True)
+        copies = []
         for cat, title in notes.NOTES.items():
-            for copy in self.folder.glob(f"{title}.sync-conflict-*.md"):
+            for copy in sorted(self.folder.glob(f"{title}.sync-conflict-*.md")):
                 try:
-                    found = notes.parse(copy.read_bytes().decode("utf-8"))
-                    when = copy.stat().st_mtime
+                    text, when = copy.read_bytes().decode("utf-8"), copy.stat().st_mtime
                 except (OSError, UnicodeDecodeError):
                     continue
-                changed |= self._take(records, cat, found, when, False)
+                found = notes.parse(text)
+                if not self._as_written(cat, text, when):
+                    copies.append((cat, found, when))
                 self.copies.append(copy)
+                held = self.held.setdefault(cat, {})
+                for key, value in found.items():
+                    held.setdefault(key, set()).add(value)
+        for cat, (text, stamp) in self.text.items():
+            # A note that is missing or blank was not edited: it is written again.
+            if text is not None and text.strip() and not self._as_written(cat, text, stamp / 1e9):
+                changed |= self._take(records, cat, notes.parse(text), stamp / 1e9, True)
+        for cat, found, when in copies:
+            changed |= self._take(records, cat, found, when, False)
         return changed
 
     def _take(self, records, cat, found, when, whole) -> bool:
@@ -504,12 +540,20 @@ class _VaultNotes:
             if value == seen.get(key) or same:
                 continue
             ts = rec.get("ts", 0)
+            # After a conflict, the value from before a change is the other
+            # computer not knowing yet, not the user putting it back.
+            if cat in self.held and rec.get("was") == mark({"value": value}):
+                continue
             # A line whose words were never the forgotten ones is the user's own.
             own = self.first or (rec.get("deleted") and rec.get("was") != mark({"value": value}))
             if when > ts or own:
-                records[ck] = {"ts": max(when, ts + 0.001), "data": {"value": value, "updated": day}}
+                new = {"ts": max(when, ts + 0.001), "data": {"value": value, "updated": day}}
+                if rec and not rec.get("deleted"):
+                    new["was"] = mark(rec.get("data"))
+                records[ck] = new
                 changed = True
-        gone = [key for key in (seen if whole else ()) if key not in found]
+        held = self.held.get(cat) or {}
+        gone = [key for key in (seen if whole else ()) if key not in found and key not in held]
         if len(gone) > MAX_AT_ONCE and len(gone) > len(found):
             # Most of a note at once is a cut-off file far more often than a wish.
             self.notice = (f"Most of the lines in {notes.NOTES[cat]} were gone at once, so JARVIS put them back. "
@@ -524,9 +568,10 @@ class _VaultNotes:
                 changed = True
         return changed
 
-    def write(self, records: dict[str, dict]) -> dict[str, dict[str, str]]:
-        """Bring the notes up to date and return what is in them now."""
-        now_seen = dict(self.seen)
+    def prepare(self, records: dict[str, dict]) -> bool:
+        """Work out what the notes should say. True when any has to be written; what
+        will be written is then in `wrote`, so the list travels ahead of the note."""
+        self.now_seen = dict(self.seen)
         for cat, (text, stamp) in self.text.items():
             facts, gone = {}, set()
             mine = [(ck.partition("/")[2], r) for ck, r in records.items() if ck.partition("/")[0] == cat]
@@ -537,19 +582,28 @@ class _VaultNotes:
                     facts[notes.slug(key)] = notes.flat_value(rec["data"])
             gone -= set(facts)
             if text is None and not facts:
-                now_seen.pop(cat, None)
+                self.now_seen.pop(cat, None)
                 continue
-            path = self.folder / f"{notes.NOTES[cat]}.md"
             new = notes.render(text, notes.NOTES[cat], facts, gone)
-            if new != text:
-                try:
-                    if (path.stat().st_mtime_ns if path.exists() else 0) != stamp:
-                        continue            # the user is typing in it: next time
-                    _write_text(path, new)
-                except OSError as e:
-                    print(f"[MemorySync] ⚠️ {path.name} could not be written: {e}")
-                    continue
-            now_seen[cat] = notes.parse(new)
+            if new == text:
+                self.now_seen[cat] = notes.parse(new)
+                continue
+            when = round(time.time(), 3)
+            self.plan[cat] = (self.folder / f"{notes.NOTES[cat]}.md", new, stamp, when)
+            self.wrote[cat] = [*(self.wrote.get(cat) or []), [_digest(new), when]][-WROTE_KEPT:]
+        return bool(self.plan)
+
+    def write(self) -> dict[str, dict[str, str]]:
+        """Write the notes and return what this computer has now seen in them."""
+        for cat, (path, new, stamp, when) in self.plan.items():
+            try:
+                if (path.stat().st_mtime_ns if path.exists() else 0) != stamp:
+                    continue                # the user is typing in it: next time
+                _write_text(path, new, when)
+            except OSError as e:
+                print(f"[MemorySync] ⚠️ {path.name} could not be written: {e}")
+                continue
+            self.now_seen[cat] = notes.parse(new)
         for copy in self.copies:
             done = self.folder / notes.RECORDS / "merged"
             try:
@@ -557,12 +611,35 @@ class _VaultNotes:
                 os.replace(copy, done / copy.name)
             except OSError:
                 pass
-        return now_seen
+        return self.now_seen
 
 
-def _keep_a_copy(memory_path: Path, local: dict | None, merged: dict, known: dict | None, told: set) -> str:
-    """Before facts leave this working copy that nobody forgot here, keep the file."""
+def _digest(text: str) -> str:
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _log_overruled(memory_path: Path, before: dict[str, object], after: dict[str, object], cks: list[str]) -> None:
+    path = memory_path.with_name(OVERRULED_NAME)
+    oldest = time.strftime("%Y-%m-%d", time.localtime(time.time() - KEEP_DAYS * 86400))
+    kept = [e for e in (_read_json(path) or {}).get("changes") or ()
+            if isinstance(e, dict) and str(e.get("when") or "") >= oldest]
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    kept += [{"when": now, "fact": ck, "was": before[ck], "now": after.get(ck)} for ck in cks]
+    _write_json(path, {"about": "Facts changed or removed by an edit in a note or by another computer. "
+                                f"Entries go after {KEEP_DAYS} days; delete this file to drop them now.",
+                       "changes": kept})
+
+
+def _keep_a_copy(memory_path: Path, local: dict | None, mine: dict, merged: dict,
+                 known: dict | None, told: set) -> str:
+    """Before facts change or leave that JARVIS was not told about here, keep the
+    old values, and the whole file when there are many."""
     after = flatten(merged)
+    before = {ck: rec.get("data") for ck, rec in mine.items() if not rec.get("deleted")} | flatten(local or {})
+    overruled = [ck for ck, v in before.items() if _is_fact(ck) and ck not in told
+                 and (ck not in after or mark(after[ck]) != mark(v))]
+    if overruled:
+        _log_overruled(memory_path, before, after, overruled)
     lost = [ck for ck, v in flatten(local or {}).items() if _is_fact(ck) and ck not in told
             and (ck not in after or (known is None and mark(after[ck]) != mark(v)))]
     if not lost or (known is not None and len(lost) <= MAX_AT_ONCE):
@@ -619,40 +696,45 @@ def sync(memory_path: Path, force: bool = False) -> bool:
                 state = {}
             # This machine's own file and the working copy must be read for
             # real: taken for empty, every fact would look new or forgotten.
-            mine = (_read_json(mine_path, strict=True) or {}).get("entries") or {}
+            own = _read_json(mine_path, strict=True) or {}
+            mine = own.get("entries") or {}
             local = _read_working_copy(memory_path)
             sources = _others(folder, me)
             if vault and not mine_path.exists():
                 old = sync_dir()            # the memory from before the vault, taken in once
                 sources += sorted(p for p in old.glob("*.json")
                                   if ".sync-conflict-" not in p.name) if old else []
-            others, complete = [], True
+            others, wrote, complete = [], [], True
             for p in sources:
                 try:
-                    entries = (_read_json(p, strict=True) or {}).get("entries")
+                    theirs = _read_json(p, strict=True) or {}
                 except _Unreadable:
                     complete = False          # take it in next time
                     continue
-                if isinstance(entries, dict):
-                    others.append(entries)
+                if isinstance(theirs.get("entries"), dict):
+                    others.append(theirs["entries"])
+                    wrote.append(theirs.get("wrote"))
 
             pages = _VaultNotes(vault / notes.FOLDER, state.get("notes") or {},
-                                not any(folder.glob("*.json"))) if vault else None
+                                not any(folder.glob("*.json")), own.get("wrote") or {}, wrote) if vault else None
             known = state["known"] if state else None
             records, changed = merge(mine, local, others, time.time(), known,
                                      pages.take_edits if pages else None, told)
             merged = unflatten(records)
-            _notice = _keep_a_copy(memory_path, local, merged, known, told) or (pages.notice if pages else "")
-            if changed or not mine_path.exists():
+            _notice = (_keep_a_copy(memory_path, local, mine, merged, known, told)
+                       or (pages.notice if pages else "") or _notice)
+            to_write = pages.prepare(records) if pages else False
+            if changed or to_write or not mine_path.exists():
                 _write_json(mine_path, {"machine": me, "version": 1,
                                         "written": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                                        "entries": records})
+                                        "entries": records,
+                                        **({"wrote": pages.wrote} if pages else {})})
             rewrote = False
             if local is None or flatten(merged) != flatten(local) or _order(merged) != _order(local):
                 _write_json(memory_path, merged)
                 rewrote = True
             new_state = {"folder": str(folder), "known": {ck: mark(v) for ck, v in flatten(merged).items()},
-                         "notes": pages.write(records) if pages else {}}
+                         "notes": pages.write() if pages else {}}
             if new_state != state:
                 _write_json(state_path, new_state)
             _last_sig = _signature(_files(memory_path, folder, vault)) if complete else None
