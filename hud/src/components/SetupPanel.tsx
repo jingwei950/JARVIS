@@ -19,7 +19,7 @@ export function registerSetupTab(id: SetupTab, label: string, render: () => Reac
 }
 
 function MemoryTab() {
-  const { items, shared, note, ready } = useHud((s) => s.memory);
+  const { items, shared, vault, note, ready } = useHud((s) => s.memory);
   const [filter, setFilter] = useState('');
   useEffect(() => { send({ type: 'memory.refresh' }); }, []);
   const f = filter.trim().toLowerCase();
@@ -28,7 +28,7 @@ function MemoryTab() {
     <>
       <div style={rowBox}>
         <span style={small}>
-          {items.length} STORED FACTS, NEWEST FIRST. {shared ? `SHARED WITH YOUR OTHER COMPUTERS THROUGH ${shared.toUpperCase()}.` : 'KEPT ONLY ON THIS COMPUTER (MEMORY/LONG_TERM.JSON).'}
+          {items.length} STORED FACTS, NEWEST FIRST. {vault ? `KEPT AS NOTES IN YOUR OBSIDIAN VAULT, WHERE YOU CAN EDIT THEM: ${shared.toUpperCase()}.` : shared ? `SHARED WITH YOUR OTHER COMPUTERS THROUGH ${shared.toUpperCase()}.` : 'KEPT ONLY ON THIS COMPUTER (MEMORY/LONG_TERM.JSON).'}
         </span>
         <input className="jv-input" value={filter} placeholder="Search what JARVIS remembers" onChange={(e) => setFilter(e.target.value)} aria-label="Search memory" />
         {note && <span style={{ ...small, color: 'var(--ink)' }}>{note}</span>}

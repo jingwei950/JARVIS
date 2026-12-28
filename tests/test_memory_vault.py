@@ -1,0 +1,327 @@
+"""JARVIS's facts: kept in the Obsidian vault, shared between computers, never wiped by another copy."""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from jarvis import compat
+
+compat.activate()       # puts lviii/ on the import path
+
+
+class Computer:
+    """One computer running JARVIS, with its own working copy. `sync` is one load or save."""
+
+    def __init__(self, ms, monkeypatch, name: str, home: Path, vault: Path | None, old: Path | None = None):
+        self.ms, self.mp, self.name, self.vault, self.old = ms, monkeypatch, name, vault, old
+        self.path = home / name / "memory" / "long_term.json"
+        self.path.parent.mkdir(parents=True)
+
+    def sync(self) -> None:
+        self.mp.setattr(self.ms, "vault_dir", lambda: (self.vault, self.vault is not None))
+        self.mp.setattr(self.ms, "sync_dir", lambda: self.old)
+        self.mp.setattr(self.ms, "machine_name", lambda: self.name.split("-")[0])
+        self.ms.sync(self.path, force=True)
+
+    def facts(self) -> dict[str, str]:
+        self.sync()
+        return {f"{c}/{k}": v["value"] for c, items in json.loads(self.path.read_text("utf-8")).items()
+                if isinstance(items, dict) for k, v in items.items()}
+
+    def put(self, **facts: str) -> None:
+        self.sync()
+        data = json.loads(self.path.read_text("utf-8"))
+        for ck, value in facts.items():
+            cat, key = ck.split("__")
+            data.setdefault(cat, {})[key] = {"value": value, "updated": "2026-12-28"}
+        self.path.write_text(json.dumps(data), "utf-8")
+        self.sync()
+
+    def drop(self, cat: str, key: str) -> None:
+        self.sync()
+        data = json.loads(self.path.read_text("utf-8"))
+        del data[cat][key]
+        self.path.write_text(json.dumps(data), "utf-8")
+        self.sync()
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Every look at the clock is a second later, and so is every file written."""
+    from memory import memory_sync as ms
+
+    class Clock:
+        now = 1_798_000_000.0
+
+        def tick(self) -> float:
+            self.now += 1
+            return self.now
+
+    c = Clock()
+    monkeypatch.setattr(ms.time, "time", c.tick)
+    real = ms._write_text
+
+    def write(path, text):
+        real(path, text)
+        t = c.tick()
+        os.utime(path, (t, t))
+
+    monkeypatch.setattr(ms, "_write_text", write)
+    return c
+
+
+@pytest.fixture
+def make(monkeypatch, tmp_path, clock):
+    from memory import memory_sync as ms
+
+    def _make(name, vault: Path | None = tmp_path / "vault", old=None):
+        if vault:
+            vault.mkdir(exist_ok=True)
+        return Computer(ms, monkeypatch, name, tmp_path, vault, old)
+
+    return _make
+
+
+def edit(clock, note: Path, change) -> None:
+    note.write_text(change(note.read_text("utf-8")), "utf-8")
+    t = clock.tick()
+    os.utime(note, (t, t))
+
+
+# --- the wipe of 28 December -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("in_vault", [True, False])
+def test_a_second_copy_with_no_memory_wipes_nothing(make, tmp_path, in_vault) -> None:
+    old = tmp_path / "old"
+    old.mkdir()
+    where = {"old": old} if in_vault else {"vault": None, "old": old}
+    real = make("Air", **where)
+    real.put(identity__name="Sam", notes__a="1", notes__b="2", preferences__c="3", projects__d="4")
+    fresh = make("Air-worktree", **where)          # same computer, same name, empty memory
+    assert len(fresh.facts()) == 5
+    assert len(real.facts()) == 5
+    assert len(make("PC", **where).facts()) == 5
+
+
+@pytest.mark.parametrize("content", [None, "{}", '{"identity": {"na'])
+def test_a_lost_or_damaged_memory_file_is_put_back(make, content) -> None:
+    pc = make("PC")
+    pc.put(identity__name="Sam", notes__a="1", notes__b="2", preferences__c="3")
+    if content is None:
+        pc.path.unlink()
+    else:
+        pc.path.write_text(content, "utf-8")
+    assert len(pc.facts()) == 4
+
+
+def test_a_forgotten_fact_stays_forgotten_everywhere(make) -> None:
+    pc, air = make("PC"), make("Air")
+    pc.put(notes__wifi="old", notes__keep="yes")
+    assert "notes/wifi" in air.facts()
+    air.drop("notes", "wifi")
+    assert pc.facts() == air.facts() == {"notes/keep": "yes"}
+    assert "Wifi" not in (pc.vault / "JARVIS" / "Notes.md").read_text("utf-8")
+
+
+# --- the vault --------------------------------------------------------------------------------------------
+
+def test_facts_move_from_the_old_folder_which_stays_as_it_was(make, tmp_path) -> None:
+    old = tmp_path / "old"
+    old.mkdir()
+    before = make("Air", vault=None, old=old)
+    before.put(identity__name="Sam", notes__gone="x")
+    before.drop("notes", "gone")
+    kept = {p.name: p.read_bytes() for p in old.iterdir()}
+
+    pc = make("PC", old=old)
+    pc.path.write_text(json.dumps({"notes": {"gone": {"value": "x", "updated": "2020-01-01"}}}), "utf-8")
+    assert pc.facts() == {"identity/name": "Sam"}
+    assert "- Name: Sam" in (pc.vault / "JARVIS" / "About me.md").read_text("utf-8")
+    assert {p.name: p.read_bytes() for p in old.iterdir()} == kept
+
+
+def test_edits_in_obsidian_count(make, clock) -> None:
+    pc, air = make("PC"), make("Air")
+    pc.put(preferences__favorite_browser="Chrome", preferences__drink="tea", preferences__pet="cat")
+    air.sync()
+    note = pc.vault / "JARVIS" / "Preferences.md"
+    edit(clock, note, lambda t: "My own words.\n\n" + t.replace("Chrome", "Dia").replace("- Drink: tea\n", "")
+         + "- Allergic to nuts\n- [ ] a checkbox is not a fact\n")
+    want = {"preferences/favorite_browser": "Dia", "preferences/pet": "cat",
+            "preferences/allergic_to_nuts": "Allergic to nuts"}
+    assert pc.facts() == want
+    assert air.facts() == want
+    text = note.read_text("utf-8")
+    assert text.startswith("My own words.") and "- [ ] a checkbox is not a fact" in text
+
+
+def test_a_new_value_goes_into_the_users_own_line(make, clock) -> None:
+    pc = make("PC")
+    pc.put(preferences__drink="tea")
+    note = pc.vault / "JARVIS" / "Preferences.md"
+    edit(clock, note, lambda t: t.replace("- Drink: tea", "* **Drink**: tea"))
+    pc.put(preferences__drink="coffee")
+    assert "* **Drink**: coffee" in note.read_text("utf-8")
+
+
+def test_a_fact_whose_note_has_not_arrived_yet_is_not_forgotten(make) -> None:
+    """The record can reach the other computer before the note does."""
+    pc, air = make("PC"), make("Air")
+    pc.put(notes__a="1")
+    air.sync()
+    note = pc.vault / "JARVIS" / "Notes.md"
+    stale, stamp = note.read_bytes(), note.stat().st_mtime
+    pc.put(notes__b="2")
+    note.write_bytes(stale)
+    os.utime(note, (stamp, stamp))
+    assert air.facts() == {"notes/a": "1", "notes/b": "2"}
+    assert pc.facts() == {"notes/a": "1", "notes/b": "2"}
+
+
+def test_a_deleted_note_is_written_again(make) -> None:
+    pc = make("PC")
+    pc.put(notes__a="1")
+    (pc.vault / "JARVIS" / "Notes.md").unlink()
+    assert pc.facts() == {"notes/a": "1"}
+    assert "- A: 1" in (pc.vault / "JARVIS" / "Notes.md").read_text("utf-8")
+
+
+def test_a_conflict_copy_is_merged_and_put_away(make, clock) -> None:
+    pc = make("PC")
+    pc.put(notes__a="1")
+    folder = pc.vault / "JARVIS"
+    copy = folder / "Notes.sync-conflict-20261228-190000-ABC.md"
+    copy.write_text("- A: 1\n- B: from the other computer\n", "utf-8")
+    t = clock.tick()
+    os.utime(copy, (t, t))
+    assert pc.facts() == {"notes/a": "1", "notes/b": "from the other computer"}
+    assert not copy.exists() and list(folder.glob("*conflict*")) == []
+
+
+def test_nothing_is_written_when_nothing_changed(make) -> None:
+    pc, air = make("PC"), make("Air")
+    pc.put(identity__name="Sam", notes__a="1")
+    air.sync()
+    pc.sync()
+    files = [p for p in pc.vault.rglob("*") if p.is_file()]
+    stamps = [p.stat().st_mtime_ns for p in files]
+    air.sync()
+    pc.sync()
+    assert [p.stat().st_mtime_ns for p in files] == stamps
+
+
+def test_a_missing_vault_keeps_the_memory_and_catches_up(make, monkeypatch) -> None:
+    from memory import memory_sync as ms
+    pc = make("PC")
+    pc.put(notes__a="1")
+    vault = pc.vault
+    monkeypatch.setattr(ms, "vault_dir", lambda: (None, True))
+    monkeypatch.setattr(ms, "switched_off", lambda: False)
+    data = json.loads(pc.path.read_text("utf-8"))
+    data["notes"]["b"] = {"value": "2", "updated": "2026-12-28"}
+    pc.path.write_text(json.dumps(data), "utf-8")
+    assert ms.sync(pc.path, force=True) is False
+    assert "vault can't be found" in ms.where()["note"]
+    pc.vault = vault
+    assert pc.facts() == {"notes/a": "1", "notes/b": "2"}
+
+
+def test_the_vault_is_found_on_windows(monkeypatch, tmp_path) -> None:
+    from memory import vault_notes as vn
+    (tmp_path / "Notes").mkdir()
+    cfg = tmp_path / "obsidian" / "obsidian.json"
+    cfg.parent.mkdir()
+    cfg.write_text(json.dumps({"vaults": {"1": {"path": str(tmp_path / "Notes"), "ts": 1, "open": True}}}))
+    monkeypatch.setattr(vn.sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    assert vn.detect_vault() == tmp_path / "Notes"
+
+
+def test_with_several_vaults_the_user_chooses(monkeypatch, tmp_path) -> None:
+    from memory import config_manager as cm
+    from memory import memory_sync as ms
+    from memory import vault_notes as vn
+    work, home = tmp_path / "Work", tmp_path / "Home"
+    work.mkdir()
+    home.mkdir()
+    saved: list[str] = []
+    monkeypatch.setattr(ms, "switched_off", lambda: False)
+    monkeypatch.setattr(ms, "sync_dir", lambda: None)
+    monkeypatch.setattr(vn, "vaults", lambda: [work, home])
+    monkeypatch.setattr(cm, "get_plugin_setting", lambda *a: "")
+    monkeypatch.setattr(cm, "get_memory_vault_dir", lambda: "")
+    monkeypatch.setattr(cm, "save_memory_vault_dir", saved.append)
+    assert ms.vault_dir() == (None, False) and saved == []
+    assert "2 Obsidian vaults" in ms.where()["note"]
+    (home / "JARVIS" / ".sync").mkdir(parents=True)     # the other computer's choice has synced over
+    assert ms.vault_dir() == (home, True) and saved == [str(home)]
+
+
+def test_tests_can_never_reach_the_real_memory() -> None:
+    from memory import memory_sync as ms
+    assert ms.switched_off() and ms.vault_dir() == (None, False) and ms.sync_dir() is None
+
+
+# --- what is worth remembering ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("said, cat, key, value", [
+    ("Could you turn on the fan for me?", "notes", "fan_status", "on"),
+    ("turn the fan speed to 5", "preferences", "fan_speed", "5"),
+    ("Right, now switch off the lamp.", "notes", "lamp_state", "User turned the lamp off"),
+    ("I want you to set the brightness to 20%", "preferences", "brightness", "20%"),
+    ("search for the latest news on Nvidia", "projects", "research_topic", "Nvidia news"),
+    ("What's the weather in Tokyo?", "wishes", "travel", "Tokyo"),
+    ("帮我打开风扇", "notes", "fan", "on"),
+    ("", "notes", "bedroom_light", "turned on"),
+])
+def test_throwaway_things_are_not_kept(said, cat, key, value) -> None:
+    from memory.saving import why_not
+    assert why_not(cat, key, value, said)
+
+
+@pytest.mark.parametrize("said, cat, key, value", [
+    ("I like the fan on low at night", "preferences", "fan_at_night", "low"),
+    ("Remember that the light means the fan's light", "notes", "light_meaning", "the fan's light"),
+    ("My sister is called Mei", "relationships", "sister_name", "Mei"),
+    ("I'm learning Angular from the basics", "projects", "learning", "Angular basics"),
+    ("Can you turn it down, I always want the volume low in the morning", "preferences", "morning_volume", "low"),
+    ("I live in Singapore", "identity", "city", "Singapore"),
+    ("we're moving house in March", "wishes", "moving", "House move in March"),
+    ("No, I mean Chu Lai, the home app", "notes", "chu_lai", "The user's home app"),
+    ("我喜欢晚上开小风扇", "preferences", "fan_at_night", "low"),
+    ("turn on the fan", "identity", "language", "English"),
+])
+def test_lasting_things_are_kept(said, cat, key, value) -> None:
+    from memory.saving import why_not
+    assert why_not(cat, key, value, said) == ""
+
+
+@pytest.fixture
+def store(monkeypatch, tmp_path):
+    from memory import memory_manager as mm
+    from memory import saving
+    monkeypatch.setattr(mm, "MEMORY_PATH", tmp_path / "long_term.json")
+    monkeypatch.setattr(saving, "_last", None)
+    return saving, mm
+
+
+def test_forget_that_takes_back_the_last_fact(store) -> None:
+    saving, mm = store
+    shown: list[str] = []
+    saving.save({"category": "preferences", "key": "drink", "value": "tea"}, "I like tea", shown.append)
+    saving.save({"category": "preferences", "key": "drink", "value": "coffee"}, "I like coffee", shown.append)
+    saving.save({"action": "forget"}, "forget that", shown.append)
+    assert mm.load_memory()["preferences"]["drink"]["value"] == "tea"
+    saving.save({"action": "forget", "key": "drink"}, "forget my drink", shown.append)
+    assert "drink" not in mm.load_memory()["preferences"]
+    assert shown == ["Remembered: Drink: tea", "Remembered: Drink: coffee", "Put back: Drink: tea",
+                     "Forgotten: drink"]
+    assert "Nothing was saved" in saving.save({"action": "forget"})
+
+
+def test_an_unknown_subject_goes_to_notes(store) -> None:
+    saving, mm = store
+    saving.save({"category": "music", "key": "Favourite Band", "value": "Muse"}, "My favourite band is Muse")
+    assert mm.load_memory()["notes"]["favourite_band"]["value"] == "Muse"

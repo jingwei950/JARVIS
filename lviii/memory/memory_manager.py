@@ -1,5 +1,7 @@
 import json
+import os
 import re
+import time
 from datetime import datetime
 from threading import Lock
 from pathlib import Path
@@ -12,6 +14,8 @@ try:
     from memory import memory_sync as _sync
 except Exception:                       # pragma: no cover
     class _sync:                         # noqa: N801
+        switched_off = staticmethod(lambda: True)
+
         @staticmethod
         def sync(*_a, **_k):
             return None
@@ -54,6 +58,22 @@ PROMPT_INDEX_CHARS = 420
 # Most entries any one category may contribute to the core block, so a person
 # with forty stored preferences still gets their sister into the prompt.
 PROMPT_MAX_PER_CATEGORY = 6
+
+def write_memory_file(memory: dict) -> None:
+    """Write the working copy through a temp file and one rename. Written in
+    place, a crash half-way left a file that reads as an empty memory."""
+    MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = MEMORY_PATH.with_name(MEMORY_PATH.name + ".tmp")
+    tmp.write_text(json.dumps(memory, indent=2, ensure_ascii=False), encoding="utf-8")
+    for attempt in range(20):
+        try:
+            os.replace(tmp, MEMORY_PATH)
+            return
+        except PermissionError:             # Windows: another program has it open
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
+
 
 def _empty_memory() -> dict:
     return {
@@ -133,12 +153,8 @@ def save_memory(memory: dict) -> None:
     if not isinstance(memory, dict):
         return
     memory = _trim_to_limit(memory)
-    MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
     with _lock:
-        MEMORY_PATH.write_text(
-            json.dumps(memory, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        write_memory_file(memory)
         _sync.sync(MEMORY_PATH, force=True)
 
 
@@ -461,11 +477,7 @@ def save_session_summary(summary: str, language: str = "") -> None:
     sessions.append(entry)
     memory["sessions"] = sessions[-_SESSION_MAX:]
     with _lock:
-        MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-        MEMORY_PATH.write_text(
-            json.dumps(memory, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        write_memory_file(memory)
         _sync.sync(MEMORY_PATH, force=True)
     print(f"[Memory] 📝 Session saved ({entry['date']}): {summary[:60]}…")
 
@@ -485,10 +497,7 @@ def pop_last_session() -> dict | None:
                 return None
             entry = sessions.pop()          # remove the last entry
             memory["sessions"] = sessions
-            MEMORY_PATH.write_text(
-                json.dumps(memory, indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
+            write_memory_file(memory)
             # The tombstone tells the other machines this briefing was given.
             _sync.sync(MEMORY_PATH, force=True)
             return entry

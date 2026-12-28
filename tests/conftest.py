@@ -1,4 +1,10 @@
+import os
+
 import pytest
+
+# Before anything imports the memory modules: a test run in a fresh checkout once joined the user's
+# real synced memory with an empty one of its own. Tests that need syncing switch it on in a temp folder.
+os.environ["JARVIS_MEMORY_SYNC"] = "off"
 
 
 @pytest.fixture(autouse=True)

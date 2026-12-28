@@ -51,7 +51,7 @@ from google import genai
 from google.genai import types
 from ui import JarvisUI
 from memory.memory_manager import (
-    load_memory, update_memory, format_memory_for_prompt,
+    load_memory, format_memory_for_prompt,
     save_session_summary, pop_last_session,
     search_memory, set_trim_notifier,
 )
@@ -549,13 +549,17 @@ TOOL_DECLARATIONS = [
     {
         "name": "save_memory",
         "description": (
-            "Save an important personal fact about the user to long-term memory. "
+            "Save a lasting personal fact about the user to long-term memory. "
             "Call this silently whenever the user STATES something about themselves "
             "or their life worth remembering: name, age, city, job, preferences, hobbies, "
             "relationships, projects, or future plans. A question they ask or a task they "
             "give is not such a fact, and neither is the conversation itself - a greeting, "
             "what was just asked, how it went. "
-            "Do NOT call for: weather, reminders, searches, or one-time commands. "
+            "Do NOT call for: weather, reminders, searches, one-time commands, or anything a "
+            "device just did (lights, fans, volume). 'I like the fan on low at night' is a fact; "
+            "'turn on the fan' is not. "
+            "When the user says 'forget that' about something remembered, call this with "
+            "action='forget': no key takes back the last fact saved, a key forgets that one. "
             "Do NOT announce that you are saving — just call it silently. "
             "Values must be in English regardless of the conversation language."
         ),
@@ -573,10 +577,11 @@ TOOL_DECLARATIONS = [
                         "notes — habits, schedule, anything else worth remembering"
                     )
                 },
+                "action": {"type": "STRING", "description": "save (default) | forget"},
                 "key":   {"type": "STRING", "description": "Short snake_case key (e.g. name, favorite_food, sister_name)"},
                 "value": {"type": "STRING", "description": "Concise value in English (e.g. Fatih, pizza, older sister)"},
             },
-            "required": ["category", "key", "value"]
+            "required": []
         }
     },
     {
@@ -770,6 +775,7 @@ class JarvisLive:
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
+        self._turn_said = ""      # the user's words in the turn being answered
         self._session_log: list[str] = []          # conversation turns for end-of-session summary
 
         self._enhanced_live = True  # proactive audio; auto-disabled if the server rejects it
@@ -1964,12 +1970,11 @@ class JarvisLive:
 
 
         if name == "save_memory":
-            category = args.get("category", "notes")
-            key      = args.get("key", "")
-            value    = args.get("value", "")
-            if key and value:
-                update_memory({category: {key: {"value": value}}})
-                print(f"[Memory] 💾 save_memory: {category}/{key} = {value}")
+            # What may be kept is decided there, not by the model alone.
+            from memory.saving import save as save_fact
+            saved = await asyncio.to_thread(
+                save_fact, args, self.__dict__.get("_turn_said", ""),
+                lambda line: self.ui.write_log(f"MEMORY: {line}"))
             if not self.ui.muted:
                 self.ui.set_state("LISTENING")
             return types.FunctionResponse(
@@ -1978,7 +1983,7 @@ class JarvisLive:
                 # more", and with proactive audio on it then stopped answering
                 # for the rest of the session. The tool's description already
                 # tells it not to announce the save.
-                response={"result": "ok"}
+                response={"result": saved}
             )
 
         loop   = asyncio.get_event_loop()
@@ -2491,11 +2496,13 @@ class JarvisLive:
                             txt = _clean_transcript(sc.input_transcription.text)
                             if txt:
                                 in_buf.append(txt)
+                                self._turn_said = " ".join(in_buf)
                                 self._last_user_speech = time.monotonic()
                                 self._last_heard = " ".join(in_buf)
                                 self._called_while_falling_asleep(self._last_heard)
 
                         if sc.turn_complete:
+                            self._turn_said = ""
                             self._hush_until = 0.0
                             self._spoke_this_turn = False
                             self._searched.clear()

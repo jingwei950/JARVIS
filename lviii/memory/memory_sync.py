@@ -19,18 +19,34 @@ HOW IT WORKS
     machine, wins. A tombstone is a change too, so a fact forgotten on one
     machine is not brought back by another that still had it.
 
-    memory/long_term.json stays exactly what it was: this machine's working
-    copy, which every other module reads and writes as before. sync() runs
-    whenever memory is loaded or saved. It notices what changed in the working
-    copy since the last sync (even changes made by code that writes the file
-    directly), stamps those, takes in newer changes from the other machines and
-    rewrites the working copy only if something arrived.
+    memory/long_term.json is this machine's working copy, which every other
+    module reads and writes. sync() runs whenever memory is loaded or saved. It
+    notices what changed in the working copy since the last sync (even changes
+    made by code that writes the file directly), stamps those, takes in newer
+    changes from the other machines and rewrites the working copy only if
+    something arrived.
+
+IN THE OBSIDIAN VAULT
+    With a vault on this machine, the files above live in <vault>/JARVIS/.sync
+    and the facts are also written as notes in <vault>/JARVIS, which the user
+    can edit (memory/vault_notes.py). A note is compared with what this machine
+    last saw in it, so only a line the user really changed or removed counts.
+    The older synced folder is read once, when a machine first joins the vault,
+    and is never written again: it stays as the backup.
+
+WHAT COUNTS AS FORGETTING
+    A fact is forgotten when it was in THIS working copy at the last sync and is
+    gone now. memory/sync_state.json, beside the working copy, holds that list.
+    A second copy of JARVIS on the same computer (a test run, a fresh checkout)
+    has no such list, so its empty memory takes the facts in instead of marking
+    all of them forgotten. JARVIS forgets one fact at a time, so when more than
+    MAX_FORGOTTEN are gone at once the file was lost, and they are put back.
 
     Clocks: "newest" is each machine's own clock. Computers that sync time over
     the network are within a second of each other, which is plenty for facts
     a person says out loud.
 
-WHERE THE FOLDER IS
+WHERE THE FOLDER IS (without a vault)
     The setting memory_sync_dir (config_manager.get_memory_sync_dir). Blank
     means find it: first the folder Syncthing on this machine shares under the
     ID "jarvis-memory", wherever it was accepted (Syncthing puts an accepted
@@ -41,6 +57,9 @@ WHERE THE FOLDER IS
         python -m memory.memory_sync --dir ~/Sync/JARVIS-memory
         python -m memory.memory_sync --status
         python -m memory.memory_sync --off
+
+    JARVIS_MEMORY_SYNC=off in the environment switches all of this off, vault
+    included. Tests and trial runs must set it.
 """
 from __future__ import annotations
 
@@ -54,11 +73,15 @@ import threading
 import time
 from pathlib import Path
 
+from memory import vault_notes as notes
+
 DEFAULT_DIR = Path.home() / "Sync" / "JARVIS-memory"
 SYNCTHING_FOLDER_ID = "jarvis-memory"
 _FALLBACK_DIRS = (DEFAULT_DIR, Path.home() / "JARVIS memory", Path.home() / "JARVIS-memory")
 TOMBSTONE_DAYS = 180          # a forgotten fact's tombstone outlives any offline laptop
 _LIST_PREFIX = "#"            # entry key for an item of a list category: "sessions/#<hash>"
+MAX_FORGOTTEN = 3             # more facts than this gone at once is a lost file, not forgetting
+STATE_NAME = "sync_state.json"
 _WHOLE = "*"                  # entry key for a category that is neither dict nor list
 
 _lock = threading.RLock()
@@ -117,8 +140,64 @@ def _find_dir() -> Path | None:
     return path
 
 
+def switched_off() -> bool:
+    if os.environ.get("JARVIS_MEMORY_SYNC", "").strip().lower() == "off":
+        return True
+    try:
+        from memory.config_manager import get_memory_sync_dir
+        return get_memory_sync_dir() == "off"
+    except Exception:
+        return False
+
+
+def vault_dir() -> tuple[Path | None, bool]:
+    """(the user's vault, whether one was chosen). The vault is remembered once
+    found, so opening another vault in Obsidian does not move the memory; a
+    chosen vault that is missing gives (None, True)."""
+    if switched_off():
+        return None, False
+    try:
+        from memory.config_manager import (
+            get_memory_vault_dir, get_plugin_setting, save_memory_vault_dir)
+        chosen = str(get_plugin_setting("obsidian_vault", "vault_path", "") or "").strip()
+        chosen = chosen or get_memory_vault_dir()
+    except Exception:
+        return None, False
+    if chosen:
+        path = Path(chosen).expanduser()
+        return (path if path.is_dir() else None), True
+    path = notes.memory_vault(notes.vaults())
+    if path is not None:
+        save_memory_vault_dir(str(path))
+    return path, path is not None
+
+
+def where() -> dict[str, str]:
+    """Where the facts are kept, for the HUD and the console."""
+    vault, chosen = vault_dir()
+    if vault is not None:
+        return {"kind": "vault", "path": str(vault / notes.FOLDER), "note": ""}
+    if switched_off():
+        return {"kind": "local", "path": "", "note": ""}
+    if chosen:
+        return {"kind": "local", "path": "",
+                "note": "Your Obsidian vault can't be found, so JARVIS is using the memory on this computer. "
+                        "It goes into the vault when the vault is back."}
+    folder = sync_dir()
+    several = notes.vaults()
+    if several:
+        note = (f"You have {len(several)} Obsidian vaults, so JARVIS is still using its old memory. Put the folder "
+                "of the one to use in the Obsidian plugin's settings, the same vault on every computer.")
+        return {"kind": "folder" if folder else "local", "path": str(folder or ""), "note": note}
+    return {"kind": "folder" if folder else "local", "path": str(folder or ""),
+            "note": "No Obsidian vault found, so JARVIS is still using its old memory. Set the vault's folder "
+                    "in the Obsidian plugin's settings."}
+
+
 def sync_dir() -> Path | None:
-    """The synced folder, or None when this machine does not sync."""
+    """The synced folder used without a vault, or None when there is none."""
+    if switched_off():
+        return None
     try:
         from memory.config_manager import get_memory_sync_dir
         configured = get_memory_sync_dir()
@@ -210,7 +289,7 @@ def _read_json(path: Path, strict: bool = False) -> dict | None:
             last = e
             time.sleep(0.05 * (attempt + 1))
     if strict:
-        raise _Unreadable(f"{path.name}: {last}")
+        raise _Unreadable(f"{path.name}: {last}") from last
     return None
 
 
@@ -219,9 +298,26 @@ def _write_json(path: Path, data: dict) -> None:
     tool ever reads half a file. The folder's .stignore skips *.tmp. On Windows
     the rename fails while another program has the file open, so it is retried
     for about a second before giving up."""
+    _write_text(path, json.dumps(data, indent=1, ensure_ascii=False))
+
+
+def _read_working_copy(path: Path) -> dict | None:
+    """The working copy, or None when it is missing or damaged. A damaged one is
+    set aside, never mistaken for a memory with nothing in it."""
+    try:
+        return _read_json(path, strict=True)
+    except _Unreadable as e:
+        if not isinstance(e.__cause__, ValueError):
+            raise                             # held by another program: next time
+        print(f"[MemorySync] ⚠️ {path.name} is damaged; kept as {path.stem}.damaged.json")
+        os.replace(path, path.with_name(f"{path.stem}.damaged.json"))
+        return None
+
+
+def _write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+    tmp.write_bytes(text.encode("utf-8"))
     for attempt in range(20):
         try:
             os.replace(tmp, path)
@@ -239,9 +335,9 @@ def _others(folder: Path, me: str) -> list[Path]:
             if p.stem != me and ".sync-conflict-" not in p.name and " (" not in p.name]
 
 
-def _signature(memory_path: Path, folder: Path) -> tuple:
+def _signature(files: list[Path]) -> tuple:
     stamps = []
-    for p in [memory_path, *sorted(folder.glob("*.json"))]:
+    for p in files:
         try:
             st = p.stat()
             stamps.append((p.name, st.st_mtime_ns, st.st_size))
@@ -252,39 +348,56 @@ def _signature(memory_path: Path, folder: Path) -> tuple:
 
 # ── The sync itself ───────────────────────────────────────────────────────────
 
-def merge(mine: dict[str, dict], local: dict, others: list[dict], now: float) -> tuple[dict, bool]:
+def merge(mine: dict[str, dict], local: dict | None, others: list[dict], now: float,
+          known: set[str] | None = None, edits=None) -> tuple[dict, bool]:
     """Pure merge step, kept free of files so it can be tested.
 
     mine    — this machine's records from its last sync
-    local   — the working copy as it is now (memory dict)
+    local   — the working copy as it is now, or None when it is missing or broken
     others  — the other machines' records
+    known   — the facts that were in this working copy at its last sync, or None
+              when this copy has never synced
+    edits   — called with the records to put the user's own edits in; returns
+              whether it changed any
     Returns (records, changed)."""
     records = {ck: dict(rec) for ck, rec in mine.items() if isinstance(rec, dict)}
     changed = False
-    # A machine joining for the first time has never synced, so "changed since
-    # the last sync" means nothing for it. Its facts are dated by when they were
-    # saved instead of now — otherwise a laptop that sat in a drawer would bring
-    # back every fact the others have since changed or forgotten.
-    first_join = not records
 
-    # 1. What changed here since the last sync gets stamped now.
-    flat = flatten(local)
+    # 1. What changed here since the last sync gets stamped now. For a copy that
+    # has never synced "since the last sync" means nothing: its facts are dated
+    # by when they were saved, or a laptop that sat in a drawer would bring back
+    # every fact the others have since changed or forgotten.
+    flat = flatten(local or {})
     for ck, value in flat.items():
         rec = records.get(ck)
         if rec is None or rec.get("deleted") or rec.get("data") != value:
-            new = {"ts": _saved_ts(value) if first_join else now, "data": value}
+            ts = _saved_ts(value) if known is None else now
+            if known is None and rec is not None and rec.get("ts", 0) >= ts:
+                continue
+            new = {"ts": ts, "data": value}
             if rec is not None and "born" in rec and not rec.get("deleted"):
                 new["born"] = rec["born"]
             elif ck.partition("/")[2].startswith(_LIST_PREFIX):
                 new["born"] = now
             records[ck] = new
             changed = True
-    for ck, rec in list(records.items()):
-        if not rec.get("deleted") and ck not in flat:
-            records[ck] = {"ts": now, "deleted": True}
-            changed = True
+    if local is not None and known:
+        gone = [ck for ck, rec in records.items()
+                if not rec.get("deleted") and ck in known and ck not in flat]
+        facts = [ck for ck in gone if not ck.partition("/")[2].startswith(_LIST_PREFIX)]
+        if len(facts) > MAX_FORGOTTEN:
+            print(f"[MemorySync] ⚠️ {len(facts)} facts vanished from this computer's copy at once. "
+                  "That is a lost file, not forgetting, so they are put back.")
+        else:
+            for ck in gone:
+                records[ck] = {"ts": now, "deleted": True}
+                changed = True
 
-    # 2. Newer changes from other machines win, fact by fact.
+    # 2. The user's own edits in the vault.
+    if edits is not None and edits(records):
+        changed = True
+
+    # 3. Newer changes from other machines win, fact by fact.
     for theirs in others:
         for ck, rec in theirs.items():
             if not isinstance(rec, dict) or not isinstance(rec.get("ts"), (int, float)):
@@ -294,7 +407,7 @@ def merge(mine: dict[str, dict], local: dict, others: list[dict], now: float) ->
                 records[ck] = dict(rec)
                 changed = True
 
-    # 3. Old tombstones are dropped once every machine has surely seen them.
+    # 4. Old tombstones are dropped once every machine has surely seen them.
     cutoff = now - TOMBSTONE_DAYS * 86400
     for ck in [ck for ck, r in records.items() if r.get("deleted") and r.get("ts", 0) < cutoff]:
         del records[ck]
@@ -314,27 +427,139 @@ def _saved_ts(value) -> float:
     return 0.0
 
 
+class _VaultNotes:
+    """The notes in <vault>/JARVIS during one sync: what the user changed in them
+    since `seen` (what this machine last read there), and writing them back."""
+
+    def __init__(self, folder: Path, seen: dict[str, dict[str, str]]):
+        self.folder, self.seen = folder, seen
+        self.text: dict[str, tuple[str | None, int]] = {}      # category -> (text, mtime)
+        self.copies: list[Path] = []                           # conflict copies taken in
+        for cat, title in notes.NOTES.items():
+            path = folder / f"{title}.md"
+            try:
+                stamp = path.stat().st_mtime_ns
+                self.text[cat] = (path.read_bytes().decode("utf-8"), stamp)
+            except FileNotFoundError:
+                self.text[cat] = (None, 0)
+            except (OSError, UnicodeDecodeError) as e:
+                print(f"[MemorySync] ⚠️ {path.name} could not be read, so it is left alone: {e}")
+
+    @staticmethod
+    def _names(records: dict[str, dict], cat: str) -> dict[str, str]:
+        """How a key reads in a note -> the key it is stored under."""
+        return {notes.slug(k): k for c, _, k in (ck.partition("/") for ck in records)
+                if c == cat and not k.startswith(_LIST_PREFIX)}
+
+    def take_edits(self, records: dict[str, dict]) -> bool:
+        changed = False
+        for cat, (text, stamp) in self.text.items():
+            # A note that is missing or blank was not edited: it is written again.
+            if text is not None and text.strip():
+                changed |= self._take(records, cat, notes.parse(text), stamp / 1e9, True)
+        for cat, title in notes.NOTES.items():
+            for copy in self.folder.glob(f"{title}.sync-conflict-*.md"):
+                try:
+                    found = notes.parse(copy.read_bytes().decode("utf-8"))
+                    when = copy.stat().st_mtime
+                except (OSError, UnicodeDecodeError):
+                    continue
+                changed |= self._take(records, cat, found, when, False)
+                self.copies.append(copy)
+        return changed
+
+    def _take(self, records, cat, found, when, whole) -> bool:
+        changed = False
+        names, seen = self._names(records, cat), self.seen.get(cat) or {}
+        day = time.strftime("%Y-%m-%d", time.localtime(when))
+        for key, value in found.items():
+            ck = f"{cat}/{names.get(key, key)}"
+            rec = records.get(ck) or {}
+            same = not rec.get("deleted") and notes.flat_value(rec.get("data")) == value
+            if value != seen.get(key) and not same and when > rec.get("ts", 0):
+                records[ck] = {"ts": when, "data": {"value": value, "updated": day}}
+                changed = True
+        for key in (seen if whole else ()):
+            ck = f"{cat}/{names.get(key, key)}"
+            rec = records.get(ck)
+            if key not in found and rec and not rec.get("deleted") and when > rec.get("ts", 0):
+                records[ck] = {"ts": when, "deleted": True}
+                changed = True
+        return changed
+
+    def write(self, records: dict[str, dict]) -> dict[str, dict[str, str]]:
+        """Bring the notes up to date and return what is in them now."""
+        now_seen = dict(self.seen)
+        for cat, (text, stamp) in self.text.items():
+            facts, gone = {}, set()
+            mine = [(ck.partition("/")[2], r) for ck, r in records.items() if ck.partition("/")[0] == cat]
+            for key, rec in sorted(mine, key=lambda x: (x[1].get("ts", 0), x[0])):
+                if rec.get("deleted"):
+                    gone.add(notes.slug(key))
+                elif notes.is_fact(cat, key, rec.get("data")):
+                    facts[notes.slug(key)] = notes.flat_value(rec["data"])
+            gone -= set(facts)
+            if text is None and not facts:
+                now_seen.pop(cat, None)
+                continue
+            path = self.folder / f"{notes.NOTES[cat]}.md"
+            new = notes.render(text, notes.NOTES[cat], facts, gone)
+            if new != text:
+                try:
+                    if (path.stat().st_mtime_ns if path.exists() else 0) != stamp:
+                        continue            # the user is typing in it: next time
+                    _write_text(path, new)
+                except OSError as e:
+                    print(f"[MemorySync] ⚠️ {path.name} could not be written: {e}")
+                    continue
+            now_seen[cat] = notes.parse(new)
+        for copy in self.copies:
+            done = self.folder / notes.RECORDS / "merged"
+            try:
+                done.mkdir(parents=True, exist_ok=True)
+                os.replace(copy, done / copy.name)
+            except OSError:
+                pass
+        return now_seen
+
+
+def _files(memory_path: Path, folder: Path, vault: Path | None) -> list[Path]:
+    out = [memory_path, *sorted(folder.glob("*.json"))]
+    return out + (sorted((vault / notes.FOLDER).glob("*.md")) if vault else [])
+
+
 def sync(memory_path: Path, force: bool = False) -> bool:
-    """Bring the working copy and this machine's file in the synced folder up
-    to date. Returns True if the working copy was rewritten. Never raises: a
+    """Bring the working copy, this machine's records and the notes in the vault
+    up to date. Returns True if the working copy was rewritten. Never raises: a
     sync problem must not stop the assistant remembering on this machine."""
     global _last_sig
-    folder = sync_dir()
+    vault, chosen = vault_dir()
+    folder = vault / notes.FOLDER / notes.RECORDS if vault else None if chosen else sync_dir()
     if folder is None:
         return False
     with _lock:
         try:
-            sig = _signature(memory_path, folder)
+            sig = _signature(_files(memory_path, folder, vault))
             if not force and sig == _last_sig:
                 return False
+            folder.mkdir(parents=True, exist_ok=True)
             me = machine_name()
             mine_path = folder / f"{me}.json"
+            state_path = memory_path.with_name(STATE_NAME)
+            state = _read_json(state_path) or {}
+            if state.get("folder") != str(folder) or not isinstance(state.get("known"), list):
+                state = {}
             # This machine's own file and the working copy must be read for
             # real: taken for empty, every fact would look new or forgotten.
             mine = (_read_json(mine_path, strict=True) or {}).get("entries") or {}
-            local = _read_json(memory_path, strict=True) or {}
+            local = _read_working_copy(memory_path)
+            sources = _others(folder, me)
+            if vault and not mine_path.exists():
+                old = sync_dir()            # the memory from before the vault, taken in once
+                sources += sorted(p for p in old.glob("*.json")
+                                  if ".sync-conflict-" not in p.name) if old else []
             others, complete = [], True
-            for p in _others(folder, me):
+            for p in sources:
                 try:
                     entries = (_read_json(p, strict=True) or {}).get("entries")
                 except _Unreadable:
@@ -343,17 +568,24 @@ def sync(memory_path: Path, force: bool = False) -> bool:
                 if isinstance(entries, dict):
                     others.append(entries)
 
-            records, changed = merge(mine, local, others, time.time())
+            pages = _VaultNotes(vault / notes.FOLDER, state.get("notes") or {}) if vault else None
+            known = set(state["known"]) if state else None
+            records, changed = merge(mine, local, others, time.time(), known,
+                                     pages.take_edits if pages else None)
             if changed or not mine_path.exists():
                 _write_json(mine_path, {"machine": me, "version": 1,
                                         "written": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                                         "entries": records})
             merged = unflatten(records)
             rewrote = False
-            if flatten(merged) != flatten(local) or _order(merged) != _order(local):
+            if local is None or flatten(merged) != flatten(local) or _order(merged) != _order(local):
                 _write_json(memory_path, merged)
                 rewrote = True
-            _last_sig = _signature(memory_path, folder) if complete else None
+            new_state = {"folder": str(folder), "known": sorted(flatten(merged)),
+                         "notes": pages.write(records) if pages else {}}
+            if new_state != state:
+                _write_json(state_path, new_state)
+            _last_sig = _signature(_files(memory_path, folder, vault)) if complete else None
             return rewrote
         except Exception as e:
             print(f"[MemorySync] ⚠️ sync failed: {e}")
@@ -365,7 +597,10 @@ def _order(memory: dict) -> dict:
 
 
 def status(memory_path: Path) -> str:
-    folder = sync_dir()
+    vault, chosen = vault_dir()
+    folder = vault / notes.FOLDER / notes.RECORDS if vault else None if chosen else sync_dir()
+    if folder is None and (chosen or switched_off()):
+        return where()["note"] or "Memory sync is switched off on this machine."
     if folder is None:
         from memory.config_manager import get_memory_sync_dir
         if get_memory_sync_dir() == "off":
@@ -401,7 +636,7 @@ def _main(argv: list[str]) -> int:
         folder.mkdir(parents=True, exist_ok=True)
         save_memory_sync_dir(str(folder))
     if a.dir or a.off or a.status or not argv:
-        if sync_dir() is not None:
+        if not switched_off():
             sync(MEMORY_PATH, force=True)
         print(status(MEMORY_PATH))
     return 0

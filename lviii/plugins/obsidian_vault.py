@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import datetime as _dt
 import difflib
-import json
 import os
 import re
 import time
@@ -100,7 +99,6 @@ PLUGIN_SETTINGS = {
     "action": {"label": "TEST VAULT", "run": lambda values: _test(values)},
 }
 
-_OBSIDIAN_JSON = Path.home() / "Library" / "Application Support" / "obsidian" / "obsidian.json"
 _SKIP_DIRS = {".obsidian", ".trash", ".git", "node_modules"}
 _MAX_FILE_BYTES = 1_000_000      # skip anything bigger when searching
 _READ_LIMIT = 6000               # characters handed back to the model from one note
@@ -119,18 +117,8 @@ def _settings() -> dict:
 
 def _detect_vault() -> Path | None:
     """The vault Obsidian has open, else the one it opened most recently."""
-    try:
-        data = json.loads(_OBSIDIAN_JSON.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-    vaults = [v for v in (data.get("vaults") or {}).values()
-              if isinstance(v, dict) and v.get("path")]
-    vaults.sort(key=lambda v: (bool(v.get("open")), v.get("ts", 0)), reverse=True)
-    for v in vaults:
-        p = Path(v["path"]).expanduser()
-        if p.is_dir():
-            return p
-    return None
+    from memory.vault_notes import detect_vault
+    return detect_vault()
 
 
 def _vault(settings: dict | None = None) -> Path | None:

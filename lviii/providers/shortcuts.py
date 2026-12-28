@@ -12,6 +12,9 @@ WHAT IS LEARNED, AND WHAT IS NOT
     Only tools in SHORTCUT_TOOLS, whose results are short sentences meant to be
     said (the home devices). Only when the model answered the sentence with ONE
     call in its first round, and the result was not a question or a failure.
+    Only when the same words did the same thing TWICE: saved after one success, a
+    misheard sentence became a command, and "try it again" turned the fan on. And
+    only when the sentence names what it is about, never "that" or "it again".
     Matching is exact on the tidied sentence, never fuzzy: "turn on the fan" and
     "turn off the fan" differ by one word, and a near match must not flip one
     into the other.
@@ -38,6 +41,13 @@ _LEADING = ("hey", "hi", "ok", "okay", "yo", "jarvis", "javis", "jervis", "jarva
             "please", "can", "could", "would", "will", "you", "u", "kindly", "just")
 _ANYWHERE = {"please", "sir", "jarvis", "javis"}
 _TRAILING = ("for", "me", "please", "now", "thanks", "thank", "you", "jarvis", "javis")
+
+# Words that lean on an earlier sentence, so they mean something else next time.
+_VAGUE = frozenset({"it", "that", "this", "them", "those", "these", "again", "same", "another",
+                    "different", "back", "more", "less", "instead", "one"})
+# What a device kind may be called out loud.
+_CALLED = {"light": ("light", "lamp"), "lamp": ("lamp", "light")}
+_ONCE_MAX, _ONCE_DAYS = 50, 14      # sentences heard once and still waiting for a second time
 
 # A result that asks something back or reports a failure is not a success.
 _NOT_OK = re.compile(
@@ -98,12 +108,25 @@ def is_command(tool: str, args: dict) -> bool:
     return check(args) if check else not _is_read(args)
 
 
+def is_clear(key: str, args: dict) -> bool:
+    """Does the sentence stand on its own and name the thing the call is about?"""
+    words = key.split()
+    if _VAGUE & set(words):
+        return False
+    # "the fan's light" is a setting of the fan, so its own name counts as well.
+    names = [str(args.get(k) or "") for k in ("kind", "device")]
+    names = [w for n in names for w in re.split(r"[\W_]+", n.lower()) if len(w) > 2]
+    names = [c for n in names for c in _CALLED.get(n.rstrip("s"), (n.rstrip("s"),))]
+    return not names or any(w.startswith(n) for n in names for w in words)
+
+
 class ShortcutBook:
     def __init__(self, path: Path | None, tools: frozenset[str] = SHORTCUT_TOOLS):
         self.path = Path(path) if path else None
         self.tools = tools
         self._lock = threading.Lock()
         self._book: dict[str, dict[str, Any]] = {}
+        self._once: dict[str, dict[str, Any]] = {}
         self._load()
 
     # ── storage ──────────────────────────────────────────────────────────────
@@ -119,6 +142,14 @@ class ShortcutBook:
                 self._book = {k: v for k, v in book.items()
                               if isinstance(v, dict) and v.get("tool") in self.tools
                               and is_command(str(v["tool"]), dict(v.get("args") or {}))}
+                once = data.get("once")
+                self._once = dict(once) if isinstance(once, dict) else {}
+                if data.get("version") == 1:
+                    # Version 1 saved after a single success. Keep what proved
+                    # itself by being used again.
+                    self._book = {k: v for k, v in self._book.items()
+                                  if int(v.get("uses") or 0) > 0 and is_clear(k, v.get("args") or {})}
+                    self._save()
         except Exception:
             self._book = {}
 
@@ -128,7 +159,7 @@ class ShortcutBook:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"version": 1, "shortcuts": self._book},
+            tmp.write_text(json.dumps({"version": 2, "shortcuts": self._book, "once": self._once},
                                       ensure_ascii=False, indent=1), encoding="utf-8")
             tmp.replace(self.path)
         except Exception:
@@ -151,6 +182,8 @@ class ShortcutBook:
         return tool, args
 
     def learn(self, text: str, tool: str, args: dict) -> bool:
+        """Note that this sentence made this call and it worked. True when that
+        made it a shortcut, which takes the same words and the same call twice."""
         key = tidy(text)
         # One or two words ("fan", "lights off") are too little to be sure what
         # was meant: leave those to the model.
@@ -159,9 +192,18 @@ class ShortcutBook:
         # Only commands. A status read answers "is the fan on?", and the same call
         # made for "turn the fan's light on" (a model that misread it) would
         # otherwise become a shortcut that never changes anything.
-        if not is_command(tool, args):
+        if not is_command(tool, args) or not is_clear(key, dict(args or {})):
             return False
         with self._lock:
+            before = self._once.pop(key, None)
+            if not (isinstance(before, dict) and before.get("tool") == tool
+                    and before.get("args") == dict(args or {})):
+                oldest = time.strftime("%Y-%m-%d", time.localtime(time.time() - _ONCE_DAYS * 86400))
+                self._once = {k: v for k, v in list(self._once.items())[-(_ONCE_MAX - 1):]
+                              if isinstance(v, dict) and str(v.get("on") or "") >= oldest}
+                self._once[key] = {"tool": tool, "args": dict(args or {}), "on": time.strftime("%Y-%m-%d")}
+                self._save()
+                return False
             self._book[key] = {"tool": tool, "args": dict(args or {}), "uses": 0,
                                "learned": time.strftime("%Y-%m-%d %H:%M"),
                                "said": str(text).strip()}

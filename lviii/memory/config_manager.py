@@ -833,6 +833,19 @@ def save_memory_sync_dir(path: str) -> None:
     _write_config(data)
 
 
+def get_memory_vault_dir() -> str:
+    """The Obsidian vault the memory lives in. "" = not chosen yet."""
+    return str(load_api_keys().get("memory_vault_dir", "") or "").strip()
+
+
+@_locked
+def save_memory_vault_dir(path: str) -> None:
+    ensure_config_dir()
+    data = _read_for_write()
+    data["memory_vault_dir"] = str(path or "").strip()
+    _write_config(data)
+
+
 def get_memory_sync_machine() -> str:
     """This machine's name in the synced folder. "" = its host name."""
     return str(load_api_keys().get("memory_sync_machine", "") or "").strip()
