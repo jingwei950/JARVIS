@@ -34,6 +34,8 @@ export interface HudStore {
   memory: { items: MemoryItem[]; shared: string; note: string; ready: boolean };
   tasks: { ready: boolean; items: TaskItem[]; open: string };
   board: Board | null;        // the coding agent's job, a quiz or a document review
+  closedRuns: string[];       // jobs whose board was closed: their next step doesn't open it again
+  wakeWord: boolean;          // asleep, and something is listening for "Hey Jarvis"
   player: PlayerInfo | null;  // a video or picture JARVIS put on the display
   playerCmd: PlayerCmd | null;
   confirm: { id: string; question: string } | null;
@@ -75,6 +77,8 @@ export const useHud = create<HudStore>((set, get) => ({
   focus: NO_FOCUS,
   player: null,
   board: null,
+  closedRuns: [],
+  wakeWord: false,
   tasks: { ready: false, items: [], open: '' },
   memory: { items: [], shared: '', note: '', ready: false },
   prefs: null,
@@ -109,7 +113,7 @@ export const useHud = create<HudStore>((set, get) => ({
         return;
       }
       case 'state': {
-        const patch: Partial<HudStore> = { state: e.state, muted: e.muted };
+        const patch: Partial<HudStore> = { state: e.state, muted: e.muted, wakeWord: e.reason === 'wake word' };
         if (e.state === 'listening' && get().state !== 'listening') { patch.heard = ''; patch.heardFinal = false; }
         if (e.state === 'standby') { patch.heard = ''; }
         // Going to sleep puts the HUD back to its resting state: widgets and progress card go.
@@ -176,6 +180,12 @@ export const useHud = create<HudStore>((set, get) => ({
           setTimeout(() => { if (get().closing) set({ cards: [], closing: false }); }, 240);
         }
         return;
+      case 'hud.close': {
+        const left = get().cards.filter((c) => !c.id || !e.ids.includes(c.id));
+        if (!left.length) get().apply({ type: 'hud.clear' });
+        else set({ cards: left });
+        return;
+      }
       case 'hud.media':
         if (e.kind === 'camera') {
           // The camera fills the screen: the widgets and any open panel make way for it first.
@@ -211,6 +221,10 @@ export const useHud = create<HudStore>((set, get) => ({
         return;
       case 'hud.board': {
         const cur = get().board;
+        const job = e.claude || e.hermes || e.code;
+        if (!e.kind && e.run) set({ closedRuns: [...get().closedRuns, e.run].slice(-20) });
+        // A closed board stays closed, unless Hermes is waiting for a yes or no.
+        if (job?.run && get().closedRuns.includes(job.run) && !e.hermes?.approval) return;
         if (!e.kind) { if (!e.closed || cur?.kind === e.closed) set({ board: null }); return; }
         if (e.kind === 'code' && e.code) set({ board: { kind: 'code', code: e.code } });
         if (e.kind === 'quiz' && e.quiz) set({ board: { kind: 'quiz', quiz: e.quiz } });

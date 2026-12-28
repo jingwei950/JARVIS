@@ -86,7 +86,8 @@ export type ServerEvent =
   | { type: 'hud.task'; title: string; step?: string; progress: number; sources?: number; source?: string; elapsed?: number; done?: boolean }
   | { type: 'hud.media'; kind: string; open?: boolean; source?: string; [k: string]: unknown }
   | { type: 'hud.clear' }
-  | { type: 'hud.board'; kind: '' | 'code' | 'quiz' | 'review' | 'claude' | 'hermes'; closed?: string; code?: CodeJob; quiz?: QuizInfo; review?: ReviewInfo; claude?: ClaudeJob; hermes?: HermesJob }
+  | { type: 'hud.close'; ids: string[] }
+  | { type: 'hud.board'; kind: '' | 'code' | 'quiz' | 'review' | 'claude' | 'hermes'; closed?: string; run?: string; code?: CodeJob; quiz?: QuizInfo; review?: ReviewInfo; claude?: ClaudeJob; hermes?: HermesJob }
   | { type: 'prefs' } & Prefs
   | { type: 'voice' } & VoiceInfo
   | { type: 'phone'; ready: boolean; url?: string; key?: string; qr?: string; expires?: number; note?: string }
@@ -127,7 +128,8 @@ export type Command =
   | { type: 'ptt.down' } | { type: 'ptt.up' }
   | { type: 'camera.toggle' } | { type: 'camera.select'; name: string }
   | { type: 'hud.hold' }
-  | { type: 'hud.shown'; ids: string[] }
+  | { type: 'hud.shown'; ids: string[]; more: number }
+  | { type: 'board.closed'; kind: string; run: string }
   | { type: 'hud.open'; id: string }
   | { type: 'hud.collapse'; id: string }
   | { type: 'home.change'; room?: string; kind?: string; device?: string; power?: boolean; target?: number }
@@ -163,6 +165,7 @@ export interface PlayerInfo { open: boolean; media: 'video' | 'image'; src: stri
 export interface PlayerCmd { n: number; cmd: 'mute' | 'seek' | 'pause'; muted?: boolean; seconds?: number; relative?: boolean; paused?: boolean }
 
 export interface CodeJob {
+  run?: string;
   title: string; status: string; phases: string[]; finished: boolean; seconds: number; request: string; summary: string;
   files: { path: string; state: string; new: boolean; what: string }[]; steps: { t: number; msg: string }[];
 }
@@ -176,6 +179,7 @@ export interface ReviewInfo {
 }
 /** Claude thinking a job through (lviii/actions/ask_claude.py): its steps and its answer as it streams. */
 export interface ClaudeJob {
+  run?: string;
   title: string; status: string; finished: boolean; seconds: number; brief: string; camera: boolean; text: string;
   steps: { t: number; msg: string }[];
 }

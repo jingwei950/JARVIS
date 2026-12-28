@@ -17,10 +17,12 @@ CPU. The pretrained wake phrase used here is "Hey Jarvis".
 """
 from __future__ import annotations
 
+import importlib
 import queue
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -28,6 +30,8 @@ from typing import Callable
 WAKE_MODEL = "hey_jarvis"
 # Score in [0,1]; above this counts as a detection. Tunable per environment.
 DEFAULT_THRESHOLD = 0.5
+# Above this it is worth a line on the console, so a "Hey Jarvis" that did nothing can be explained.
+NEARLY = 0.2
 # Mic frames arrive at 16 kHz int16; this is just the detector's input rate.
 SAMPLE_RATE = 16000
 
@@ -82,7 +86,9 @@ def install_and_download(logger: Callable[[str], None] = print,
             r = subprocess.run(
                 [sys.executable, "-m", "pip", "install", "openwakeword"],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+            importlib.invalidate_caches()       # or this run goes on not seeing the new package
             if r.returncode != 0:
                 tail = (r.stderr or r.stdout or "").strip().splitlines()[-1:] or [""]
                 return False, f"pip install failed: {tail[0][:160]}"
@@ -140,7 +146,7 @@ class WakeWordDetector:
             self._model = Model(wakeword_models=[WAKE_MODEL], inference_framework="onnx")
         except Exception as e:
             self._logger(f"Wake word: could not load model — {e}")
-            self._notify("Wake word unavailable — use the WAKE NOW button.")
+            self._notify("Wake word unavailable — type something or press WAKE to wake me.")
             self._model = None
             return False
         self._running = True
@@ -196,6 +202,7 @@ class WakeWordDetector:
 
     def _loop(self) -> None:
         import numpy as np
+        said = 0.0
         while self._running:
             try:
                 frame = self._queue.get()
@@ -213,6 +220,10 @@ class WakeWordDetector:
                             score = max(score, float(v))
                     if score == 0.0 and scores:
                         score = max(float(v) for v in scores.values())
+                if NEARLY <= score < self._threshold and time.monotonic() - said > 2.0:
+                    said = time.monotonic()
+                    self._logger(f"Wake word: that was nearly 'Hey Jarvis' (score {score:.2f}, needs "
+                                 f"{self._threshold:.2f}), so it was ignored.")
                 if score >= self._threshold:
                     # drain any backlog and clear the model, so one utterance is one wake
                     self._drain()

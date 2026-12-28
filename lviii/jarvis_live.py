@@ -277,6 +277,15 @@ def _describe_tools(declarations) -> str:
     return "\n".join(lines)
 
 
+def _without_names(text: str, left_out) -> str:
+    """`text` with the names of tools that are not offered turned into plain words. A model that reads
+    `flight_finder` somewhere tries to call it, or reads the name out loud."""
+    for name in map(_name_of, left_out):
+        if "_" in name:         # "undo" and "routines" are ordinary words as well
+            text = re.sub(rf"\b{re.escape(name)}\b", name.replace("_", " "), text)
+    return text
+
+
 def _describe_limits(has_vision: bool, has_mic: bool, left_out=()) -> str:
     """The other half of self-knowledge: what is out of reach, and why.
 
@@ -300,7 +309,7 @@ def _describe_limits(has_vision: bool, has_mic: bool, left_out=()) -> str:
             "so you cannot use them now. Asked for one of them, or for what it "
             "does, say that it isn't available to this model. Do not search the "
             "web instead, and do not ask for access:\n" + "\n".join(
-                f"  {_describe_tools([d])[2:90]}" for d in left_out))
+                f"  {_describe_tools([d])[2:].replace('_', ' ')[:88]}" for d in left_out))
     # What the PLATFORM forbids, before what the build lacks.
     #
     # On Wayland, and on a macOS without Accessibility, the keyboard, mouse and
@@ -354,6 +363,13 @@ def _gemini_usable() -> bool:
     except Exception:
         return False
     return bool(str(cfg.get("gemini_api_key") or "").strip()) and not cfg.get("local_only")
+
+
+# What the user said, for the few places where the words decide and not the model.
+_CALLED = re.compile(r"\b(?:hey|hi|ok|okay|yo)\W+(?:jarvis|javis|jervis|jarvas)\b|^\W*(?:jarvis|javis)\W*$", re.I)
+_ASKS_SLEEP = re.compile(r"\bsleep|\bgood\s?night|\brest now|睡|晚安|休息", re.I)
+_ASKS_QUIT = re.compile(r"\bshut\W?(?:ting\W)?down|\bquit|\bexit|\bclose (?:jarvis|yourself|the (?:app|program))|\bturn (?:yourself )?off"
+                        r"|关闭|关掉|退出", re.I)
 
 
 def _load_system_prompt() -> str:
@@ -419,6 +435,9 @@ TOOL_DECLARATIONS = [
             "When using camera: the live view stays open until user says close it or calls close_camera. "
             "To highlight, box, focus on, zoom into or read small text on objects in the camera view, use camera_focus instead."
         ),
+        "brief": ("Looks at the screen (angle 'screen') or through the webcam (angle 'camera', which opens the live "
+                  "camera view) and shows you the picture. Call it for 'what is on my screen', 'what do you see', "
+                  "'open the camera'. You see nothing without it."),
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -436,6 +455,7 @@ TOOL_DECLARATIONS = [
             "turn off camera, that's creepy, etc. Never close it on your own, e.g. after answering "
             "a question about what the camera shows: it stays on until the user turns it off."
         ),
+        "brief": "Turns the camera off and closes its view. Only when the user asks for it.",
         "parameters": {"type": "OBJECT", "properties": {}, "required": []}
     },
     {
@@ -474,9 +494,18 @@ TOOL_DECLARATIONS = [
             "(never how to wake you), once only. The sleep starts once it has been heard. "
             "NOT for quitting the program (that is shutdown_jarvis)."
         ),
+        "brief": ("Puts you to sleep until you are woken: 'go to sleep', 'goodnight', 'rest now'. You keep running. "
+                  "Never say you are going to sleep without calling this."),
         "parameters": {
             "type": "OBJECT",
-            "properties": {},
+            "properties": {
+                "wake_word": {
+                    "type": "STRING",
+                    "enum": ["install", "skip"],
+                    "description": ("Leave out. Only for the user's answer after this tool said the wake word "
+                                    "isn't installed: install = set it up first, skip = sleep without it"),
+                },
+            },
         }
     },
     {
@@ -510,6 +539,8 @@ TOOL_DECLARATIONS = [
             "language. NOT for thanks, 'that's all', 'bye', 'see you' or the end "
             "of a topic: then just answer briefly - the assistant stays on."
         ),
+        "brief": ("QUITS the program: it closes and has to be started again. Only for 'shut down', 'quit', 'exit'. "
+                  "NOT for 'go to sleep', 'goodnight' or 'rest': that is go_to_sleep."),
         "parameters": {
             "type": "OBJECT",
             "properties": {},
@@ -848,8 +879,19 @@ class JarvisLive:
     def _wake_state(self) -> dict:
         # A loaded, running detector is definitively ready; otherwise fall back
         # to the cheap on-disk model-file check (no Model construction).
-        ready = bool(self._wake_detector and self._wake_detector.ready) or wake_is_ready()
-        return {"enabled": self._wake_enabled, "awake": self._awake, "ready": ready}
+        listening = self._hears_wake_word()
+        return {"enabled": self._wake_enabled, "awake": self._awake,
+                "ready": listening or wake_is_ready(), "listening": listening}
+
+    def _hears_wake_word(self) -> bool:
+        det = getattr(self, "_wake_detector", None)
+        return bool(det is not None and det.ready)
+
+    def _how_to_wake(self) -> str:
+        """Never "Say 'Hey Jarvis'" with nothing listening for it."""
+        if self._hears_wake_word():
+            return "Say 'Hey Jarvis', type something or press WAKE to wake me."
+        return "Type something or press WAKE to wake me: nothing is listening for 'Hey Jarvis'."
 
     def _ensure_wake_detector(self) -> bool:
         """Load the detector once (model loads on first start). Idempotent."""
@@ -870,6 +912,9 @@ class JarvisLive:
         with self._speaking_lock:
             speaking = self._is_speaking
         if speaking or time.monotonic() < getattr(self, "_no_wake_until", 0.0):
+            print("[Wake] Heard 'Hey Jarvis' but ignored it: "
+                  + ("JARVIS was speaking." if speaking else "JARVIS had only just stopped speaking.")
+                  + " Say it once more.")
             det = getattr(self, "_wake_detector", None)
             if det is not None:
                 det.reset()
@@ -917,39 +962,131 @@ class JarvisLive:
         if not self._awake:
             return
         self._awake = False
-        self._no_wake_until = time.monotonic() + 2.5
+        with self._speaking_lock:
+            speaking = self._is_speaking
+        # Deaf only while its own voice may still be in the room, and not at all after a silence.
+        echo = speaking or self._tail_active()
         detector = getattr(self, "_wake_detector", None)
         if detector is not None:
             detector.reset()        # nothing heard before sleeping may wake it again
+        self._drop_microphone()
         self.set_speaking(False)
+        self._no_wake_until = self._tail_until if echo else 0.0
         self.ui.set_state("SLEEPING")
-        self.ui.write_log(f"SYS: Sleeping — {reason}. Say 'Hey Jarvis' to wake me.")
+        self.ui.write_log(f"SYS: Sleeping — {reason}. {self._how_to_wake()}")
 
-    async def _sleep_after_reply(self) -> None:
-        """'Go to sleep': let the goodnight line be heard, then sleep until the wake word.
+    def _drop_microphone(self) -> None:
+        """Half a sentence left with a local engine would be put in front of the next one."""
+        drop = getattr(getattr(self, "_engine", None), "drop_microphone", None)
+        if callable(drop):
+            drop()
 
-        With the wake word switched off, sleeping turns it on for this sleep only (the setting
-        is left as it is): it is what gates the microphone, and what wakes JARVIS again."""
-        try:
-            if self._turn_done_event:
-                await asyncio.wait_for(self._turn_done_event.wait(), timeout=10.0)
-        except Exception:
-            pass
-        deadline = time.monotonic() + 8.0
-        while time.monotonic() < deadline:
-            with self._speaking_lock:
-                if not self._is_speaking:
-                    break
-            await asyncio.sleep(0.2)
-        await asyncio.sleep(0.4)
+    def _gate_microphone(self) -> None:
+        """Make sleeping possible with the wake word switched off, for this sleep only (the setting is left
+        as it is): the wake word's gate is what closes the microphone."""
         if not self._wake_enabled:
             self._wake_enabled = True
             self._wake_session_only = True
-            if not (wake_is_ready() and self._ensure_wake_detector()):
-                self.ui.write_log("SYS: The wake word model isn't installed - tap WAKE (or turn the "
-                                  "wake word on in SETUP) to wake me.")
+
+    async def _go_to_sleep(self, answer: str = "") -> str:
+        """The go_to_sleep tool. Without a wake word it asks before the first sleep instead of going silent."""
+        self.ui.write_log("SYS: Sleep requested.")
+        answer = str(answer or "").strip().lower()
+        listening = self._hears_wake_word() or (
+            wake_is_ready() and await asyncio.to_thread(self._ensure_wake_detector))
+        if not listening:
+            if answer.startswith(("install", "yes")):
+                self._keep_task(asyncio.create_task(self._install_wake_word_then_sleep()))
+                return ("Installing the wake word now; it takes a minute or two. Say so in one short sentence. "
+                        "You stay awake until it is done, and then you will be told what to say.")
+            if not answer and not getattr(self, "_asked_about_wake_word", False):
+                self._asked_about_wake_word = True
+                self.ui.write_log("SYS: Still awake: the wake word isn't installed, so 'Hey Jarvis' can't wake me.")
+                return ("NOT ASLEEP YET. The wake word isn't installed, so saying 'Hey Jarvis' can't wake you. Tell "
+                        "the user that in one or two short sentences and ask which they want: you install it now "
+                        "(a small, one-time download), or you sleep without it and they wake you by typing or with "
+                        "the WAKE button. Then call go_to_sleep again with wake_word 'install' or 'skip'. "
+                        "Do not say goodnight yet.")
+        if self._turn_done_event:
+            self._turn_done_event.clear()   # wait for THIS reply (the goodnight) to finish
+        self._keep_task(asyncio.create_task(self._sleep_after_reply()))
+        if not listening:
+            return ("Going to sleep once this reply has been spoken. Say in one short sentence that they can wake "
+                    "you by typing or with the WAKE button, and goodnight. Ask nothing.")
+        # Gemini often says its goodnight BEFORE calling the tool and then, told to
+        # say one, says it again after. If it has already spoken since the user's
+        # request, the rest of this reply is dropped, so goodnight is heard once.
+        if self._spoke_this_turn or self._last_reply_audio_at > self._last_user_speech:
+            # A local model may need longer than 8 s to get to the end of its turn, which ends this.
+            self._hush_until = time.monotonic() + (8.0 if self._engine is None else 90.0)
+            return ("Going to sleep now. You have already said goodnight: say nothing "
+                    "more, not even a word.")
+        return ("Going to sleep once this reply has been spoken. Say one short goodnight "
+                "line only. Do not explain how to wake you and ask nothing.")
+
+    async def _install_wake_word_then_sleep(self) -> None:
+        ok, message = await asyncio.to_thread(self._ui_wake_install)
+        ok = ok and await asyncio.to_thread(self._ensure_wake_detector)
+        self.ui.write_log(f"SYS: {message}")
+        if not self.session:
+            return
+        if ok:
+            text = ("[WAKE WORD] The wake word is installed and you are going to sleep now. Say in one short "
+                    "sentence that 'Hey Jarvis' wakes you from now on, and goodnight. Do not call any tools.")
+            if self._turn_done_event:
+                self._turn_done_event.clear()
+        else:
+            text = (f"[WAKE WORD] The wake word could not be installed ({message}). You are still awake. Say so in "
+                    "one short sentence, and that you can sleep without it: typing or the WAKE button wakes you.")
+        await self.session.send_client_content(turns={"role": "user", "parts": [{"text": text}]},
+                                               turn_complete=True)
+        if ok:
+            await self._sleep_after_reply()
+
+    async def _sleep_after_reply(self) -> None:
+        """'Go to sleep': let the goodnight line be heard, then sleep until woken."""
+        local = self._engine is not None
+        self._falling_asleep, self._called_back = True, False
+        try:
+            try:
+                if self._turn_done_event:       # a local model's last pass can take a while
+                    await asyncio.wait_for(self._turn_done_event.wait(), timeout=90.0 if local else 10.0)
+            except Exception:
+                pass
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                with self._speaking_lock:
+                    speaking = self._is_speaking
+                if not speaking and not self._tail_active():
+                    break
+                await asyncio.sleep(0.05)
+            # Someone is talking right now: hear them out, it may be "Hey Jarvis".
+            deadline = time.monotonic() + 6.0
+            while getattr(self._engine, "hearing", False) is True and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+        finally:
+            self._falling_asleep = False
+        if self._called_back:
+            self.ui.write_log("SYS: Staying awake — you called me.")
+            return
+        self._gate_microphone()
         self._awake = True          # sleep() only acts on an awake assistant
         self.sleep(reason="you asked me to")
+
+    def _called_while_falling_asleep(self, text: str) -> None:
+        """"Hey Jarvis" said just before the microphone closed was heard by the speech recogniser, not by the
+        wake word. It counts all the same."""
+        if not _CALLED.search(text) or _ASKS_SLEEP.search(text):
+            return
+        if not self._awake:
+            self.wake(reason="you called me")
+        elif getattr(self, "_falling_asleep", False) and self._turn_done_event and self._turn_done_event.is_set():
+            self._called_back = True
+
+    def _only_asked_to_sleep(self) -> bool:
+        """The last thing the user said asks for sleep and not for quitting."""
+        said = getattr(self, "_last_heard", "")
+        return bool(_ASKS_SLEEP.search(said)) and not _ASKS_QUIT.search(said)
 
     async def _run_sleep_watch(self) -> None:
         """Auto-sleep after the configured silence window (wake-word mode only)."""
@@ -1003,9 +1140,10 @@ class JarvisLive:
 
     def _ui_wake_manual(self) -> None:
         """Manual sleep/wake button in the UI."""
-        if not self._wake_enabled:
-            return
         if self._awake:
+            if wake_is_ready():
+                self._ensure_wake_detector()
+            self._gate_microphone()
             self.sleep(reason="you tapped sleep")
         else:
             self.wake(reason="you tapped wake")
@@ -1426,12 +1564,10 @@ class JarvisLive:
     def _on_text_command(self, text: str):
         if not self._loop or not self.session:
             return
-        # Respect wake-word sleep: a typed command must not be answered while
-        # asleep either (the sleep gate is not just for the mic). Wake first with
-        # "Hey Jarvis" or the WAKE NOW button.
+        # Typing is always meant for JARVIS, so it wakes it, like push-to-talk and the phone.
         if self._wake_enabled and not self._awake:
-            self.ui.write_log("SYS: I'm asleep — say 'Hey Jarvis' or tap WAKE NOW first.")
-            return
+            self.wake(reason="you typed")
+        self._last_heard = text
         asyncio.run_coroutine_threadsafe(
             self.session.send_client_content(
                 turns={"role": "user", "parts": [{"text": text}]},
@@ -1455,7 +1591,7 @@ class JarvisLive:
             # guard still lets a genuine reply through, so answering instantly
             # still works. Only our own echo is dropped.
             self._tail_until = time.monotonic() + self._out_latency + _TAIL_MARGIN
-            self._no_wake_until = max(getattr(self, "_no_wake_until", 0.0), self._tail_until + 1.5)
+            self._no_wake_until = max(getattr(self, "_no_wake_until", 0.0), self._tail_until)
         if not value:
             # The echo history is deliberately NOT cleared here: the tail above
             # still needs it to recognise our own voice. It is dropped when the
@@ -1500,8 +1636,7 @@ class JarvisLive:
             # Holding the key is also a way to wake it, so push-to-talk works
             # without having to say the wake word first.
             if self._wake_enabled and not self._awake:
-                self._awake = True
-                self._last_user_speech = time.monotonic()
+                self.wake(reason="you held the talk key")
         # Releasing the key ends the turn. On Live the server works that out from
         # the audio; a local pipeline has no server, so the release IS the
         # signal — which is also why it is the more reliable of the two ways to
@@ -1535,6 +1670,7 @@ class JarvisLive:
     def interrupt(self) -> None:
         """Stop JARVIS mid-speech: drain queued audio and open mic immediately."""
         self._sound.reset()     # this silence was asked for
+        self._hush_until = 0.0
         self._searched.clear()
         self._interrupted = True
         q = self.audio_in_queue
@@ -1669,6 +1805,9 @@ class JarvisLive:
                                        self._engine_caps.get("max_tool_chars"))
             _kept = {schema.tool_name(d) for d in _all_decls}
             _left_out = [d for d in _every if schema.tool_name(d) not in _kept]
+            if _left_out:
+                _all_decls = [{**d, "description": _without_names(str(d.get("description") or ""), _left_out)}
+                              if isinstance(d, dict) else d for d in _all_decls]
             print(f"[JARVIS] {len(_all_decls)} of {len(_every)} tools declared "
                   f"({schema.payload_size(_all_decls):,} chars). Left out: "
                   + (", ".join(sorted(map(schema.tool_name, _left_out))) or "none"))
@@ -1685,6 +1824,7 @@ class JarvisLive:
                 left_out=_left_out,
             ),
         })
+        sys_prompt = _without_names(sys_prompt, _left_out)
 
         # A local model reads everything after the first change again, so for one of
         # those the time goes near the end.
@@ -1934,20 +2074,12 @@ class JarvisLive:
                     result = "Specify action (add/remove/list) and a topic."
 
             elif name == "go_to_sleep":
-                self.ui.write_log("SYS: Sleep requested.")
-                if self._turn_done_event:
-                    self._turn_done_event.clear()   # wait for THIS reply (the goodnight) to finish
-                self._keep_task(asyncio.create_task(self._sleep_after_reply()))
-                # Gemini often says its goodnight BEFORE calling the tool and then, told to
-                # say one, says it again after. If it has already spoken since the user's
-                # request, the rest of this reply is dropped, so goodnight is heard once.
-                if self._spoke_this_turn or self._last_reply_audio_at > self._last_user_speech:
-                    self._hush_until = time.monotonic() + 8.0
-                    result = ("Going to sleep now. You have already said goodnight: say nothing "
-                              "more, not even a word.")
-                else:
-                    result = ("Going to sleep once this reply has been spoken. Say one short goodnight "
-                              "line only. Do not explain how to wake you and ask nothing.")
+                result = await self._go_to_sleep(args.get("wake_word", ""))
+
+            elif name == "shutdown_jarvis" and self._only_asked_to_sleep():
+                # Asking for sleep never closes the program, whichever tool the model picked.
+                print("[JARVIS] shutdown_jarvis was called for a request to sleep: sleeping instead.")
+                result = await self._go_to_sleep()
 
             elif name == "set_language":
                 lang = str(args.get("language", "")).strip()
@@ -2360,6 +2492,8 @@ class JarvisLive:
                             if txt:
                                 in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
+                                self._last_heard = " ".join(in_buf)
+                                self._called_while_falling_asleep(self._last_heard)
 
                         if sc.turn_complete:
                             self._hush_until = 0.0
@@ -3091,7 +3225,8 @@ class JarvisLive:
         from core.paths import memory_dir
         engine = PipelineEngine(part("llm"), part("stt"), part("tts"),
                                 config=config, log=self.ui.write_log,
-                                shortcuts=ShortcutBook(memory_dir() / "shortcuts.json"))
+                                shortcuts=ShortcutBook(memory_dir() / "shortcuts.json"),
+                                on_screen=getattr(self.ui, "on_screen", None))
         # Without push-to-talk nothing else knows when a sentence ended, so the
         # engine finds it in the audio. With push-to-talk the key release is the
         # signal and the detector stays out of the way.

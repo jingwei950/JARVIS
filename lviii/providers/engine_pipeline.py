@@ -111,9 +111,26 @@ _MAX_TOOL_ROUNDS = 4
 SPOKEN_RULE = (
     "\n\nYOU ARE HEARD, NOT READ: answer in one to three short sentences. The "
     "details are already on screen in the widgets, so do not read them out. Do not "
-    "search again for something that is already on screen; to expand or open a "
-    "widget or article, call news_widget."
+    "search again for something that is already on screen. Never say that you have "
+    "done something, or are doing it, unless a tool was called for it."
 )
+# "Dismiss the widget" was recognised as "this means the widget" more than once.
+HEARD_RULE = (
+    " What the user says reaches you through speech recognition, which mixes up words that sound alike: "
+    "'this means the widget' is 'dismiss the widget'. Read odd wording against what is on screen. Act on "
+    "such a guess only when it is harmless, like closing a widget; whatever changes a device, a file or a "
+    "message needs clear words, so ask back."
+)
+WIDGET_RULE = " To expand, open, close or dismiss what is on screen, call news_widget."
+
+
+def _declared_names(config) -> set[str]:
+    out = set()
+    for group in (getattr(config, "tools", None) or []):
+        found = (group.get("function_declarations") if isinstance(group, dict)
+                 else getattr(group, "function_declarations", None))
+        out |= {str((d.get("name") if isinstance(d, dict) else getattr(d, "name", "")) or "") for d in found or []}
+    return out
 
 
 class PipelineEngine:
@@ -121,13 +138,15 @@ class PipelineEngine:
 
     def __init__(self, llm, stt=None, tts=None, *, config=None,
                  log=None, history_chars: int = _DEFAULT_HISTORY_CHARS,
-                 shortcuts=None):
+                 shortcuts=None, on_screen=None):
         self._llm = llm
         # Learned shortcuts (providers/shortcuts.py): None turns them off.
         self._shortcuts = shortcuts
+        self._on_screen = on_screen     # names what the HUD is showing, for a sentence that was misheard
         self._heard_text = ""      # the sentence that is about to become a turn
         self._turn_heard = ""      # the sentence the current turn answers, if spoken
         self._to_learn: dict[str, tuple[str, str, dict]] = {}
+        self._learnt: tuple[str, str, dict] | None = None
         self._shortcut_ids: set[str] = set()
         self._shortcut_n = 0
         self._stt = stt
@@ -203,6 +222,10 @@ class PipelineEngine:
             self._system = si if isinstance(si, str) else str(si)
         if self._system and SPOKEN_RULE not in self._system:
             self._system += SPOKEN_RULE
+            if self._stt is not None:
+                self._system += HEARD_RULE
+            if "news_widget" in _declared_names(config):
+                self._system += WIDGET_RULE
 
         decls: list = []
         for group in (getattr(config, "tools", None) or []):
@@ -347,6 +370,29 @@ class PipelineEngine:
             self._reset_vad()
             await self.flush_microphone()
 
+    @property
+    def hearing(self) -> bool:
+        """Is someone in the middle of a sentence?"""
+        return self._vad_started
+
+    def drop_microphone(self) -> None:
+        """Forget what has been heard but not recognised yet."""
+        self._mic, self._mic_bytes = [], 0
+        self._reset_vad()
+
+    def _screen_note(self) -> str:
+        """What is on screen, after the words that were heard. It stays in the conversation as it was then, so
+        everything before the next sentence is the same text and a local model need not read it again."""
+        try:
+            names = list(self._on_screen() or []) if callable(self._on_screen) else []
+        except Exception:
+            names = []
+        if not names:
+            return ""
+        shown = "; ".join(" ".join(str(n).split())[:60] for n in names[:4])
+        more = f" and {len(names) - 4} more" if len(names) > 4 else ""
+        return f"\n\n[On screen now, not said by the user: {shown}{more}]"
+
     def _reset_vad(self) -> None:
         self._vad_speech_ms = 0.0
         self._vad_quiet_ms = 0.0
@@ -377,9 +423,12 @@ class PipelineEngine:
         # the MICROPHONE heard and nothing else, so injected text never appears
         # there. The engine matches it — the transcript is emitted where speech
         # is actually recognised, in `flush_microphone`.
+        if self._heard_text and isinstance(content, str):
+            content += self._screen_note()
         self._history.append({"role": "user", "content": content})
         self._done_calls.clear()
         self._rounds = 0
+        self._learnt = None
         # Only a sentence the microphone heard can teach a shortcut; injected
         # alerts and briefings never do.
         self._turn_heard, self._heard_text = self._heard_text, ""
@@ -405,9 +454,7 @@ class PipelineEngine:
                 self._done_calls[sig] = _stringify(payload)
             learn = self._to_learn.pop(call_id, None)
             if learn and self._shortcuts is not None and _shortcut_ok(payload):
-                if self._shortcuts.learn(*learn):
-                    self._log(f"SYS: learned a shortcut - next time \"{learn[0]}\" "
-                              f"runs {learn[1]} without waiting for the model.")
+                self._learnt = learn        # kept once the turn turns out to need no other tool
             self._history.append({
                 "role": "tool",
                 "tool_call_id": call_id or name,
@@ -431,6 +478,14 @@ class PipelineEngine:
         # Only ask the model again once every call it made has an answer.
         if not self._awaiting:
             self._start_generation()
+
+    def _keep_shortcut(self) -> None:
+        """"Turn off the fan and go to sleep" is two calls, often in two rounds. Learned after the first, the
+        next time it would only turn off the fan."""
+        learnt, self._learnt = self._learnt, None
+        if learnt and self._rounds == 1 and self._shortcuts.learn(*learnt):
+            self._log(f"SYS: learned a shortcut - next time \"{learnt[0]}\" "
+                      f"runs {learnt[1]} without waiting for the model.")
 
     # ── learned shortcuts ────────────────────────────────────────────────────
     async def _run_shortcut(self, text: str, tool: str, args: dict) -> None:
@@ -728,6 +783,7 @@ class PipelineEngine:
             self._tick("llm", self._thought_for(t0, spoke), first_word, text)
             if text:
                 self._history.append({"role": "assistant", "content": text})
+            self._keep_shortcut()
 
             self._log(f"SYS: replied in {time.monotonic() - t0:.1f}s")
             if self._timing.get("model"):

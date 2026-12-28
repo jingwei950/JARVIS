@@ -197,6 +197,7 @@ class Run:
         end = self.ended or time.time()
         return {
             "title": "CLAUDE" + (f" · {self.model}" if self.model else ""),
+            "run": f"claude-{self.started:.3f}",
             "status": self.status, "finished": self.finished, "seconds": round(end - self.started),
             "brief": self.brief, "camera": self.camera,
             "text": (self.error if self.status == "failed" else self.text)[-6000:],

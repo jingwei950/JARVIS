@@ -103,9 +103,11 @@ def test_a_bigger_model_gets_every_tool(talk, fact, capsys) -> None:
 
 
 def test_a_small_model_gets_the_useful_ones_and_the_rest_is_named(talk, capsys) -> None:
+    from providers import schema
+
     got = talk.config("gemma", GEMMA)
     assert {"chu_lai", "web_search", "open_app", "reminder", "weather_report", "ask_hermes"} <= set(got.names)
-    assert "flight_finder" not in got.names and len(got.names) <= 20
+    assert "flight_finder" not in got.names and len(set(got.names) - schema.CONTROL_TOOLS) <= 20
     line = next(x for x in capsys.readouterr().out.splitlines() if "tools declared" in x)
     assert "flight_finder" in line.split("Left out: ")[1]
 
@@ -115,7 +117,7 @@ def test_the_prompt_claims_only_what_can_be_called(talk) -> None:
     can, cannot = got.prompt.split("[WHAT YOU CANNOT DO]")
     claimed = {x[2:].split(":")[0] for x in can.split("[WHAT YOU CAN DO]")[1].splitlines() if x.startswith("- ")}
     assert claimed == set(got.names)
-    assert "  flight_finder" in cannot and "isn't available to this model" in cannot
+    assert "  flight finder: " in cannot and "isn't available to this model" in cannot
     assert "Do not search the web instead" in cannot
 
 
@@ -140,7 +142,9 @@ def test_a_plugin_that_is_off_is_not_offered(talk, monkeypatch) -> None:
 
 
 def test_a_limit_the_user_chose_wins(talk) -> None:
-    assert len(talk.config("qwen4", QWEN, max_tools="5").names) == 5
+    from providers.schema import CONTROL_TOOLS
+
+    assert len(set(talk.config("qwen4", QWEN, max_tools="5").names) - CONTROL_TOOLS) == 5
 
 
 def test_the_tools_are_the_same_in_every_turn_and_session(talk) -> None:

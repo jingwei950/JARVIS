@@ -105,6 +105,14 @@ CORE_TOOLS: tuple[str, ...] = (
 )
 
 
+# JARVIS's control of itself and of what it shows. Always offered, outside the budget: without these it can't
+# sleep, close what it put on the screen or switch the camera off, and it says so or, worse, says it did.
+CONTROL_TOOLS: frozenset[str] = frozenset({
+    "go_to_sleep", "shutdown_jarvis", "news_widget", "screen_process", "close_camera", "switch_camera",
+    "video_player", "background_tasks",
+})
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 #  Schema conversion
 # ─────────────────────────────────────────────────────────────────────────────
@@ -289,6 +297,7 @@ def budget(decls: Sequence[Any], max_tools: int | None = None,
     Otherwise core tools are kept first, in the order of `core_names` so the
     most load-bearing survive a very tight budget, and extras fill whatever is
     left in their original order. Whichever limit bites first stops the filling.
+    CONTROL_TOOLS are kept whatever the limits, and don't count towards them.
 
     The result is returned in the ORIGINAL order, not in ranked order: ranking
     decides what survives, and a model reads a list that has been reshuffled
@@ -322,9 +331,12 @@ def budget(decls: Sequence[Any], max_tools: int | None = None,
 
     kept: list[tuple[int, Any]] = []
     used = 0
+    controls = [(i, compacted[i]) for i, d in enumerate(decls) if tool_name(d) in CONTROL_TOOLS]
     for i, _d in sorted(enumerate(decls), key=sort_key):
         if max_tools and len(kept) >= max_tools:
             break
+        if tool_name(_d) in CONTROL_TOOLS:
+            continue
         candidate = compacted[i]
         cost = payload_size([candidate])
         if max_chars and kept and used + cost > max_chars:
@@ -335,7 +347,7 @@ def budget(decls: Sequence[Any], max_tools: int | None = None,
         kept.append((i, candidate))
         used += cost
 
-    return [d for _, d in sorted(kept, key=lambda t: t[0])]
+    return [d for _, d in sorted(kept + controls, key=lambda t: t[0])]
 
 
 # The canonical definition lives in core/action_loader.py — see the note there

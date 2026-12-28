@@ -111,6 +111,7 @@ class Run:
 
     def board(self) -> dict[str, Any]:
         return {
+            "run": f"hermes-{self.started:.3f}",
             "title": "HERMES · ON THIS COMPUTER", "status": self.status, "finished": self.finished,
             "seconds": round((self.ended or time.time()) - self.started), "brief": self.brief, "camera": False,
             "text": (self.error if self.status == "failed" else self.text)[-6000:], "approval": self.approval,

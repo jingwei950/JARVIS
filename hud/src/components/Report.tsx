@@ -528,7 +528,7 @@ export const ReportLayer = forwardRef<ReportHandle, { motion: Motion }>(function
   }, [cards, touched, closeAfter]);
 
   // JARVIS keeps track of which widgets are up, so "the second one" still means the one on screen.
-  useEffect(() => { send({ type: 'hud.shown', ids: cards.map((c) => c.id).filter((i): i is string => !!i) }); }, [cards]);
+  useEffect(() => { send({ type: 'hud.shown', ids: cards.map((c) => c.id).filter((i): i is string => !!i), more: cards.filter((c) => !c.id).length }); }, [cards]);
 
   useImperativeHandle(ref, () => ({
     tidy: () => {

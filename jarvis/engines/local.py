@@ -1616,9 +1616,10 @@ class LocalEngines:
             self._wiring = False
 
     def _forget_old_tool_limits(self) -> None:
-        """JARVIS used to write 20 tools and 16000 characters as if the user had chosen them. Once: whoever types
-        that pair later means it."""
-        if self.conf.get("own_tool_limits"):
+        """20 tools and 16000 characters were JARVIS's own old limits: written as if the user had chosen them, and
+        later given as the figures to type by hand for a small model. Both are worked out from the model now. Once:
+        whoever types that pair after this means it."""
+        if self.conf.get("own_tool_limits") == 2:
             return
         from jarvis import compat
 
@@ -1629,7 +1630,9 @@ class LocalEngines:
         if (saved.get("base_url") == magnitude.BASE_URL
                 and (str(saved.get("max_tools")), str(saved.get("max_tool_chars"))) == ("20", "16000")):
             cm.save_providers(creds={SERVICE: {"max_tools": "", "max_tool_chars": ""}})
-        self._save(own_tool_limits=True)
+            print("[Magnitude] The tool limits 20 and 16000 were an old default, so they are automatic from now on: "
+                  "JARVIS works them out from the model. Type other figures in the ENGINE tab to set your own.")
+        self._save(own_tool_limits=2)
 
     def _save_providers(self, model_id: str) -> None:
         """Make Magnitude the local model wherever Ollama was. Ollama stays in the list to go back to."""

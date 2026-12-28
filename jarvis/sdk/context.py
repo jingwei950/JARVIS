@@ -6,6 +6,7 @@ JARVIS, and every method on it is safe to call from any thread.
 
 from __future__ import annotations
 
+import itertools
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -13,6 +14,14 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover
     from jarvis.core.bus import Bus
+
+
+_numbers = itertools.count(1)
+
+
+def named(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every card needs an id: the HUD says by id which are still up, and one is closed by id."""
+    return [c if c.get("id") else {**c, "id": f"card-{next(_numbers)}"} for c in cards]
 
 
 @dataclass
@@ -23,11 +32,11 @@ class HudApi:
 
     def card(self, **card: Any) -> None:
         """Show one report card. See ``jarvis.core.cards`` for the card kinds."""
-        self.bus.emit("hud.report", {"cards": [card], "append": True})
+        self.bus.emit("hud.report", {"cards": named([card]), "append": True})
 
     def report(self, cards: list[dict[str, Any]], say: str | None = None) -> None:
         """Show a full report: the preview blink, then each card in turn."""
-        self.bus.emit("hud.report", {"cards": cards, "append": False, "say": say})
+        self.bus.emit("hud.report", {"cards": named(cards), "append": False, "say": say})
 
     def task(self, title: str, step: str, progress: float, sources: int = 1, source: str = "") -> None:
         """Show or update the WORKING card at the left of the screen."""

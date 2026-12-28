@@ -53,6 +53,8 @@ TOOL = {
         "camera: 'iphone', 'macbook', or a camera's own name. action: 'switch' (default) or 'list'. "
         "This does not open the camera; to look through it use screen_process with angle 'camera'."
     ),
+    "brief": ("Changes which camera is used ('use my iPhone camera', 'switch camera') or lists them. "
+              "camera: a name, or empty for the next one. Doesn't open the camera."),
     "parameters": {
         "type": "OBJECT",
         "properties": {

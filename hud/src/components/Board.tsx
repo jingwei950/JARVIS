@@ -250,6 +250,10 @@ export function BoardPanel() {
   if (!board) return null;
   const close = () => {
     if (board.kind === 'quiz') send({ type: 'quiz.close' }); // hands back what was answered
+    else {
+      const job = board.kind === 'claude' ? board.claude : board.kind === 'hermes' ? board.hermes : board.kind === 'code' ? board.code : null;
+      send({ type: 'board.closed', kind: board.kind, run: job?.run || '' });
+    }
     useHud.setState({ board: null });
   };
   return (

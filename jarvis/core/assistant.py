@@ -135,6 +135,7 @@ class Assistant:
         on("hud.shown", self._to_engine)
         on("hud.open", self._to_engine)
         on("hud.collapse", self._to_engine)
+        on("board.closed", self._to_engine)
         on("window.maximise", self._on_maximise)
         for cmd in ("engines.refresh", "engines.setup", "engines.use", "engines.clear", "engines.keep",
                     "engines.context", "engines.reset", "engines.effort", "engines.cancel", "engines.off"):
