@@ -22,7 +22,6 @@ import queue
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 from typing import Callable
 
@@ -202,7 +201,7 @@ class WakeWordDetector:
 
     def _loop(self) -> None:
         import numpy as np
-        said = 0.0
+        nearly = 0.0
         while self._running:
             try:
                 frame = self._queue.get()
@@ -220,11 +219,14 @@ class WakeWordDetector:
                             score = max(score, float(v))
                     if score == 0.0 and scores:
                         score = max(float(v) for v in scores.values())
-                if NEARLY <= score < self._threshold and time.monotonic() - said > 2.0:
-                    said = time.monotonic()
-                    self._logger(f"Wake word: that was nearly 'Hey Jarvis' (score {score:.2f}, needs "
+                if NEARLY <= score < self._threshold:
+                    nearly = max(nearly, score)
+                elif nearly and score < NEARLY:         # it came close and went away again
+                    self._logger(f"Wake word: that was nearly 'Hey Jarvis' (score {nearly:.2f}, needs "
                                  f"{self._threshold:.2f}), so it was ignored.")
+                    nearly = 0.0
                 if score >= self._threshold:
+                    nearly = 0.0
                     # drain any backlog and clear the model, so one utterance is one wake
                     self._drain()
                     self._reset_model()

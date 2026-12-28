@@ -607,3 +607,26 @@ def test_other_limits_are_left_alone(card, providers, capsys) -> None:  # noqa: 
     saved = providers.get_provider_config(local.SERVICE)
     assert (saved["max_tools"], saved["max_tool_chars"]) == ("40", "60000")
     assert "automatic" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("scores", "wakes", "line"), [
+    ([0.1, 0.3, 0.41, 0.1], 0, "score 0.41, needs 0.50"), ([0.1, 0.3, 0.9, 0.1], 1, ""), ([0.1, 0.05], 0, "")])
+def test_a_near_miss_is_explained_on_the_console(scores, wakes, line) -> None:
+    import numpy as np
+    from core.wake_word import WakeWordDetector
+
+    said: list[str] = []
+    woke: list[int] = []
+    d = WakeWordDetector(on_detect=lambda: woke.append(1), logger=said.append)
+    left = list(scores)
+
+    def predict(frame: Any) -> dict[str, float]:
+        d._running = len(left) > 1
+        return {"hey_jarvis_v0.1": left.pop(0)}
+
+    d._model, d._running = SimpleNamespace(predict=predict, reset=lambda: None), True
+    d._drain = lambda: None
+    for _ in scores:
+        d.feed(np.zeros((1024, 1), np.int16))
+    d._loop()
+    assert len(woke) == wakes and (line in " ".join(said) if line else not said)

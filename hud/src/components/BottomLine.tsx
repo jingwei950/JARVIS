@@ -62,7 +62,7 @@ export function BottomLine() {
   const wakeWord = useHud((s) => s.wakeWord);
   const listening = state === 'listening';
   const idle = state === 'standby' || state === 'initialising';
-  const text = (loading || noSound) && idle ? '' : heard || (idle ? 'Say “Jarvis” to start' : state === 'sleeping' ? (wakeWord ? 'Asleep. Say “Hey Jarvis”, type something or press WAKE' : 'Asleep. Type something or press WAKE') : '');
+  const text = (loading || noSound) && idle ? '' : heard || (idle ? 'Say “Jarvis” to start' : state === 'sleeping' ? (wakeWord ? 'Asleep. Say “Hey Jarvis” or press WAKE' : 'Asleep. Press WAKE, or type in HISTORY') : '');
   const color = heard ? (listening ? 'var(--ink)' : 'var(--ink-label)') : 'var(--ink-muted)';
 
   return (
