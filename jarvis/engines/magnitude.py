@@ -345,7 +345,8 @@ def models(limit: int = 6, spare: int | None = None, most: int = 0, room: int | 
     return rows
 
 
-SMALLER_CONTEXTS = (32_768, 24_576, 16_384)     # below that the instructions and tools hardly fit
+SMALLER_CONTEXTS = (65_536, 32_768, 24_576, 16_384)     # below that the instructions and tools hardly fit
+USUAL_LEAST = 32_768        # Magnitude never goes below this by itself
 
 
 def set_context(model_id: str, tokens: int) -> None:
@@ -353,9 +354,14 @@ def set_context(model_id: str, tokens: int) -> None:
     cli("models", "context", model_id, str(tokens) if tokens else "auto", timeout=120)
 
 
-def context_for(model_id: str, room: int, ours: bool = False) -> tuple[int, int] | None:
+def pinned_context(model_id: str) -> int:
+    """The context chosen for this model in Magnitude, by the user or by JARVIS; 0 when Magnitude chooses it."""
+    return int((cli("models", "context", model_id, timeout=20).get("current") or {}).get("tokens") or 0)
+
+
+def context_for(model_id: str, room: int, ours: bool = False, least: int = 0) -> tuple[int, int] | None:
     """(the context this model does best with in this much graphics memory, the one Magnitude would give it). None
-    when Magnitude doesn't say, or has a choice of the user's (one that isn't `ours`).
+    when Magnitude doesn't say, or has a choice of the user's (one that isn't `ours`). Never under `least`.
 
     A mixture of experts loads anyway, with the rest of it in RAM, and is slower for every GB there. So it gets
     less context when that keeps it on the card, or, down to 32K, when that keeps a third of the rest there."""
@@ -364,24 +370,24 @@ def context_for(model_id: str, room: int, ours: bool = False) -> tuple[int, int]
     over = {int(r["tokens"]): max(0, int(r["memoryBytes"]) - room) for r in said.get("rungs") or []}
     if auto not in over or ((said.get("current") or {}).get("tokens") and not ours):
         return None
-    steps = [t for t in SMALLER_CONTEXTS if t < auto and t in over]
+    steps = [t for t in SMALLER_CONTEXTS if least <= t < auto and t in over]
     small = 500 * 10**6
     if over[auto] <= small:
         return auto, auto
     fits = next((t for t in steps if over[t] <= small), 0)
     if fits:
         return fits, auto
-    first = SMALLER_CONTEXTS[0]
-    return (first if first in steps and over[first] <= over[auto] * 2 / 3 else auto), auto
+    down = USUAL_LEAST
+    return (down if down in steps and over[down] <= over[auto] * 2 / 3 else auto), auto
 
 
 def smaller_contexts(model_id: str, lack: dict[str, Any]) -> tuple[list[int], int]:
-    """(the contexts to try, largest first, for a model that was short of graphics memory; the size the user had
-    chosen in Magnitude, or 0). Those that would save far too little by Magnitude's own figures are left out."""
+    """(the contexts to try, largest first, for a model that was short of graphics memory; the size chosen in
+    Magnitude, or 0). Those that would save far too little by Magnitude's own figures are left out."""
     said = cli("models", "context", model_id)
     sizes = {int(r["tokens"]): int(r["memoryBytes"]) for r in said.get("rungs") or []}
     chosen = int((said.get("current") or {}).get("tokens") or 0)
-    now = chosen or int(said.get("autoRung") or 32_768)
+    now = chosen or int(said.get("autoRung") or USUAL_LEAST)
     steps = [t for t in SMALLER_CONTEXTS if t < now]
     if now not in sizes or not all(t in sizes for t in steps):
         return steps, chosen

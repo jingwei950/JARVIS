@@ -246,6 +246,7 @@ def test_a_lighter_voice_loads_into_a_free_card_and_the_reserve_follows(boot) ->
 
 
 def test_a_model_that_does_not_fit_leaves_the_old_one_answering(boot) -> None:
+    boot.engines._save(brain="quick")
     boot.gpu_voice("ready")
     boot.start(card={"total": 16, "voice": 6.5})
     end = boot.press(type="engines.use", id="clever", role="talking")

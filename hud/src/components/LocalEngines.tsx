@@ -97,7 +97,7 @@ function Thinking({ role, label, en }: { role: LocalRole; label: string; en: Loc
   );
 }
 
-/** Models that run with less context, and limits set by hand: each with the way back. */
+/** Models that run with less context, and limits set by hand: each with the way back. And whether the voice has room. */
 function Limits({ en }: { en: LocalEnginesInfo }) {
   const row = { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 } as const;
   return (
@@ -108,6 +108,7 @@ function Limits({ en }: { en: LocalEnginesInfo }) {
           <button type="button" className="jv-chip" disabled={en.busy} style={{ ...mini, flex: 'none' }} onClick={() => send({ type: 'engines.context', id: c.id })}>TRY NORMAL CONTEXT</button>
         </div>
       ))}
+      {en.unreserved && <span style={small}>{en.unreserved}</span>}
       {en.own.length > 0 && (
         <div style={row}>
           <span style={small}>Set by hand: {en.own.join('; ')}.</span>

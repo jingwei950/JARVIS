@@ -15,7 +15,7 @@ from test_loading import boot  # noqa: F401  - fixtures
 from test_local_engines import card, fake, providers, unused_port  # noqa: F401
 from test_model_roles import hear, pc, voice  # noqa: F401
 
-from jarvis.engines import local, magnitude, memory, route
+from jarvis.engines import hermes, local, magnitude, memory, route
 
 G = 10**9
 GIB = 1024**3
@@ -30,7 +30,9 @@ def rungs(full: float, per_16k: float) -> dict[str, int]:
 
 @pytest.fixture
 def small(boot, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
-    """The 0.6B voice: 2.6 GB while idle and 1.1 GB more while it speaks."""
+    """The 0.6B voice: 2.6 GB while idle and 1.1 GB more while it speaks. Hermes is not installed, so no model has
+    its jobs to do."""
+    monkeypatch.setattr(hermes, "installed", lambda: False)
     boot.providers.save_providers(creds={"qwen3_tts": {"model": "Qwen/Qwen3-TTS-12Hz-0.6B-Base"}})
     boot.gpu_voice("ready")
     route.voice_needs["qwen3_tts"], route.voice_holds["qwen3_tts"] = 1_100_000_000, 2_600_000_000
@@ -449,3 +451,99 @@ def test_reset_forgets_the_smaller_context(small) -> None:
     small.press(type="engines.reset")
     until_idle(small)
     assert small.in_memory() == ["quick"] and small.card.seen[-1]["contexts"] == []
+
+
+# --- a context the user chose -----------------------------------------------------------------------
+
+MUSE = {"pinned": {"quick": 65536}, "rungs": {"quick": rungs(8.8, 0.2)}}     # 64K takes 0.2 GB more than 48K
+
+
+def test_a_pinned_context_survives_a_failed_load(small, capsys) -> None:
+    small.start(**MUSE, limits={}, card={"total": 8.3 + 2.6, "voice": 2.6})
+    assert small.in_memory() == [] and small.loads() == ["quick"] and pinned(small) == []
+    assert small.fake.read()["pinned"] == {"quick": 65536} and small.card.seen[-1]["contexts"] == []
+    said = small.model_step()["detail"]
+    assert "Its context was left alone, because 64K was chosen in Magnitude." in said
+    assert "Or choose a smaller context for it there." in said
+    assert "because 64K was chosen in Magnitude" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("contexts", [
+    {"size": 32768, "before": 0, "failed": True},       # the user chose 64K after JARVIS had lowered it
+    {"normal": True}])
+def test_a_pin_newer_than_what_jarvis_did_is_the_users(small, contexts: dict[str, Any]) -> None:
+    small.engines._save(contexts={"quick": contexts})
+    small.start(**MUSE, limits={}, card={"total": 8.3 + 2.6, "voice": 2.6})
+    small.press(type="engines.reset")
+    until_idle(small)
+    assert pinned(small) == [] and small.fake.read()["pinned"] == {"quick": 65536}
+    assert small.card.seen[-1]["contexts"] == []
+
+
+def test_reset_gives_back_the_context_that_an_older_jarvis_lowered(small) -> None:
+    small.engines._save(contexts={"quick": {"size": 24576, "before": 65536, "failed": True}})
+    small.start(pinned={"quick": 24576}, rungs=MUSE["rungs"], card={"total": TOTAL, "voice": 2.6})
+    assert pinned(small) == [] and small.card.seen[-1]["contexts"][0]["size"] == 24576     # it works, so it stays
+    small.press(type="engines.reset")
+    until_idle(small)
+    assert pinned(small) == ["65536"] and small.in_memory() == ["quick"]
+    assert small.card.seen[-1]["contexts"] == []
+
+
+def test_reset_leaves_a_pin_alone_that_jarvis_never_touched(small) -> None:
+    small.start(**MUSE, card={"total": TOTAL, "voice": 2.6})
+    small.press(type="engines.reset")
+    until_idle(small)
+    assert pinned(small) == [] and small.fake.read()["pinned"] == {"quick": 65536} and small.in_memory() == ["quick"]
+
+
+def test_muse_beside_the_voice_loads_as_it_did_with_nothing_set(small, monkeypatch, capsys) -> None:
+    """The PC on 28 December: 64K pinned, the reserve on automatic, at most 7 GB of RAM, 770 MB left on the card."""
+    free_card(monkeypatch, 9.57)
+    monkeypatch.setattr(hermes, "installed", lambda: True)
+    small.engines._save(brain="quick")
+    small.start(**MUSE, limits={"host": {"maxBytes": 7 * GIB}}, card={"total": 9.57 + 2.6, "voice": 2.6})
+    calls = small.fake.read()["calls"]
+    assert small.in_memory() == ["quick"] and small.loads() == ["quick"]
+    assert not [c for c in calls if c.startswith(("memory set", "memory reset", "models context quick "))]
+    assert small.fake.read()["limits"] == {"host": {"maxBytes": 7 * GIB}}
+    assert small.card.seen[-1]["unreserved"].startswith("Nothing is reserved on the graphics card for the voice")
+    assert "GB free (nothing kept free for the voice)" in capsys.readouterr().out
+
+
+def test_nothing_is_said_about_the_reserve_when_there_is_one_or_no_voice_on_the_card(small) -> None:
+    small.start(limits={"vram": {"reserveBytes": 5 * GIB}}, card={"total": TOTAL, "voice": 2.6})
+    assert small.card.seen[-1]["unreserved"] == ""
+    small.engines._card_limit = 0
+    assert small.engines._unreserved()
+    small.providers.save_providers(pipeline={"llm": local.SERVICE, "tts": "piper"})
+    assert small.engines._unreserved() == ""
+
+
+@pytest.mark.parametrize(("brain", "contexts"), [("quick", []), ("clever", ["24576"])])
+def test_the_model_that_does_hermes_jobs_keeps_64k(small, monkeypatch, brain: str, contexts: list[str]) -> None:
+    monkeypatch.setattr(hermes, "installed", lambda: True)
+    small.engines._save(brain=brain)
+    small.start(card={"total": 8.3 + 2.6 + int(magnitude.marked(1_600_000_000)) / G, "voice": 2.6},
+                limits={"vram": {"reserveBytes": 5 * GIB}}, rungs=MUSE["rungs"])
+    assert pinned(small) == contexts and small.in_memory() == ([] if brain == "quick" else ["quick"])
+    if brain == "quick":
+        said = small.model_step()["detail"]
+        assert "It can't fit with a 64K context, and Hermes's jobs need that much." in said
+        assert "press BRAIN on another model" in said
+
+
+def test_a_longer_context_steps_down_to_64k_for_hermes(fake) -> None:  # noqa: F811
+    lack = {"needs": 10.0, "free": 9.5}
+    fake.write(models={"quick": {"_tag": "Installed", "installation": {}}}, pinned={"quick": 131072},
+               rungs={"quick": {"131072": 10 * G, "65536": 9 * G, "32768": 8 * G, "24576": 7 * G, "16384": 6 * G}})
+    assert magnitude.smaller_contexts("quick", lack) == ([65536, 32768, 24576, 16384], 131072)
+
+
+def test_a_mixture_of_experts_that_does_hermes_jobs_keeps_64k(small, monkeypatch: pytest.MonkeyPatch) -> None:
+    free_card(monkeypatch, 12.0)
+    monkeypatch.setattr(hermes, "installed", lambda: True)
+    small.start(**INKLING, card={"total": TOTAL, "voice": 2.6}, limits={"vram": {"reserveBytes": 5 * GIB}})
+    small.push("clever")            # it is the brain as well
+    until_idle(small, "clever")
+    assert pinned(small, "clever") == [] and small.in_memory() == ["clever"]

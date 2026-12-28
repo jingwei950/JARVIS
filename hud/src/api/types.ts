@@ -211,7 +211,7 @@ export interface LocalThinking { options: string[]; default: string; using: stri
 export interface ModelContext { id: string; name: string; size: number }
 export interface ModelLoading { id: string; name: string; stage: string; pct: number | null }
 export interface LocalEnginesInfo {
-  supported: boolean; enabled: boolean; busy: boolean; switching: boolean; blocked: boolean; retry: boolean; tight: string; contexts: ModelContext[]; own: string[]; loaded: { name: string; where: string; other: string } | null; keep_free: { options: number[]; using: number; own: string }; loading: ModelLoading | null; model: string; brain: string; brain_chosen: boolean; thinking: Record<LocalRole, LocalThinking>; models: LocalModel[]; note: string; steps: LocalStep[];
+  supported: boolean; enabled: boolean; busy: boolean; switching: boolean; blocked: boolean; retry: boolean; tight: string; contexts: ModelContext[]; own: string[]; unreserved: string; loaded: { name: string; where: string; other: string } | null; keep_free: { options: number[]; using: number; own: string }; loading: ModelLoading | null; model: string; brain: string; brain_chosen: boolean; thinking: Record<LocalRole, LocalThinking>; models: LocalModel[]; note: string; steps: LocalStep[];
 }
 export interface EngineInfo {
   mode: string; gemini_key: boolean; pipeline: Record<string, string>; sidecar: string; sidecar_first: boolean; sidecar_policy?: string; coding: string;

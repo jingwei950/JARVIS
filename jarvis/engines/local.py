@@ -125,21 +125,35 @@ class _Swap:
 
 
 class _Smaller:
-    """Less context, step by step, for a model that is just short of graphics memory."""
+    """Less context, step by step, for a model that is just short of graphics memory. Never less than the user
+    chose in Magnitude, nor less than Hermes needs from the model that does its jobs."""
 
     def __init__(self, engines: LocalEngines, model_id: str, title: str) -> None:
         self.e, self.model_id, self.title = engines, model_id, title
         self.steps: list[int] | None = None
-        self.before = self.size = 0
-        self.was: dict[str, Any] = (engines.conf.get("contexts") or {}).get(model_id) or {}
+        self.size = 0
+        self.kept: dict[str, Any] = {}      # why the context stays as it is, for the card
+        self.was: dict[str, Any] = engines.lowered(model_id)
 
     def next(self, lack: dict[str, Any] | None) -> bool:
         if not lack or not lack["card"]:
             return False
         try:
             if self.steps is None:
-                self.steps, chosen = magnitude.smaller_contexts(self.model_id, lack)
-                self.before = self.was["before"] if "before" in self.was else chosen
+                steps, chosen = magnitude.smaller_contexts(self.model_id, lack)
+                # `before`: a version of JARVIS that did lower the user's own choice saved it there.
+                own = self.was.get("before") or (chosen if chosen != self.was.get("size") else 0)
+                least = self.e.least_context(self.model_id)
+                self.steps = [] if own else [t for t in steps if t >= least]
+                if own:
+                    self.kept = {"pinned": own, "could": bool(steps)}
+                elif len(self.steps) < len(steps):
+                    self.kept = {"for_hermes": True}
+                if self.kept:
+                    print(f"[Engines] {self.title}: its context is not made smaller, " + (
+                        f"because {own // 1024}K was chosen in Magnitude" if own else
+                        f"or not below {magnitude.SMALLER_CONTEXTS[0] // 1024}K, because Hermes needs that much"),
+                        flush=True)
             if not self.steps:
                 return False
             size = self.steps.pop(0)
@@ -148,7 +162,7 @@ class _Smaller:
             print(f"[Engines] {self.title}: no smaller context, {e}", flush=True)
             return False
         self.size = size
-        self._keep({"size": size, "before": self.before, "failed": True})
+        self._keep({"size": size, "before": 0, "failed": True})
         self.e._refit = True
         print(f"[Engines] {self.title}: {lack['needs'] - lack['free']:.1f} GB of graphics memory short, trying a "
               f"{size // 1024}K context", flush=True)
@@ -157,12 +171,14 @@ class _Smaller:
 
     def undo(self, lack: dict[str, Any] | None) -> None:
         """It didn't help, so the model keeps what it had."""
+        if lack:
+            lack.update(self.kept)
         if not self.size:
             return
         if lack:
             lack["context"] = self.size
         with suppress(EngineError):
-            magnitude.set_context(self.model_id, self.was.get("size", self.before))
+            magnitude.set_context(self.model_id, self.was.get("size", 0))
             self._keep(self.was)
             self.e._refit = False
 
@@ -228,6 +244,7 @@ class LocalEngines:
         self._loaded: dict[str, str] | None = None      # the model that Magnitude really has in memory, and where
         self._shared_before = 0                         # shared graphics memory in use before the load
         self._card_limit = 0                            # bytes Magnitude keeps free on the graphics card
+        self._limits_read = False
         self._ram_limit = 0                             # what Magnitude may hold, 0 for no limit
         self._spill = ""                                # said while graphics memory overflows into normal memory
         self._low = ""                                  # said while less RAM is free than other apps were to have
@@ -333,7 +350,7 @@ class LocalEngines:
             "retry": bool(self.talking and (route.blocked or self._instead)), "models": self._models,
             "note": self.note,
             "keep_free": {"options": KEEP_FREE, "using": self.keep_free, "own": self._own_ram},
-            "contexts": self._own_contexts(), "own": self._set_by_hand(),
+            "contexts": self._own_contexts(), "own": self._set_by_hand(), "unreserved": self._unreserved(),
             "loaded": self._loaded,
             "tight": " ".join(filter(None, (self._spill, self._low or self._tight_now()))),
             "thinking": {role: self._thinking(role) for role in ("talking", "brain")},
@@ -759,13 +776,20 @@ class LocalEngines:
             said += f" The voice uses {holds / 1e9:.1f} GB."
         if lack.get("context"):
             said += f" A smaller context, down to {lack['context'] // 1024}K, was not enough."
+        more = ""
+        if own := lack.get("pinned"):
+            said += f" Its context was left alone, because {own // 1024}K was chosen in Magnitude."
+            more = " Or choose a smaller context for it there." if lack["could"] else ""
+        elif lack.get("for_hermes"):
+            said += " It can't fit with a 64K context, and Hermes's jobs need that much."
+            more = " Or press BRAIN on another model: then this one can have a smaller context."
         if self._card_limit and not self._reserve_is_ours(self._card_limit):
-            return f"{said} Press RESET TO AUTOMATIC below."
+            return f"{said} Press RESET TO AUTOMATIC below.{more}"
         if voice and "1.7B" in self._speaks_with():
-            return f"{said} Choose the lighter 0.6B voice in the ENGINE tab."
+            return f"{said} Choose the lighter 0.6B voice in the ENGINE tab.{more}"
         if voice:
-            return f"{said} Choose the Piper voice in the ENGINE tab: it doesn't use the graphics card."
-        return f"{said} Close programs that use the graphics card, or choose another model."
+            return f"{said} Choose the Piper voice in the ENGINE tab: it doesn't use the graphics card.{more}"
+        return f"{said} Close programs that use the graphics card, or choose another model.{more}"
 
     def _set_effort(self, role: str, effort: str) -> None:
         if role not in ("talking", "brain") or effort not in self._thinking(role)["options"]:
@@ -1019,7 +1043,7 @@ class LocalEngines:
         self._own_ram = "" if not ram or self._set_by_jarvis(ram) else f"{ram / 1024**3:.0f} GB"
         self._ram_limit = ram
         self._tight = ("", "")
-        self._card_limit = card or 0
+        self._card_limit, self._own_limits, self._limits_read = card or 0, card is None, True
         size = int(magnitude.marked(self._reserve_for_voice()))
         # The user's own limit stays, and so does one that is hardly more than needed.
         near = card is not None and -magnitude.STEP < card - size <= 2 * magnitude.STEP
@@ -1031,6 +1055,8 @@ class LocalEngines:
         if self._jobs and not self._away:
             return                  # Hermes is thinking with the model in memory
         self._set_limits(want, (model, None if unknown else needs) if shares else None, stop)
+        if model:
+            self.lowered(model["id"])       # forgets one that the user has changed since
         if model and model["where"] in ("gpu", "ram"):
             self._choose_context(model, say)
         if needs:
@@ -1047,6 +1073,29 @@ class LocalEngines:
         if line := memory.card_line(holds, self._card_limit, by):
             print(line, flush=True)
 
+    def _unreserved(self) -> str:
+        """Only said: a reserve could keep out a model that loads without one."""
+        if not self._limits_read or self._card_limit or self._own_limits or not self._voice_on_card():
+            return ""
+        return ("Nothing is reserved on the graphics card for the voice: Magnitude's VRAM reserve is on automatic, and "
+                "JARVIS leaves it there.")
+
+    def least_context(self, model_id: str) -> int:
+        """JARVIS never gives a model less than this by itself."""
+        return hermes.MIN_CONTEXT if model_id in (self.brain, self._brain_until) and hermes.installed() else 0
+
+    def lowered(self, model_id: str) -> dict[str, Any]:
+        """What JARVIS remembers of the smaller context it gave a model. Forgotten once Magnitude has another one,
+        because then the user chose that."""
+        saved = self.conf.get("contexts") or {}
+        ours = saved.get(model_id) or {}
+        if ours.get("size"):
+            with suppress(EngineError, TypeError, ValueError):
+                if magnitude.pinned_context(model_id) != ours["size"]:
+                    self._save(contexts={**saved, model_id: None})
+                    return {}
+        return ours
+
     def _own_contexts(self) -> list[dict[str, Any]]:
         """Models that got a smaller context on the card, so that it can be undone there."""
         names = {m["id"]: m["name"] for m in self._models}
@@ -1060,7 +1109,8 @@ class LocalEngines:
         if free is None or ours.get("normal") or ours.get("failed") or ours.get("before"):
             return
         try:
-            found = magnitude.context_for(model["id"], free - self._card_limit, bool(ours))
+            least = self.least_context(model["id"])
+            found = magnitude.context_for(model["id"], free - self._card_limit, bool(ours), least)
             if not found or found[0] == ours.get("size", found[1]):
                 return
             size, usual = found
@@ -1073,11 +1123,12 @@ class LocalEngines:
         self._refit = True
         print(f"[Engines] {model['name']}: {size // 1024}K context instead of "
               f"{(usual if size != usual else ours['size']) // 1024}K, " + (
-                  "to keep more of it on the graphics card" if size != usual else "there is room again"), flush=True)
+                  "to keep more of it on the graphics card" if size != usual else
+                  "because Hermes needs 64K" if ours["size"] < least else "there is room again"), flush=True)
 
     def _normal_context(self, model_id: str) -> None:
         """What the model had before JARVIS gave it less."""
-        ours = (self.conf.get("contexts") or {}).get(model_id) or {}
+        ours = self.lowered(model_id)
         if not ours.get("size"):
             self.publish()
             return
@@ -1091,7 +1142,7 @@ class LocalEngines:
     def _look_at_limits(self) -> None:
         with suppress(EngineError):
             card, self._ram_limit = magnitude.limits()
-            self._card_limit, self._own_limits = card or 0, card is None
+            self._card_limit, self._own_limits, self._limits_read = card or 0, card is None, True
 
     def _tool_limits(self) -> dict[str, str]:
         saved = self._config().get_provider_config(SERVICE)
@@ -1115,7 +1166,8 @@ class LocalEngines:
         return own
 
     def _reset(self) -> None:
-        """RESET TO AUTOMATIC: every limit goes, whoever set it, and the talking model loads afresh."""
+        """RESET TO AUTOMATIC: every limit goes, whoever set it, and the talking model loads afresh. A context the
+        user chose is not one of them: it stays, or comes back when JARVIS had lowered it."""
         self._start_magnitude()
         with self._quiet("model"):
             self._step("model", "doing", "Resetting the limits")
@@ -1126,9 +1178,9 @@ class LocalEngines:
                 magnitude.reset_limits()
                 card = magnitude.marked(self._reserve_for_voice())
                 magnitude.set_limits(card)
-                for model_id, ours in (self.conf.get("contexts") or {}).items():
-                    if ours:
-                        magnitude.set_context(model_id, 0)
+                for model_id in self.conf.get("contexts") or {}:
+                    if (ours := self.lowered(model_id)).get("size"):
+                        magnitude.set_context(model_id, ours.get("before") or 0)
                 self._save(reserve=card, ram_max="", contexts={})
                 self._config().save_providers(creds={SERVICE: {"max_tools": "", "max_tool_chars": ""}})
         self._look_at_limits()

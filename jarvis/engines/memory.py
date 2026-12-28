@@ -248,7 +248,7 @@ def card_line(voice: int, reserve: int, by: str) -> str:
     if not c:
         return ""
     rest = max(0, c["total"] - c["free"] - voice)
-    kept = f"{reserve / GB:.1f} GB of that kept free, set by {by}" if reserve else "nothing kept free"
+    kept = f"{reserve / GB:.1f} GB of that kept free, set by {by}" if reserve else "nothing kept free for the voice"
     return (f"[Engines] graphics card: {c['free'] / GB:.1f} of {c['total'] / GB:.1f} GB free ({kept}); "
             f"the voice holds {voice / GB:.1f} GB; Windows, other programs and the driver {rest / GB:.1f} GB")
 
