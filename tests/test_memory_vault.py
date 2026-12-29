@@ -602,3 +602,41 @@ def test_an_unknown_subject_goes_to_notes(store) -> None:
     saving, mm = store
     saving.save({"category": "music", "key": "Favourite Band", "value": "Muse"}, "My favourite band is Muse")
     assert mm.load_memory()["notes"]["favourite_band"]["value"] == "Muse"
+
+
+# --- the Private folder ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("folder", ["JARVIS/Private", "jarvis/private/deeper"])
+def test_no_answer_or_prompt_holds_anything_from_the_private_folder(tmp_path, monkeypatch, folder) -> None:
+    from plugins import obsidian_vault as ov
+    secret = tmp_path / folder / "Hidden page.md"
+    secret.parent.mkdir(parents=True)
+    secret.write_text("- Code word: zebra\n", "utf-8")
+    (tmp_path / "Open.md").write_text("- Animal: horse\n", "utf-8")
+    settings = {"vault_path": str(tmp_path), "allow_writes": True, "writable_folders": f"wiki, {folder}"}
+    monkeypatch.setattr(ov, "_settings", lambda: settings)
+    monkeypatch.setattr(ov, "_writes_on", lambda s: True)
+    asks = [{"action": "search", "query": "zebra"}, {"action": "recent"}, {"action": "list", "folder": folder},
+            {"action": "list", "folder": folder.split("/")[0]}, {"action": "list", "folder": f"wiki/../{folder}"},
+            *({"action": "read", "note": n} for n in ("Hidden page", "hidden", f"{folder}/Hidden page",
+                                                      f"wiki/../{folder}/Hidden page")),
+            *({"action": "write", "note": f"{folder}/Hidden page", "content": "x", "mode": m}
+              for m in ("create", "append", "replace"))]
+    (tmp_path / "wiki").mkdir()
+    for ask in asks:
+        said = ov.run(ask)
+        said = said.replace(str(ask.get("query") or ask.get("note") or ask.get("folder")), "")  # what was asked
+        assert not any(w in said.lower() for w in ("zebra", "hidden", "private/")), ask
+    assert "zebra" not in ov.prompt_context()
+    assert secret.read_text("utf-8") == "- Code word: zebra\n"
+    assert "horse" in ov.run({"action": "read", "note": "Open"})
+
+
+def test_the_private_folder_is_not_taken_into_memory(make) -> None:
+    pc = make("PC")
+    pc.put(notes__a="1")
+    private = pc.vault / "JARVIS" / "Private" / "Notes.md"
+    private.parent.mkdir()
+    private.write_text("- B: 2\n", "utf-8")
+    assert pc.facts() == {"notes/a": "1"}
+    assert private.read_text("utf-8") == "- B: 2\n"

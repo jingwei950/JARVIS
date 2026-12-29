@@ -23,6 +23,7 @@ from pathlib import Path
 
 FOLDER = "JARVIS"
 RECORDS = ".sync"       # inside FOLDER; Obsidian does not show dot folders
+PRIVATE = "Private"     # inside FOLDER; the user's, for models on their own computers only
 
 NOTES = {
     "identity":      "About me",
@@ -112,6 +113,20 @@ def line_for(key: str, value: str) -> str:
         return f"- {value}"
     label = re.sub(r"_+", " ", key).strip()
     return f"- {label[:1].upper()}{label[1:]}: {value}"
+
+
+def is_private(vault: Path, path: Path) -> bool:
+    """Is it JARVIS/Private or something in it, however the path is spelled? No
+    tool can tell yet which model asks, so for now nothing hands these out."""
+    want = (FOLDER.casefold(), PRIVATE.casefold())
+    for root, p in ((vault, path), (vault.resolve(), path.resolve())):
+        try:
+            parts = p.relative_to(root).parts
+        except ValueError:
+            continue
+        if tuple(x.casefold() for x in parts[:2]) == want:
+            return True
+    return False
 
 
 def _scan(text: str):
