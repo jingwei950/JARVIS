@@ -360,6 +360,18 @@ def is_resume_rejected(err: str) -> bool:
             or "already connected" in low or "existing client" in low)
 
 
+def sleep_keepalive_chunk(sample_rate: int) -> bytes:
+    """The silence sent every 20 s while asleep, to keep the Live session open.
+
+    One full second of 16-bit mono. gemini-3.8-live deletes a session that has
+    heard only 0.1 s every 20 s (or every 5 s) exactly 8 minutes after it
+    connected, with "1008 Requested entity was not found", and its resumption
+    handle dies with it. Measured on 2026-12-13: 1 s every 20 s and continuous
+    audio both kept the session up and resumable past 11 minutes.
+    """
+    return b"\x00\x00" * sample_rate
+
+
 def live_model() -> str:
     """The Live model to open the conversation with: the first rung that is not
     resting. If every one is resting the ladder is used from the top anyway —
