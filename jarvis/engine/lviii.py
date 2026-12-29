@@ -10,6 +10,7 @@ through the callbacks the old loop registers on it. Nothing in the old loop chan
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 import sys
@@ -195,6 +196,10 @@ class HudUI:
         if brief:
             event["close_after"] = self.BRIEF_CLOSE_MS
         self.bus.emit("hud.report", event)
+
+    def stop_engines(self) -> None:
+        """Before the voice loop ends the process itself (the shutdown_jarvis tool)."""
+        self._a.engines.shutdown()
 
     def show_content(self, label: Any, text: Any, *args: Any, **kwargs: Any) -> None:
         label, body = str(label or ""), str(text or "")
@@ -1736,7 +1741,8 @@ class LegacyEngine(Engine):
                 log.exception("the LVIII voice loop stopped")
                 loop.call_soon_threadsafe(self.a.set_state, "error", f"Voice loop stopped: {exc}")
             finally:
-                loop.call_soon_threadsafe(self._done.set)
+                with contextlib.suppress(RuntimeError):     # JARVIS has closed meanwhile
+                    loop.call_soon_threadsafe(self._done.set)
 
         self.a.set_state("initialising")
         self._thread = threading.Thread(target=runner, name="lviii-live", daemon=True)
@@ -1931,7 +1937,7 @@ class LegacyEngine(Engine):
     async def stop(self) -> None:
         live = self.live
         if live is not None:
-            await asyncio.to_thread(live.finish, 10.0)
+            await asyncio.to_thread(live.finish)
 
 
 __all__ = ["HudUI", "LegacyEngine"]

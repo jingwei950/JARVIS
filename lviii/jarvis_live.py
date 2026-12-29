@@ -95,6 +95,7 @@ from core.wake_word            import (
 # How long the assistant stays awake with no user speech before it auto-sleeps
 # again (wake-word mode only).
 WAKE_SLEEP_TIMEOUT = 120.0   # seconds (2 minutes)
+_WRAP_UP_S = 12.0            # for the session's summary when JARVIS closes
 
 def get_base_dir():
     if getattr(sys, "frozen", False):
@@ -672,6 +673,8 @@ def _keep_context_of(exc: BaseException) -> bool:
 
 
 class JarvisLive:
+    _quitting = False       # JARVIS is closing: no reconnect, no alert
+
     def __init__(self, ui: JarvisUI):
         # Platform limits are announced once per run, not once per
         # reconnect: a dropped connection is not news about Wayland.
@@ -1222,8 +1225,9 @@ class JarvisLive:
         return task
 
     async def _wrap_up(self) -> None:
+        self._quitting = True       # no reconnects, no alerts
         try:
-            await asyncio.wait_for(self._save_session_summary(), timeout=12)
+            await asyncio.wait_for(self._save_session_summary(), timeout=_WRAP_UP_S)
         except Exception as e:
             print(f"[JARVIS] session summary not saved on exit: {e!r}")
 
@@ -1243,15 +1247,19 @@ class JarvisLive:
         except Exception as e:
             print(f"[Tasks] shutdown: {e}")
 
-    def finish(self, timeout: float = 15.0) -> None:
+    def finish(self, timeout: float = _WRAP_UP_S + 3) -> None:
         """Called on the Qt thread after the window has closed. The window is
         already gone, so this wait is not something anybody sits through."""
+        self._quitting = True
         loop = getattr(self, "_loop", None)
         if loop is not None and loop.is_running():
             try:
                 asyncio.run_coroutine_threadsafe(self._wrap_up(), loop).result(timeout)
             except Exception as e:
                 print(f"[JARVIS] wrap-up cut short: {e!r}")
+            task = getattr(self, "_run_task", None)
+            if task is not None and loop.is_running():
+                loop.call_soon_threadsafe(task.cancel)
         self._stop_engines()
 
     # ── Routines (core/routines) ─────────────────────────────────────────────────
@@ -2125,6 +2133,11 @@ class JarvisLive:
                             await asyncio.sleep(1.5)
                     await asyncio.gather(_goodbye(), self._wrap_up())
                     self._stop_engines()
+                    try:
+                        # Magnitude and Hermes, if JARVIS started them
+                        await asyncio.wait_for(asyncio.to_thread(self.ui.stop_engines), 30)
+                    except Exception as e:
+                        print(f"[JARVIS] stopping the model servers: {e!r}")
                     _exit_process(0)
                 self._keep_task(asyncio.create_task(_do_shutdown()))
 
@@ -2936,21 +2949,27 @@ class JarvisLive:
             "Focus on what the user accomplished or discussed. "
             "Output ONLY the summary text, nothing else:\n\n" + convo
         )
+        summary = ""
         try:
             from core import gemini
             summary = await asyncio.to_thread(
                 gemini.text, prompt, gemini.SMART, None, 30_000,
             )
-            if summary:
-                save_session_summary(summary, lang)
         except Exception as e:
             print(f"[Memory] ⚠️ Session summary failed: {e}")
+        finally:
+            # Also when JARVIS closes before the model has answered: then in the user's own words.
+            if not summary and self._quitting:
+                asked = [line[6:].strip() for line in log if line.startswith("User: ")][-3:]
+                summary = f"The user said: {' / '.join(asked)}"[:300] if asked else ""
+            if summary:
+                save_session_summary(summary, lang)
 
     # ── System monitor ──────────────────────────────────────────────────────────
 
     async def _run_system_monitor(self) -> None:
         """Background task: voice alerts when metrics exceed thresholds."""
-        while True:
+        while not self._quitting:
             await asyncio.sleep(10)
             alert = await asyncio.to_thread(self._sys_monitor.check)
             if not alert or not self.session or not self._awake:
@@ -3239,6 +3258,14 @@ class JarvisLive:
             await engine.close()
 
     async def run(self):
+        self._run_task = asyncio.current_task()
+        try:
+            await self._run()
+        except asyncio.CancelledError:
+            if not self._quitting:
+                raise
+
+    async def _run(self):
         self._loop = asyncio.get_event_loop()
         self._reconnect_event = asyncio.Event()
         self._wake_kick = asyncio.Event()
@@ -3276,7 +3303,7 @@ class JarvisLive:
             print(f"[Dashboard] Disabled: {e}")
             self._dashboard = None
 
-        while True:
+        while not self._quitting:
             try:
                 self._ensure_executor()
                 print("[JARVIS] Connecting...")
@@ -3460,6 +3487,8 @@ class JarvisLive:
             except SystemExit:
                 raise
             except BaseException as e:
+                if self._quitting:
+                    return
                 # Catches both Exception and BaseExceptionGroup (Python 3.11+
                 # TaskGroup raises BaseExceptionGroup when tasks are cancelled
                 # externally, which `except Exception` would miss, letting the
