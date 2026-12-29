@@ -114,6 +114,7 @@ IGNORED: dict[str, str] = {
     "ui": "the old Qt window module (ui.py); the HUD replaced it",
     "AppKit": "comes with pyobjc-framework-Quartz (pyobjc-framework-Cocoa)",
     "win32clipboard": "part of pywin32",
+    "huggingface_hub": "comes with faster-qwen3-tts and faster-whisper, which are what needs it",
     "paddleocr": "an alternative OCR engine; rapidocr is the one suggested",
     "pyatspi": "Linux accessibility, from the system package manager",
     "Xlib": "Linux only, from the system package manager",
