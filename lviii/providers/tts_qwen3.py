@@ -182,6 +182,23 @@ def _check_transformers() -> None:
         raise RuntimeError(problem)
 
 
+def _from_disk(cls, name: str):
+    """The voice from the files that were downloaded before, or None. By its name, huggingface.co is asked about
+    every file first, on every start: 8 s on the PC, and longer without internet."""
+    try:
+        from huggingface_hub import snapshot_download
+        folder = snapshot_download(name, local_files_only=True)
+    except Exception:       # not downloaded yet
+        return None
+    try:
+        return cls.from_pretrained(folder)
+    except Exception as e:
+        if _card_is_full(e):
+            raise
+        print(f"[Pipeline] the voice on disk is not complete ({str(e)[:120]}): asking huggingface.co", flush=True)
+        return None
+
+
 def _load(name: str):
     """Load (once) and warm a model. Runs on the worker thread only."""
     if name in _models:
@@ -189,7 +206,7 @@ def _load(name: str):
     _check_transformers()
     from faster_qwen3_tts import FasterQwen3TTS
 
-    model = FasterQwen3TTS.from_pretrained(name)
+    model = _from_disk(FasterQwen3TTS, name) or FasterQwen3TTS.from_pretrained(name)
     model.warmup()
     _models[name] = model
     return model

@@ -95,6 +95,8 @@ from core.wake_word            import (
 # How long the assistant stays awake with no user speech before it auto-sleeps
 # again (wake-word mode only).
 WAKE_SLEEP_TIMEOUT = 120.0   # seconds (2 minutes)
+_READY_WAIT_S = 240.0        # the opening briefing waits this long for a local model and voice
+_ALERT_FRESH_S = 300.0       # an alert that could not be said by then is only in the log
 _WRAP_UP_S = 12.0            # for the session's summary when JARVIS closes
 
 def get_base_dir():
@@ -674,6 +676,9 @@ def _keep_context_of(exc: BaseException) -> bool:
 
 class JarvisLive:
     _quitting = False       # JARVIS is closing: no reconnect, no alert
+    _warm: asyncio.Task | None = None       # the local model and voice getting ready
+    _briefing_waits = False
+    _alert: tuple[str, float] | None = None     # one that could not be said yet, and until when it is news
 
     def __init__(self, ui: JarvisUI):
         # Platform limits are announced once per run, not once per
@@ -1114,7 +1119,7 @@ class JarvisLive:
                 continue
             with self._speaking_lock:
                 speaking = self._is_speaking
-            if speaking:
+            if speaking or self._briefing_waits:
                 continue
             if (time.monotonic() - self._last_user_speech) > self._wake_sleep_timeout:
                 self.sleep(reason="no speech for 2 minutes")
@@ -1306,7 +1311,8 @@ class JarvisLive:
         self.plugin_say(
             "[REMINDER — the user asked earlier to be reminded of this now]\n"
             f"{text}\n"
-            "Remind them now, briefly, in the language they speak with you. Do not call any tools."
+            "Remind them now, briefly, in the language they speak with you. Do not call any tools.",
+            what=f'the reminder "{text}"',
         )
 
     def _routine_builtin(self, name: str, options: dict) -> None:
@@ -1357,46 +1363,55 @@ class JarvisLive:
             lang   = (lang_e.get("value", "") if isinstance(lang_e, dict) else str(lang_e)).strip() or "English"
             lang   = {"en": "English", "zh": "Mandarin Chinese"}.get(get_language(), lang)  # a locked language wins
             for alert in alerts:
-                if not self.session:
-                    return
                 msg = (
                     f"{alert}\n\n"
                     f"Inform the user about this development naturally in {lang}. "
                     "One brief sentence only."
                 )
-                await self.session.send_client_content(
-                    turns={"role": "user", "parts": [{"text": msg}]},
-                    turn_complete=True,
-                )
-                print("[JARVIS] Monitor alert sent.")
+                if await self._tell(msg, f'the news "{" ".join(alert.split())[:120]}"'):
+                    print("[JARVIS] Monitor alert sent.")
                 await asyncio.sleep(6)   # gap between consecutive alerts
         except Exception as e:
             print(f"[Monitor] ⚠️ Background check error: {e}")
 
-    def plugin_say(self, instruction: str) -> None:
+    async def _tell(self, text: str, what: str) -> bool:
+        """Have something said that the user did not ask for. When that can't be done the log says so:
+        news, alerts and reminders are never lost in silence."""
+        end = time.monotonic() + 60
+        while self.session is None and not self._quitting and time.monotonic() < end:
+            await asyncio.sleep(0.5)        # a reconnect takes seconds
+        if self._quitting:
+            return False
+        try:
+            if self.session is None:
+                raise RuntimeError("no connection")
+            if getattr(self, "_engine", None) is not None and not text.lstrip().startswith("["):
+                text = f"[FROM THE APP, not said by the user]\n{text}"
+            await self.session.send_client_content(
+                turns={"role": "user", "parts": [{"text": text}]},
+                turn_complete=True,
+            )
+            return True
+        except Exception as e:
+            print(f"[JARVIS] could not say {what}: {e!r}")
+            self.ui.write_log(f"SYS: Could not say {what}: {str(e) or type(e).__name__}")
+            return False
+
+    def plugin_say(self, instruction: str, what: str = "") -> None:
         """
         Thread-safe speech channel for plugins: lets a plugin ask JARVIS to
         say something short WHILE its run() is still executing (plugins block
         their executor thread, so they can't speak through the tool response
         until they finish). The instruction is injected into the Live session
         exactly like a proactive check-in; Gemini phrases it naturally in the
-        user's language. Silently a no-op when no session is connected.
+        user's language. During a reconnect it waits for the new session.
         """
         loop = getattr(self, "_loop", None)
-        if not loop or not self.session:
+        if not loop:
             return
-
-        async def _say():
-            try:
-                await self.session.send_client_content(
-                    turns={"role": "user", "parts": [{"text": instruction}]},
-                    turn_complete=True,
-                )
-            except Exception as e:
-                print(f"[PluginSay] {e}")
-
+        what = what or f'"{" ".join(str(instruction).split())[:80]}"'
         try:
-            asyncio.run_coroutine_threadsafe(_say(), loop)
+            asyncio.run_coroutine_threadsafe(self._tell(instruction, what), loop)
         except Exception as e:
             print(f"[PluginSay] {e}")
 
@@ -2106,6 +2121,7 @@ class JarvisLive:
 
             elif name == "shutdown_jarvis":
                 self.ui.write_log("SYS: Shutdown requested.")
+                result = "JARVIS closes now. Say a brief natural goodbye."
                 async def _do_shutdown():
                     # The goodbye is said while the summary is written, and the
                     # process ends once the goodbye has been HEARD — a fixed 1.5 s
@@ -2116,12 +2132,14 @@ class JarvisLive:
                         try:
                             if self._turn_done_event:
                                 self._turn_done_event.clear()
-                            await self.session.send_client_content(
-                                turns={"role": "user", "parts": [{"text": "Say a brief natural goodbye to the user."}]},
-                                turn_complete=True,
-                            )
+                            local = getattr(self, "_engine", None) is not None
+                            if not local:       # a local model says it as its answer to this tool
+                                await self.session.send_client_content(
+                                    turns={"role": "user", "parts": [{"text": "Say a brief natural goodbye to the user."}]},
+                                    turn_complete=True,
+                                )
                             if self._turn_done_event:
-                                await asyncio.wait_for(self._turn_done_event.wait(), timeout=8.0)
+                                await asyncio.wait_for(self._turn_done_event.wait(), timeout=20.0 if local else 8.0)
                             deadline = time.monotonic() + 6.0
                             while time.monotonic() < deadline:
                                 with self._speaking_lock:
@@ -2804,8 +2822,13 @@ class JarvisLive:
         news_future = (loop.run_in_executor(None, _fetch_news_sync, topic)
                        if want_news else None)
 
+        local, talked = getattr(self, "_engine", None) is not None, False
+        if local:
+            talked = await self._until_ready()
+            if self._quitting:
+                return
         await asyncio.sleep(0.3)
-        if not self.session:
+        if not self.session and not local:
             return
 
         # ── Phase 1: instant greeting ─────────────────────────────────────────
@@ -2818,7 +2841,8 @@ class JarvisLive:
         name_clause = f" Address the user as {name}." if name else ""
 
         # Inject last session context if available — pop removes it so it's never repeated
-        last = await asyncio.to_thread(pop_last_session)
+        asleep = local and not self._awake
+        last = None if talked or asleep else await asyncio.to_thread(pop_last_session)
         session_clause = ""
         if last:
             try:
@@ -2836,14 +2860,56 @@ class JarvisLive:
             f"Keep it to 2 short sentences max. Do not call any tools.{lang_clause}{name_clause}"
         )
 
+        def news_part(news_text: str) -> str:
+            """What to say about the news, which goes up on the screen first."""
+            lang_str = (f" Speak in {lang} unless the user has since "
+                        f"spoken another language, in which case use theirs."
+                        if lang else "")
+            extra_clause = (f"\n\nThen also do this, which the user asked to be part of "
+                            f"their briefing: {extra} — you may use tools for it."
+                            if extra else "")
+            no_tools = "" if extra else " Do not call any tools."
+            if not want_news:
+                return (f"[BRIEFING] The user asked for this to be part of their briefing: "
+                        f"{extra} — do it now, using tools if it needs them.{lang_str}")
+            if not news_text or news_text.startswith(("No news found", "Search failed", "Please provide")):
+                self.ui.write_log(f"SYS: News unavailable — backend returned: {news_text[:120]!r}")
+                return ("[BRIEFING] News headlines could not be fetched right now. "
+                        f"Let the user know briefly.{extra_clause}{lang_str}")
+            # Show on UI content panel immediately
+            default_topic = topic == "top world news today"
+            self.ui.show_content("NEWS — top world news today" if default_topic else "NEWS", news_text)
+            return (f"[BRIEFING] Here are today's news headlines ({topic}):\n{news_text}\n\n"
+                    "Pick ONE headline, summarise it in one sentence, then say the full list "
+                    f"is displayed on screen.{no_tools}{extra_clause}{lang_str}")
+
+        async def fetched(limit: float) -> str:
+            if news_future is None:
+                return ""
+            try:
+                # Shielded: news that comes too late for this wait can still be used by the next one.
+                return await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(news_future)), limit) or ""
+            except asyncio.TimeoutError:
+                raise
+            except Exception as e:
+                self.ui.write_log(f"SYS: News fetch failed: {e!r}")
+                return ""
+
+        if local:
+            self.ui.mark_briefing()     # again: getting ready took a while
+            try:
+                await self._local_briefing("" if talked else p1, news_part, fetched, want_news, extra, asleep)
+            except Exception as e:
+                traceback.print_exc()
+                self.ui.write_log(f"SYS: The briefing failed: {e!r}")
+            return
+
         # Clear the turn-done event so we can wait for Phase 1 to finish
         if self._turn_done_event:
             self._turn_done_event.clear()
 
-        await self.session.send_client_content(
-            turns={"role": "user", "parts": [{"text": p1}]},
-            turn_complete=True,
-        )
+        if not await self._tell(p1, "the greeting"):
+            return
         print("[JARVIS] Briefing phase 1 (greeting) sent.")
         if not want_news and not extra:
             return
@@ -2851,13 +2917,8 @@ class JarvisLive:
         # ── Phase 2: fire as soon as Phase 1 audio is done ───────────────────
         async def _deliver_news():
             try:
-                lang_str = (f" Speak in {lang} unless the user has since "
-                            f"spoken another language, in which case use theirs."
-                            if lang else "")
-
                 # Wait for news fetch (already running) and Phase 1 turn-complete
                 # in parallel — whichever takes longer determines the wait time
-                news_done   = asyncio.wrap_future(news_future) if news_future else None
                 turn_waited = False
                 if self._turn_done_event:
                     try:
@@ -2870,64 +2931,78 @@ class JarvisLive:
                 # Phase 1, but audio may still be playing.  Waiting a beat here
                 # prevents Phase 2 audio from arriving while Phase 1 is mid-sentence
                 # (which sounds like a "repeated first response" to the user).
-                if turn_waited:
-                    await asyncio.sleep(0.8)
-                else:
-                    await asyncio.sleep(1.0)
+                await asyncio.sleep(0.8 if turn_waited else 1.0)
 
-                news_text = ""
-                if news_done is not None:
-                    try:
-                        news_text = await asyncio.wait_for(news_done, timeout=8.0)
-                    except Exception as e:
-                        self.ui.write_log(f"SYS: News fetch timed out/failed: {e!r}")
-                        news_text = ""
-
-                if not self.session:
-                    return
-
-                extra_clause = (f"\n\nThen also do this, which the user asked to be part of "
-                                f"their briefing: {extra} — you may use tools for it."
-                                if extra else "")
-                no_tools = "" if extra else " Do not call any tools."
-
-                failed = (not news_text) or news_text.startswith(
-                    ("No news found", "Search failed", "Please provide")
-                )
-                if not want_news:
-                    p2 = (f"[BRIEFING] The user asked for this to be part of their briefing: "
-                          f"{extra} — do it now, using tools if it needs them.{lang_str}")
-                elif not failed:
-                    # Show on UI content panel immediately
-                    default_topic = topic == "top world news today"
-                    self.ui.show_content("NEWS — top world news today" if default_topic else "NEWS",
-                                         news_text)
-
-                    p2 = (
-                        f"[BRIEFING] Here are today's news headlines ({topic}):\n{news_text}\n\n"
-                        "Pick ONE headline, summarise it in one sentence, then say the full list "
-                        f"is displayed on screen.{no_tools}{extra_clause}{lang_str}"
-                    )
-                else:
-                    self.ui.write_log(
-                        f"SYS: News unavailable — backend returned: {news_text[:120]!r}"
-                    )
-                    p2 = (
-                        "News headlines could not be fetched right now. "
-                        f"Let the user know briefly.{extra_clause}{lang_str}"
-                    )
-
-                await self.session.send_client_content(
-                    turns={"role": "user", "parts": [{"text": p2}]},
-                    turn_complete=True,
-                )
-                print("[JARVIS] Briefing phase 2 (news) sent.")
+                try:
+                    news_text = await fetched(8.0)
+                except asyncio.TimeoutError:
+                    self.ui.write_log("SYS: News fetch timed out.")
+                    news_text = ""
+                if await self._tell(news_part(news_text), "the news in the briefing"):
+                    print("[JARVIS] Briefing phase 2 (news) sent.")
             except Exception as e:
                 print(f"[Briefing] Phase 2 error: {e}")
                 print(f"[JARVIS] Briefing phase 2 failed: {e}")
                 self.ui.write_log("SYS: Could not fetch the news for the briefing.")
 
         self._keep_task(asyncio.create_task(_deliver_news()))
+
+    async def _until_ready(self) -> bool:
+        """Until the local model and voice are ready and nobody is talking. A greeting sent before that waits
+        behind both, and so does the user's first question. True when the user has spoken meanwhile."""
+        def said() -> tuple:
+            return getattr(self, "_last_heard", ""), self._last_user_speech
+
+        before, end = said(), time.monotonic() + _READY_WAIT_S
+        self._briefing_waits = True         # or two minutes without a word would put JARVIS to sleep first
+        try:
+            while not self._quitting and time.monotonic() < end:
+                engine = self._engine
+                with self._speaking_lock:
+                    speaking = self._is_speaking
+                ready = engine is None or (self._warm is not None and self._warm.done() and not engine.busy)
+                if (self.session and ready and not speaking
+                        and (said() == before or time.monotonic() - self._last_user_speech > 2)):
+                    break
+                await asyncio.sleep(0.1)
+            talked = said() != before
+            self._last_user_speech = time.monotonic()
+            return talked
+        finally:
+            self._briefing_waits = False
+
+    async def _local_briefing(self, greeting: str, news_part, fetched, want_news: bool, extra: str,
+                              asleep: bool) -> None:
+        """The greeting and the news as one answer. The news has usually arrived while the model loaded."""
+        first = greeting and f"[BRIEFING] You have just started. {greeting}"
+        rest = ""
+        try:
+            if want_news or extra:
+                rest = news_part(await fetched(3.0))
+                if greeting:
+                    first = ("[BRIEFING] You have just started. First: "
+                             + greeting.replace(", and say you are fetching the news now", "")
+                                       .replace(" Do not call any tools.", "")
+                             + "\nThen, in the same answer: " + rest.removeprefix("[BRIEFING] "))
+                else:
+                    first = rest
+        except asyncio.TimeoutError:
+            pass                            # the greeting goes ahead
+        if asleep:
+            self.ui.write_log("SYS: JARVIS was asleep when the briefing was ready"
+                              + (", so the news is only on the screen." if rest and want_news else "."))
+            return
+        if first and await self._tell(first, "the greeting and the news"):
+            print("[JARVIS] Briefing sent" + (" with the news." if rest else "; the news follows."
+                                              if want_news else "."))
+        if rest or not (want_news or extra):
+            return
+        try:
+            rest = news_part(await fetched(60.0))
+        except asyncio.TimeoutError:
+            self.ui.write_log("SYS: News fetch timed out.")
+            rest = news_part("")
+        await self._tell(rest, "the news in the briefing")
 
     # ── Session memory ──────────────────────────────────────────────────────────
 
@@ -2971,21 +3046,37 @@ class JarvisLive:
         """Background task: voice alerts when metrics exceed thresholds."""
         while not self._quitting:
             await asyncio.sleep(10)
-            alert = await asyncio.to_thread(self._sys_monitor.check)
-            if not alert or not self.session or not self._awake:
+            alert = await asyncio.to_thread(self._sys_monitor.check, self._own_work())
+            if alert:
+                for line in re.findall(r"\[SYSTEM_ALERT\] (.*?)(?= Warn the| Briefly inform|$)", alert):
+                    self.ui.write_log(f"SYS: {line}")
+                if self._alert:
+                    alert = f"{self._alert[0]} {alert}"
+                self._alert = (alert, time.monotonic() + _ALERT_FRESH_S)
+            if self._alert is None:
+                continue
+            if time.monotonic() > self._alert[1]:
+                self._alert = None      # old news by now, and in the log
+                continue
+            if not self.session or not self._awake:
                 continue
             # Don't interrupt an active conversation
             with self._speaking_lock:
                 speaking = self._is_speaking
             if speaking or (time.monotonic() - self._last_user_speech) < 10:
                 continue
-            try:
-                await self.session.send_client_content(
-                    turns={"role": "user", "parts": [{"text": alert}]},
-                    turn_complete=True,
-                )
-            except Exception as e:
-                print(f"[Monitor] ⚠️ Could not send alert: {e}")
+            alert, self._alert = self._alert[0], None
+            await self._tell(alert, "the alert above")
+
+    def _own_work(self) -> bool:
+        """JARVIS keeps this computer busy itself: its voice and model load, or it is answering."""
+        engine, warm = getattr(self, "_engine", None), self._warm
+        with self._speaking_lock:
+            speaking = self._is_speaking
+        if engine is None:
+            return False
+        from jarvis.engines import route
+        return speaking or bool(warm and not warm.done()) or engine.busy or route.working()
 
     # ── Background monitor ──────────────────────────────────────────────────────
 
@@ -3011,11 +3102,8 @@ class JarvisLive:
                                 f"Inform the user about this development naturally in {lang}. "
                                 "One brief sentence only."
                             )
-                            await self.session.send_client_content(
-                                turns={"role": "user", "parts": [{"text": msg}]},
-                                turn_complete=True,
-                            )
-                            print("[JARVIS] Monitor alert sent.")
+                            if await self._tell(msg, f'the news "{" ".join(alert.split())[:120]}"'):
+                                print("[JARVIS] Monitor alert sent.")
                             await asyncio.sleep(6)   # gap between consecutive alerts
                     except Exception as e:
                         print(f"[Monitor] ⚠️ Background check error: {e}")
@@ -3251,10 +3339,12 @@ class JarvisLive:
         # signal and the detector stays out of the way.
         engine.auto_turn = not self._ptt_enabled
         self._engine = engine
+        engine.say_later(self.__dict__.pop("_unsaid", []))
         try:
             yield engine
         finally:
             self._engine = None
+            self._unsaid = engine.unsaid()
             await engine.close()
 
     async def run(self):
@@ -3469,7 +3559,7 @@ class JarvisLive:
                     # seconds and every one after it 1.2 — and eight seconds of
                     # nothing is how a working assistant gets reported broken.
                     if self._engine is not None:
-                        tg.create_task(self._engine.warmup())
+                        self._warm = tg.create_task(self._engine.warmup())
 
                     # Morning briefing — fires once per process launch (if enabled).
                     # Skipped in wake-word mode: it comes up asleep, and a briefing

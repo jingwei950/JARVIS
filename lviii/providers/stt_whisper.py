@@ -114,13 +114,13 @@ class WhisperSTT:
             _load_cuda_libraries()
         from faster_whisper import WhisperModel
         t0 = time.monotonic()
-        model = WhisperModel(
-            self.model_name,
-            device=self.device,
-            compute_type=self._compute_type(),
-            cpu_threads=_threads(),
-            download_root=self.download_root,
-        )
+        how = dict(device=self.device, compute_type=self._compute_type(), cpu_threads=_threads(),
+                   download_root=self.download_root)
+        try:
+            # The files on disk, without asking huggingface.co about them on every start.
+            model = WhisperModel(self.model_name, local_files_only=True, **how)
+        except Exception:       # not downloaded yet, or not complete
+            model = WhisperModel(self.model_name, **how)
         return model, time.monotonic() - t0
 
     async def _ensure_model(self, log=None):
