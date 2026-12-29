@@ -475,7 +475,7 @@ def _profile_note(vault: Path) -> Path | None:
     """The note that describes the user: me.md by the vault's own convention."""
     for name in ("me.md", "Me.md", "About me.md", "about-me.md"):
         p = vault / name
-        if p.is_file():
+        if p.is_file() and not _private(vault, p):
             return p
     return None
 
@@ -518,7 +518,7 @@ def prompt_context() -> str:
             lines.append(f"\nFrom {profile.name} (the user's profile, written by them):\n"
                          + _clip(body, 2500))
         index = vault / "wiki" / "index.md"
-        if index.is_file():
+        if index.is_file() and not _private(vault, index):
             _, body = _split_frontmatter(_read_text(index))
             lines.append("\nFrom wiki/index.md (what the wiki covers):\n" + _clip(body, 1500))
         return "\n".join(lines)

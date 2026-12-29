@@ -327,8 +327,12 @@ def _read_working_copy(path: Path) -> dict | None:
     except _Unreadable as e:
         if not isinstance(e.__cause__, ValueError):
             raise                             # held by another program: next time
-        print(f"[MemorySync] ⚠️ {path.name} is damaged; kept as {path.stem}.damaged.json")
-        os.replace(path, path.with_name(f"{path.stem}.damaged.json"))
+        aside, n = path.with_name(f"{path.stem}.damaged.json"), 1
+        while aside.exists():
+            n += 1
+            aside = path.with_name(f"{path.stem}.damaged-{n}.json")
+        print(f"[MemorySync] ⚠️ {path.name} is damaged; kept as {aside.name}")
+        os.replace(path, aside)
         return None
 
 
@@ -621,7 +625,7 @@ def _digest(text: str) -> str:
 def _log_overruled(memory_path: Path, before: dict[str, object], after: dict[str, object], cks: list[str]) -> None:
     path = memory_path.with_name(OVERRULED_NAME)
     oldest = time.strftime("%Y-%m-%d", time.localtime(time.time() - KEEP_DAYS * 86400))
-    kept = [e for e in (_read_json(path) or {}).get("changes") or ()
+    kept = [e for e in (_read_working_copy(path) or {}).get("changes") or ()     # damaged: set aside, not lost
             if isinstance(e, dict) and str(e.get("when") or "") >= oldest]
     now = time.strftime("%Y-%m-%d %H:%M:%S")
     kept += [{"when": now, "fact": ck, "was": before[ck], "now": after.get(ck)} for ck in cks]

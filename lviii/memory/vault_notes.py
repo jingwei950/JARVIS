@@ -119,12 +119,10 @@ def is_private(vault: Path, path: Path) -> bool:
     """Is it JARVIS/Private or something in it, however the path is spelled? No
     tool can tell yet which model asks, so for now nothing hands these out."""
     want = (FOLDER.casefold(), PRIVATE.casefold())
-    for root, p in ((vault, path), (vault.resolve(), path.resolve())):
-        try:
-            parts = p.relative_to(root).parts
-        except ValueError:
-            continue
-        if tuple(x.casefold() for x in parts[:2]) == want:
+    for p in (vault / path, (vault / path).resolve()):
+        # Anywhere in the path: one vault can hold another, or JARVIS can be chosen as the vault.
+        parts = [x.casefold() for x in p.parts]
+        if want in zip(parts, parts[1:], strict=False):
             return True
     return False
 

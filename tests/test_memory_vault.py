@@ -521,6 +521,44 @@ def test_the_old_value_is_kept_when_a_note_changes_it(make, clock) -> None:
                              ("notes/a", "1", None), ("notes/long", "a sentence", None)]
 
 
+def test_a_damaged_list_of_old_values_is_set_aside_each_time(make, clock) -> None:
+    pc = make("PC")
+    pc.put(notes__a="first", notes__b="second", notes__c="third")
+    note, log = pc.vault / "JARVIS" / "Notes.md", pc.path.with_name("changed_elsewhere.json")
+    for line in ("- A: first\n", "- B: second\n", "- C: third\n"):
+        if log.exists():
+            log.write_text(log.read_text("utf-8")[:-20], "utf-8")
+        edit(clock, note, lambda t, line=line: t.replace(line, ""))
+        pc.sync()
+    assert overruled(pc) == [("notes/c", "third", None)]
+    assert "first" in log.with_name("changed_elsewhere.damaged.json").read_text("utf-8")
+    assert "second" in log.with_name("changed_elsewhere.damaged-2.json").read_text("utf-8")
+
+
+def test_a_list_of_old_values_in_use_elsewhere_makes_the_sync_wait(make, clock, monkeypatch) -> None:
+    pc = make("PC")
+    pc.put(notes__a="first", notes__b="second")
+    note, log = pc.vault / "JARVIS" / "Notes.md", pc.path.with_name("changed_elsewhere.json")
+    edit(clock, note, lambda t: t.replace("- A: first\n", ""))
+    pc.sync()
+    edit(clock, note, lambda t: t.replace("- B: second\n", ""))
+    files = [p for p in (*pc.vault.rglob("*"), *pc.path.parent.iterdir()) if p.is_file()]
+    before, real = {p: p.read_bytes() for p in files}, Path.read_text
+
+    def locked(self, *a, **k):
+        if self == log:
+            raise PermissionError("in use by another program")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", locked)
+    pc.sync()
+    monkeypatch.setattr(Path, "read_text", real)
+    assert {p: p.read_bytes() for p in files} == before
+    assert not list(log.parent.glob("*damaged*"))
+    assert pc.facts() == {}
+    assert overruled(pc) == [("notes/a", "first", None), ("notes/b", "second", None)]
+
+
 def test_the_old_value_is_kept_without_a_vault_too(make, tmp_path, monkeypatch, clock) -> None:
     old = tmp_path / "old"
     old.mkdir()
@@ -630,6 +668,29 @@ def test_no_answer_or_prompt_holds_anything_from_the_private_folder(tmp_path, mo
     assert "zebra" not in ov.prompt_context()
     assert secret.read_text("utf-8") == "- Code word: zebra\n"
     assert "horse" in ov.run({"action": "read", "note": "Open"})
+
+
+@pytest.mark.parametrize("vault, private", [
+    ("Outer", "Outer/Inner/JARVIS/Private"),        # a vault inside another vault
+    ("Outer/JARVIS", "Outer/JARVIS/Private"),       # the JARVIS folder itself chosen as the vault
+])
+def test_the_private_folder_stays_out_wherever_the_vault_starts(tmp_path, monkeypatch, vault, private) -> None:
+    from plugins import obsidian_vault as ov
+    root, secret = tmp_path / vault, tmp_path / private / "Hidden.md"
+    secret.parent.mkdir(parents=True)
+    secret.write_text("- Code word: zebra\n", "utf-8")
+    (root / "wiki").mkdir()
+    for link in (root / "me.md", root / "wiki" / "index.md"):
+        try:
+            link.symlink_to(secret)
+        except OSError:                 # Windows without the right to make links
+            pass
+    monkeypatch.setattr(ov, "_settings", lambda: {"vault_path": str(root)})
+    ref = secret.relative_to(root).as_posix()
+    for ask in ({"action": "search", "query": "zebra"}, {"action": "recent"}, {"action": "read", "note": ref},
+                {"action": "read", "note": "me"}):
+        assert "code word" not in ov.run(ask).lower() and "Hidden.md" not in ov.run(ask).replace(ref, ""), ask
+    assert "zebra" not in ov.prompt_context()
 
 
 def test_the_private_folder_is_not_taken_into_memory(make) -> None:
