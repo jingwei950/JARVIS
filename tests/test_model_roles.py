@@ -217,7 +217,7 @@ def test_changing_models_waits_for_the_job(pc) -> None:
 def test_the_brain_answers_the_voice_while_it_works(pc) -> None:
     llm = voice(pc)
     picture = [{"role": "user", "content": [{"type": "text", "text": "look"}, {"type": "image_url", "image_url": {}}]}]
-    assert hear(llm) == "quick/none" and llm.complete([])[0] == "quick/-"
+    assert hear(llm) == "quick/none" and llm.complete([])[0] == "quick/none"
     worker = pc.ask([{"event": "approval.request", "command": "x"}])
     until(lambda: pc.boards[-1]["approval"])
     assert hear(llm) == "clever/none" and llm.complete([])[0] == "clever/none"      # the same provider object

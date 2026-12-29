@@ -99,6 +99,11 @@ def using(base: str) -> Iterator[None]:
             _running -= ours
 
 
+def working() -> bool:
+    """JARVIS itself keeps the graphics card busy: a load, a reply, or the voice being loaded."""
+    return _running > 0 or _loading > 0 or bool(stand_in) or "loading" in voice.values()
+
+
 def quiet(timeout: float, stop: Callable[[], Any]) -> bool:
     """Wait for the replies still running. False when they don't end in time."""
     end = time.monotonic() + timeout
@@ -127,6 +132,16 @@ def talking_effort(model: str) -> str:
     if effort in can["efforts"]:
         return effort
     return "none" if "none" in can["efforts"] else ""
+
+
+def side_effort(model: str) -> str:
+    """For summaries and other side work: as chosen, otherwise the least this model can do. At its own level
+    a thinking model takes longer over a summary than JARVIS waits for one when it closes."""
+    can = known.get(model)
+    least = talking_effort(model)
+    if least or can is None:
+        return least
+    return next((e for e in ("minimal", "low") if e in can["efforts"]), "")
 
 
 def _size_in_name(model: str) -> int:
@@ -169,8 +184,7 @@ def target(base: str, model: str, spoken: bool) -> Target:
     if base != BASE_URL:
         return Target(base, model, "")
     model = moved.get(model, model)
-    # Side work thinks as the model likes, unless the user chose an effort.
-    return Target(base, model, talking_effort(model) if spoken or efforts.get(model) else "")
+    return Target(base, model, talking_effort(model) if spoken else side_effort(model))
 
 
 def block(reason: str, logged: bool = False) -> None:

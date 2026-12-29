@@ -203,9 +203,11 @@ class PipelineEngine:
         self._done_calls: dict[str, str] = {}
         self._pending_sigs: dict[str, str] = {}
         self._rounds = 0
-        # Something arrived while a generation was running and still needs an
-        # answer once that one is finished.
-        self._followup = False
+        # What arrived during a reply, as (content, the words heard or ""). Each
+        # becomes a turn after that reply - see _begin_next.
+        self._waiting: list[tuple[Any, str]] = []
+        self._reading = False       # the running generation has taken the conversation as it was
+        self._turn: Optional[tuple[Any, str]] = None    # the turn being answered
         self._mic: list[bytes] = []
         self._mic_bytes = 0
         # Turn detection state. `auto_turn` is off unless something switches it
@@ -451,9 +453,34 @@ class PipelineEngine:
         # the MICROPHONE heard and nothing else, so injected text never appears
         # there. The engine matches it — the transcript is emitted where speech
         # is actually recognised, in `flush_microphone`.
+        heard, self._heard_text = self._heard_text, ""
+        running = self._gen is not None and not self._gen.done()
+        # A picture is added right after its tool's result, before that generation has read anything: a second
+        # answer to it would say the same again.
+        joins = running and not self._reading and bool(self._history) and self._history[-1]["role"] == "tool"
+        if self._awaiting or (running and not joins):
+            self._wait_in_line((content, heard))
+            return
+        self._add_turn((content, heard))
+        if not running:
+            self._start_generation()
+
+    def _wait_in_line(self, turn: tuple[Any, str]) -> None:
+        """After the reply that is being made, and what the user says before what the app says.
+
+        It used to go into the conversation at once, so in front of that reply, and one request answered
+        everything that had arrived. Of a greeting, the news and an alert only the alert was answered. And a
+        local model had to read the conversation again: its start no longer was the text the model knew."""
+        i = len(self._waiting)
+        if not _is_the_apps(turn):
+            i = next((n for n, t in enumerate(self._waiting) if _is_the_apps(t)), i)
+        self._waiting.insert(i, turn)
+
+    def _add_turn(self, turn: tuple[Any, str]) -> None:
+        content, heard = turn
         if isinstance(content, list):
             self._replace_pictures(OLD_PICTURE)     # only the newest one is sent
-        elif self._heard_text or not content.lstrip().startswith("["):     # heard or typed, not the app's own
+        elif not _is_the_apps(turn):
             content += self._screen_note()
         self._history.append({"role": "user", "content": content})
         self._done_calls.clear()
@@ -461,8 +488,35 @@ class PipelineEngine:
         self._learnt = None
         # Only a sentence the microphone heard can teach a shortcut; injected
         # alerts and briefings never do.
-        self._turn_heard, self._heard_text = self._heard_text, ""
-        self._queue_generation()
+        self._turn_heard, self._turn = heard, turn
+
+    def _begin_next(self) -> None:
+        """A reply is over: answer what arrived meanwhile. Sentences of the user's together, as one went on
+        from the other; everything of the app's by itself."""
+        if self._closed or self._awaiting or not self._waiting:
+            return
+        turn = self._waiting.pop(0)
+        self._add_turn(turn)
+        while not _is_the_apps(turn) and self._waiting and not _is_the_apps(self._waiting[0]):
+            self._add_turn(self._waiting.pop(0))
+            self._turn_heard = ""       # two sentences are no shortcut
+        self._new_generation()
+
+    def unsaid(self) -> list[tuple[Any, str]]:
+        """What the app wanted said and this conversation never got to, for the one after a reconnect."""
+        out, self._waiting = [t for t in self._waiting if _is_the_apps(t)], []
+        if (self._gen is not None and not self._gen.done() and not self._sounded
+                and self._turn and _is_the_apps(self._turn)):
+            out.insert(0, self._turn)       # cut off before a word of it was heard
+        return out
+
+    @property
+    def busy(self) -> bool:
+        """Answering something."""
+        return bool(self._awaiting or (self._gen is not None and not self._gen.done()))
+
+    def say_later(self, turns: list[tuple[Any, str]]) -> None:
+        self._waiting.extend(turns)
 
     async def send_tool_response(self, *, function_responses) -> None:
         """Tool results. Returns immediately — see the module docstring."""
@@ -545,6 +599,8 @@ class PipelineEngine:
         self._log("SYS: replied by shortcut.")
         self._print_timing()
         await self._emit(Msg.turn_end())
+        if self._gen is None or self._gen.done():
+            self._begin_next()
 
     async def receive(self) -> AsyncIterator[Msg]:
         while True:
@@ -585,6 +641,8 @@ class PipelineEngine:
                                  self._tools, self._log))
         if jobs:
             await asyncio.gather(*jobs, return_exceptions=True)
+        if self._gen is None or self._gen.done():
+            self._begin_next()          # left over from before a reconnect
 
     def _fix_call(self, call: FunctionCall) -> FunctionCall:
         """The call's arguments in the shape its declaration asks for - see
@@ -623,22 +681,8 @@ class PipelineEngine:
             self._gen.cancel()
 
     # ── generation ───────────────────────────────────────────────────────────
-    def _queue_generation(self) -> None:
-        """Answer this, after whatever is already being answered.
-
-        The first version cancelled the generation in flight. That is right for
-        a person talking over the assistant — and `interrupt()` is what does
-        that — but `send_client_content` is ALSO how a background monitor drops
-        a GPU alert into the conversation, and it fired while the assistant was
-        halfway through answering something else. The answer in progress was
-        cancelled and replaced by a reply about the graphics card.
-
-        Nothing that arrives this way is urgent enough to destroy an answer the
-        user is waiting for. It waits its turn.
-        """
-        if self._gen and not self._gen.done():
-            self._followup = True
-            return
+    def _new_generation(self) -> None:
+        self._reading = False
         self._gen = asyncio.create_task(self._generate())
 
     def _start_generation(self) -> None:
@@ -646,7 +690,7 @@ class PipelineEngine:
         conversation genuinely moved on — a tool result completing the turn."""
         if self._gen and not self._gen.done():
             self._gen.cancel()
-        self._gen = asyncio.create_task(self._generate())
+        self._new_generation()
 
     async def _stay_alive(self) -> None:
         """Show the stall watchdog that a slow local model is at work: one that is
@@ -682,9 +726,7 @@ class PipelineEngine:
         thinking = _ReasoningFilter()
         pending = ""            # visible text not yet a whole sentence
         try:
-            # Everything that has arrived is in this request. (A picture is added right after its tool's
-            # result, before this starts: a second answer to it would say the same again.)
-            self._followup = False
+            self._reading = True        # from here on, what arrives is for the next reply
             async for ev in self._llm.chat(self._messages(), self._tools):
                 if ev.get("text"):
                     visible = thinking.feed(ev["text"])
@@ -824,10 +866,7 @@ class PipelineEngine:
             self._print_timing()
             await self._emit(Msg.turn_end())
             self._keep_warm()
-            if self._followup:
-                # Something was injected while this answer was being produced.
-                self._followup = False
-                self._gen = asyncio.create_task(self._generate())
+            self._begin_next()
 
         except asyncio.CancelledError:
             raise
@@ -844,9 +883,16 @@ class PipelineEngine:
             if not isinstance(e, route.NotLoaded) or route.worth_saying(self._was_typed()):
                 await self._emit(Msg.said(line))
                 await self._speak(line)
+            keep = None
             if isinstance(e, route.NotLoaded) and self._history and self._history[-1]["role"] == "user":
                 self._history.pop()     # or the next model answers it, long after it was asked
+                if self._turn and _is_the_apps(self._turn):
+                    keep = self._turn   # news and alerts are said once there is a model
             await self._emit(Msg.turn_end())
+            if keep:
+                self._waiting.insert(0, keep)
+            else:
+                self._begin_next()
 
     def _was_typed(self) -> bool:
         """Not heard by the microphone, and not put in by the app: its alerts and briefings begin with [NAME]."""
@@ -1083,6 +1129,12 @@ class PipelineEngine:
 # ─────────────────────────────────────────────────────────────────────────────
 #  Helpers
 # ─────────────────────────────────────────────────────────────────────────────
+def _is_the_apps(turn: tuple[Any, str]) -> bool:
+    """Put in by the app and not said or typed by the user: its alerts, news and briefings begin with [NAME]."""
+    content, heard = turn
+    return not heard and isinstance(content, str) and content.lstrip().startswith("[")
+
+
 class _ReasoningFilter:
     """Removes a reasoning model's private thinking from what gets said.
 
