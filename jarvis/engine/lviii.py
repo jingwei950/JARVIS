@@ -1501,13 +1501,15 @@ class Panels:
         except Exception as e:  # noqa: BLE001
             rows, note = [], note or f"Memory could not be read: {e}"
         try:
-            from memory.memory_sync import sync_dir
+            from memory.memory_sync import where
 
-            shared = str(sync_dir() or "")
+            at = where()
         except Exception:  # noqa: BLE001
-            shared = ""
+            at = {"kind": "local", "path": "", "note": ""}
+        note = note or at["note"]
         self.bus.emit("memory", {"items": [{k: str(r.get(k) or "") for k in ("category", "key", "value", "updated")}
-                                           for r in rows], "shared": shared, "note": note})
+                                           for r in rows], "shared": at["path"],
+                                 "vault": at["kind"] == "vault", "note": note})
 
     def memory(self, m: dict[str, Any]) -> None:
         note = ""

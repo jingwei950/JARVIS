@@ -39,6 +39,7 @@ OUT = Path(sys.argv[2])
 NAME = sys.argv[3]
 sys.path.insert(0, str(ROOT))
 os.environ["HOME"] = str(ROOT / "_home")
+os.environ["JARVIS_MEMORY_SYNC"] = "off"
 (ROOT / "_home").mkdir(exist_ok=True)
 (ROOT / "config").mkdir(exist_ok=True)
 (ROOT / "config" / "api_keys.json").write_text(json.dumps({"gemini_api_key": "sweep-not-a-real-key"}))

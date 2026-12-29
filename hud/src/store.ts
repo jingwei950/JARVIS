@@ -28,10 +28,11 @@ export interface HudStore {
   maximised: boolean;
   clipboard: { preview: string; chars: number };
   engine: EngineInfo | null;
+  remembered: string;      // the fact just saved or forgotten, shown for a moment
   noSound: string;         // why the last reply was not heard
   engines: LocalEnginesInfo | null; // Magnitude and Hermes, run by JARVIS
   phone: { ready: boolean; url?: string; key?: string; qr?: string; expires?: number; note?: string; connected?: boolean } | null;
-  memory: { items: MemoryItem[]; shared: string; note: string; ready: boolean };
+  memory: { items: MemoryItem[]; shared: string; vault: boolean; note: string; ready: boolean };
   tasks: { ready: boolean; items: TaskItem[]; open: string };
   board: Board | null;        // the coding agent's job, a quiz or a document review
   closedRuns: string[];       // jobs whose board was closed: their next step doesn't open it again
@@ -62,6 +63,7 @@ const clock = () => {
 export const useHud = create<HudStore>((set, get) => ({
   connected: false,
   noSound: '',
+  remembered: '',
   state: 'initialising',
   muted: false,
   heard: '',
@@ -80,7 +82,7 @@ export const useHud = create<HudStore>((set, get) => ({
   closedRuns: [],
   wakeWord: false,
   tasks: { ready: false, items: [], open: '' },
-  memory: { items: [], shared: '', note: '', ready: false },
+  memory: { items: [], shared: '', vault: false, note: '', ready: false },
   prefs: null,
   voice: null,
   phone: null,
@@ -258,6 +260,12 @@ export const useHud = create<HudStore>((set, get) => ({
         return;
       }
       case 'log': {
+        if (e.text.startsWith('MEMORY: ')) {
+          const remembered = e.text.slice(8);
+          set({ remembered });
+          setTimeout(() => { if (get().remembered === remembered) set({ remembered: '' }); }, 6000);
+          return;
+        }
         if (!e.text.startsWith('ERR: No sound')) return;
         const noSound = e.text.slice(5);
         set({ noSound });
@@ -282,7 +290,7 @@ export const useHud = create<HudStore>((set, get) => ({
         return;
       }
       case 'memory':
-        set({ memory: { items: e.items || [], shared: e.shared || '', note: e.note || '', ready: true } });
+        set({ memory: { items: e.items || [], shared: e.shared || '', vault: !!e.vault, note: e.note || '', ready: true } });
         return;
       case 'tasks':
         set({ tasks: { ready: e.ready, items: e.items || [], open: e.open || '' } });

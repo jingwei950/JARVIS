@@ -43,15 +43,11 @@ def _load() -> dict:
     return data if isinstance(data, dict) else {}
 
 def _save(monitors: dict) -> None:
-    from memory.memory_manager import load_memory, MEMORY_PATH, _lock
+    from memory.memory_manager import load_memory, write_memory_file, _lock
     memory = load_memory()
     memory["monitors"] = monitors
     with _lock:
-        MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-        MEMORY_PATH.write_text(
-            json.dumps(memory, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        write_memory_file(memory)
 
 
 # ── Public API ─────────────────────────────────────────────────────────────────

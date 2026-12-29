@@ -16,12 +16,15 @@ What it may write
     deleted or renamed. A page the user wrote (`author: human` in its
     frontmatter) is never replaced, only appended to, and a page is never
     marked `status: verified`, because only the user does that.
+
+What it leaves out
+    JARVIS/Private is for models on the user's own computers only. This plugin
+    can't tell which model asks, so it doesn't search, read, list or write there.
 """
 from __future__ import annotations
 
 import datetime as _dt
 import difflib
-import json
 import os
 import re
 import time
@@ -100,7 +103,6 @@ PLUGIN_SETTINGS = {
     "action": {"label": "TEST VAULT", "run": lambda values: _test(values)},
 }
 
-_OBSIDIAN_JSON = Path.home() / "Library" / "Application Support" / "obsidian" / "obsidian.json"
 _SKIP_DIRS = {".obsidian", ".trash", ".git", "node_modules"}
 _MAX_FILE_BYTES = 1_000_000      # skip anything bigger when searching
 _READ_LIMIT = 6000               # characters handed back to the model from one note
@@ -119,18 +121,8 @@ def _settings() -> dict:
 
 def _detect_vault() -> Path | None:
     """The vault Obsidian has open, else the one it opened most recently."""
-    try:
-        data = json.loads(_OBSIDIAN_JSON.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-    vaults = [v for v in (data.get("vaults") or {}).values()
-              if isinstance(v, dict) and v.get("path")]
-    vaults.sort(key=lambda v: (bool(v.get("open")), v.get("ts", 0)), reverse=True)
-    for v in vaults:
-        p = Path(v["path"]).expanduser()
-        if p.is_dir():
-            return p
-    return None
+    from memory.vault_notes import detect_vault
+    return detect_vault()
 
 
 def _vault(settings: dict | None = None) -> Path | None:
@@ -149,6 +141,8 @@ def _writable(settings: dict) -> list[str]:
 
 
 def _writes_on(settings: dict) -> bool:
+    if os.environ.get("JARVIS_MEMORY_SYNC", "").strip().lower() == "off":
+        return False                    # a test or trial run never writes in the user's vault
     v = settings.get("allow_writes", True)
     if isinstance(v, str):
         return v.strip().lower() in ("1", "true", "yes", "on")
@@ -158,10 +152,16 @@ def _writes_on(settings: dict) -> bool:
 # ── finding notes ────────────────────────────────────────────────────────────
 def _notes(vault: Path):
     for root, dirs, files in os.walk(vault):
-        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith("."))
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith(".")
+                         and not _private(vault, Path(root) / d))
         for f in sorted(files):
-            if f.lower().endswith(".md"):
+            if f.lower().endswith(".md") and not _private(vault, Path(root) / f):
                 yield Path(root) / f
+
+
+def _private(vault: Path, p: Path) -> bool:
+    from memory.vault_notes import is_private
+    return is_private(vault, p)
 
 
 def _rel(vault: Path, p: Path) -> str:
@@ -191,7 +191,7 @@ def _resolve(vault: Path, ref: str) -> Path | None:
     if not key:
         return None
     direct = vault / f"{key}.md"
-    if direct.is_file() and _inside(vault, direct):
+    if direct.is_file() and _inside(vault, direct) and not _private(vault, direct):
         return direct
     all_notes = list(_notes(vault))
     low = key.lower()
@@ -296,11 +296,13 @@ def _read(vault: Path, ref: str, player) -> str:
 def _list(vault: Path, folder: str) -> str:
     folder = _clean_ref(folder) if folder else ""
     base = (vault / folder) if folder else vault
-    if not base.is_dir() or not _inside(vault, base):
+    if not base.is_dir() or not _inside(vault, base) or _private(vault, base):
         return f"There's no folder called {folder} in your vault."
     subdirs = sorted(d.name + "/" for d in base.iterdir()
-                     if d.is_dir() and d.name not in _SKIP_DIRS and not d.name.startswith("."))
-    notes = sorted(f.stem for f in base.iterdir() if f.is_file() and f.suffix.lower() == ".md")
+                     if d.is_dir() and d.name not in _SKIP_DIRS and not d.name.startswith(".")
+                     and not _private(vault, d))
+    notes = sorted(f.stem for f in base.iterdir() if f.is_file() and f.suffix.lower() == ".md"
+                   and not _private(vault, f))
     where = folder or "the top of your vault"
     if not subdirs and not notes:
         return f"{where} is empty."
@@ -350,6 +352,8 @@ def _target_for_write(vault: Path, ref: str, settings: dict) -> tuple[Path | Non
     target = vault / ("/".join(parts) + ".md")
     if not _inside(vault, target):
         return None, "That path points outside your vault, so I didn't write it."
+    if _private(vault, target):
+        return None, "That folder is private, so I didn't write there."
     return target, ""
 
 
@@ -471,7 +475,7 @@ def _profile_note(vault: Path) -> Path | None:
     """The note that describes the user: me.md by the vault's own convention."""
     for name in ("me.md", "Me.md", "About me.md", "about-me.md"):
         p = vault / name
-        if p.is_file():
+        if p.is_file() and not _private(vault, p):
             return p
     return None
 
@@ -514,7 +518,7 @@ def prompt_context() -> str:
             lines.append(f"\nFrom {profile.name} (the user's profile, written by them):\n"
                          + _clip(body, 2500))
         index = vault / "wiki" / "index.md"
-        if index.is_file():
+        if index.is_file() and not _private(vault, index):
             _, body = _split_frontmatter(_read_text(index))
             lines.append("\nFrom wiki/index.md (what the wiki covers):\n" + _clip(body, 1500))
         return "\n".join(lines)

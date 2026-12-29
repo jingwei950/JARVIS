@@ -118,6 +118,19 @@ itself. Press **SET UP**, then choose a model. Nothing else needs installing.
 - `JARVIS_LOCAL_ENGINES=1` shows the card on another computer (untested), `0` hides it.
   `JARVIS_MAGNITUDE_BIN` points at a Magnitude you installed yourself.
 
+### What JARVIS remembers
+
+The facts live in your Obsidian vault, in the `JARVIS` folder: About me, Preferences, People, Projects, Plans
+and Notes, one line per fact. Change a line to correct JARVIS, delete it to make JARVIS forget, add one to
+teach it. The rest of a note is left alone. With one vault nothing needs setting. With several, put the one to
+use in **Vault folder** in the Obsidian plugin's settings, the same vault on every computer.
+
+- JARVIS keeps lasting things only. Commands, questions and what a device just did are refused in code
+  (`lviii/memory/saving.py`). "Forget that" takes back the last fact.
+- Computers that share the vault share the facts. The older synced folder is read once and stays as a backup.
+- Without a vault JARVIS keeps its old memory and says so in SETUP > MEMORY.
+- **A test run or a second checkout must set `JARVIS_MEMORY_SYNC=off`**, so it never touches the real memory.
+
 ## Status
 
 Done: step 1 (plugin SDK, server, HUD, demo engine) and step 2 (the Gemini Live voice loop:

@@ -60,9 +60,10 @@ export function BottomLine() {
   const loading = useHud((s) => s.engines?.loading);
   const noSound = useHud((s) => s.noSound);
   const wakeWord = useHud((s) => s.wakeWord);
+  const remembered = useHud((s) => s.remembered);
   const listening = state === 'listening';
   const idle = state === 'standby' || state === 'initialising';
-  const text = (loading || noSound) && idle ? '' : heard || (idle ? 'Say “Jarvis” to start' : state === 'sleeping' ? (wakeWord ? 'Asleep. Say “Hey Jarvis” or press WAKE' : 'Asleep. Press WAKE, or type in HISTORY') : '');
+  const text = (loading || noSound || remembered) && idle ? '' : heard || (idle ? 'Say “Jarvis” to start' : state === 'sleeping' ? (wakeWord ? 'Asleep. Say “Hey Jarvis” or press WAKE' : 'Asleep. Press WAKE, or type in HISTORY') : '');
   const color = heard ? (listening ? 'var(--ink)' : 'var(--ink-label)') : 'var(--ink-muted)';
 
   return (
@@ -76,7 +77,8 @@ export function BottomLine() {
         <span style={{ color, overflow: 'hidden', textOverflow: 'ellipsis' }}>{text}</span>
         {listening && <span className="bl" aria-hidden="true" style={{ flex: 'none', width: 8, height: 16, background: 'var(--accent)' }} />}
         {noSound && <span role="alert" style={{ color: 'var(--accent)', overflow: 'hidden', textOverflow: 'ellipsis' }}>{noSound}</span>}
-        {loading && !noSound && (
+        {remembered && !noSound && <span role="status" style={{ color: 'var(--ink-label)', overflow: 'hidden', textOverflow: 'ellipsis' }}>{remembered}</span>}
+        {loading && !noSound && !remembered && (
           <span style={{ flex: text ? 'none' : undefined, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', fontVariantNumeric: 'tabular-nums' }}>
             Loading {loading.name}<span style={{ color: 'var(--ink-label)' }}>{loading.pct != null && ` · ${loading.pct}%`} · {loading.stage}</span>
           </span>

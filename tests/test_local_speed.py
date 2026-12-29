@@ -139,12 +139,37 @@ def test_book_learns_matches_and_persists(tmp_path) -> None:
     book = sc.ShortcutBook(path)
     assert not book.learn("fan off", "chu_lai", {})               # too short to be sure
     assert not book.learn("open the browser now", "open_app", {})  # not a shortcut tool
-    assert book.learn("Turn off the fan.", "chu_lai", {"action": "change", "power": False})
+    off = {"action": "change", "kind": "fan", "power": False}
+    assert not book.learn("Turn off the fan.", "chu_lai", off)    # once could be a mishearing
+    assert book.match("turn off the fan") is None
+    book = sc.ShortcutBook(path)
+    assert book.learn("Hey Jarvis, turn off the fan", "chu_lai", off)
     again = sc.ShortcutBook(path)
     assert again.match("hey jarvis turn off the fan please") == (
-        "chu_lai", {"action": "change", "power": False})
+        "chu_lai", off)
     assert again.match("turn on the fan") is None
     assert json.loads(path.read_text())["shortcuts"]["turn off the fan"]["uses"] == 1
+
+
+def test_vague_and_misheard_sentences_never_become_shortcuts(tmp_path) -> None:
+    sc = _prov("shortcuts")
+    book = sc.ShortcutBook(tmp_path / "s.json")
+    fan = {"action": "change", "kind": "fan", "speed": 5}
+    for said in ("Could you try it again?", "turn that back on", "Turn the van speed to 3"):
+        assert not book.learn(said, "chu_lai", fan) and not book.learn(said, "chu_lai", fan), said
+    assert not book.learn("turn the fan to 5", "chu_lai", fan)
+    assert not book.learn("turn the fan to 5", "chu_lai", {**fan, "speed": 4})    # not the same thing twice
+
+
+def test_shortcuts_saved_by_the_old_rule_go_unless_they_were_used(tmp_path) -> None:
+    sc = _prov("shortcuts")
+    path = tmp_path / "shortcuts.json"
+    on = {"tool": "chu_lai", "args": {"action": "change", "kind": "fan", "power": True}}
+    path.write_text(json.dumps({"version": 1, "shortcuts": {
+        "turn on the fan": {**on, "uses": 1}, "try it again": {**on, "uses": 0},
+        "try that again": {**on, "uses": 3}, "set the fin to 20": {**on, "uses": 0}}}))
+    assert len(sc.ShortcutBook(path)) == 1
+    assert list(json.loads(path.read_text())["shortcuts"]) == ["turn on the fan"]
 
 
 class _LLM:
@@ -214,6 +239,7 @@ def test_a_command_that_worked_runs_without_the_model_next_time(tmp_path) -> Non
         tools = [{"function_declarations": [{"name": "chu_lai", "description": "home",
                                              "parameters": {"type": "OBJECT", "properties": {}}}]}]
 
+    book.learn("turn off the fan", "chu_lai", dict(call.args))      # it worked once before
     eng = ep.PipelineEngine(llm, _STT("Hey Jarvis, turn off the fan."), config=Cfg(), shortcuts=book)
     first = _run_turn(eng, ep, "Fan in My Room: Off.")
     assert llm.calls == 2 and "fan is off" in _said(first)
@@ -229,7 +255,8 @@ def test_a_command_that_worked_runs_without_the_model_next_time(tmp_path) -> Non
 def test_a_shortcut_that_asks_back_hands_over_to_the_model(tmp_path) -> None:
     ep, sc = _prov("engine_pipeline"), _prov("shortcuts")
     book = sc.ShortcutBook(tmp_path / "s.json")
-    book.learn("turn off the fan", "chu_lai", {"action": "change", "power": False})
+    for _ in range(2):
+        book.learn("turn off the fan", "chu_lai", {"action": "change", "power": False})
     llm = _LLM([[{"text": "Which room, sir?"}]])
     eng = ep.PipelineEngine(llm, _STT("turn off the fan"), shortcuts=book)
     msgs = _run_turn(eng, ep, "Which room?")
@@ -261,7 +288,9 @@ def test_a_status_read_never_becomes_a_shortcut(tmp_path) -> None:
     book = sc.ShortcutBook(tmp_path / "s.json")
     assert not book.learn("turn the fan light on", "chu_lai", {"action": "read", "kind": "fan"})
     assert not book.learn("what is on at home", "chu_lai", {"room": "my room"})
-    assert book.learn("turn the fan light on", "chu_lai", {"action": "turn_on", "device": "fan light"})
+    on = {"action": "turn_on", "device": "fan light"}
+    assert not book.learn("turn the fan light on", "chu_lai", on)
+    assert book.learn("turn the fan light on", "chu_lai", on)
 
 
 def test_failures_seen_on_the_pc_are_not_learned() -> None:
@@ -275,11 +304,13 @@ def test_a_call_that_only_read_the_status_is_not_learned_or_kept(tmp_path) -> No
     path.write_text(json.dumps({"version": 1, "shortcuts": {
         "check the light please now": {"tool": "chu_lai", "args": {"action": "status", "kind": "light"}},
         "for the light could you turn the brightness to 20": {
-            "tool": "chu_lai", "args": {"action": "set brightness to 20%", "device": "light"}}}}))
+            "tool": "chu_lai", "args": {"action": "set brightness to 20%", "device": "light"}, "uses": 1}}}))
     book = sc.ShortcutBook(path)
     assert len(book) == 1                     # the status read was dropped on load
     assert not book.learn("what about the fan", "chu_lai", {"action": "read", "kind": "fan"})
-    assert book.learn("dim the light to 20", "chu_lai", {"action": "brightness 20%", "device": "light"})
+    dim = {"action": "brightness 20%", "device": "light"}
+    assert not book.learn("dim the light to 20", "chu_lai", dim)
+    assert book.learn("dim the light to 20", "chu_lai", dim)
 
 
 # ── a reply that makes no sound says why ───────────────────────────────────

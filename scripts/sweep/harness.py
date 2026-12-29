@@ -47,6 +47,7 @@ import os  # noqa: E402
 
 os.environ["HOME"] = str(HOME)
 os.environ["USERPROFILE"] = str(HOME)
+os.environ["JARVIS_MEMORY_SYNC"] = "off"    # never the user's shared memory or vault
 os.environ["JARVIS_LOCAL_ENGINES"] = "1"    # so ask_hermes is swept on every computer
 os.environ["JARVIS_ENGINES_HOME"] = str(HOME / ".jarvis")
 

@@ -96,7 +96,7 @@ export type ServerEvent =
   | { type: 'engines' } & LocalEnginesInfo
   | { type: 'clipboard'; preview: string; chars: number }
   | { type: 'window'; native: boolean; maximised: boolean }
-  | { type: 'memory'; items: MemoryItem[]; shared: string; note: string }
+  | { type: 'memory'; items: MemoryItem[]; shared: string; vault?: boolean; note: string }
   | { type: 'tasks'; ready: boolean; items: TaskItem[]; open: string }
   | { type: 'file'; name: string; kind: string; detail: string; hint: string }
   | { type: 'confirm.request'; id: string; question: string; timeout: number }
