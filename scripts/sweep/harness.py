@@ -47,6 +47,8 @@ import os  # noqa: E402
 
 os.environ["HOME"] = str(HOME)
 os.environ["USERPROFILE"] = str(HOME)
+os.environ["JARVIS_LOCAL_ENGINES"] = "1"    # so ask_hermes is swept on every computer
+os.environ["JARVIS_ENGINES_HOME"] = str(HOME / ".jarvis")
 
 import cases  # noqa: E402
 

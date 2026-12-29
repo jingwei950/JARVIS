@@ -1,5 +1,6 @@
 #web_search.py
 import json
+import re
 import sys
 import threading
 import time
@@ -421,14 +422,18 @@ def _ddg_text(query: str, max_results: int = 6) -> str:
     return _format_ddg(query, results) if results else ""
 
 
-def _search(query: str) -> str:
+def _search(query: str, count: int = 0) -> str:
     """Default search — Gemini grounded with DDG behind it, or the other way
     round when this machine keeps background jobs local."""
-    return (_grounded_or_ddg(query, lambda: _ddg_text(query), "Gemini search")
+    return (_grounded_or_ddg(_asking(query, count), lambda: _ddg_text(query, count or 6), "Gemini search")
             or f"No results found for: {query}")
 
 
-def _news(query: str) -> str:
+def _asking(query: str, count: int) -> str:
+    return f"{query}\n\nGive {count} result{'s' if count > 1 else ''}." if count else query
+
+
+def _news(query: str, count: int = 0) -> str:
     """
     DDG first, Gemini as backup.
 
@@ -443,11 +448,11 @@ def _news(query: str) -> str:
     exactly what the briefing wants, so it goes first and Gemini is only touched
     when DDG comes back empty.
     """
-    gemini_query = f"latest news today: {query}" if query else "top world news today"
+    gemini_query = _asking(f"latest news today: {query}" if query else "top world news today", count)
     ddg_query    = query if query else "world news today"
 
     def _ddg_attempt() -> str:
-        return _format_news(ddg_query, _ddg_news(ddg_query, max_results=8))
+        return _format_news(ddg_query, _ddg_news(ddg_query, max_results=count or 8))
 
     text = _run_bounded(_ddg_attempt, timeout=5.0, label="DDG news")
     if text and len(text) > 60 and not text.startswith("No news found"):
@@ -462,7 +467,7 @@ def _news(query: str) -> str:
     return f"No news found for: {query}"
 
 
-def _research(query: str) -> str:
+def _research(query: str, count: int = 0) -> str:
     """
     Deep dive — asks Gemini for a comprehensive answer with context, or reads a
     wider DDG fetch (the conversation model makes the answer from it).
@@ -471,28 +476,66 @@ def _research(query: str) -> str:
         f"Comprehensive, detailed explanation of: {query}. "
         "Include background context, key facts, current state, and important nuances."
     )
-    return (_grounded_or_ddg(research_query, lambda: _ddg_text(query, max_results=10), "Gemini research")
+    return (_grounded_or_ddg(research_query, lambda: _ddg_text(query, max_results=count or 10), "Gemini research")
             or f"No results found for: {query}")
 
 
-def _price(query: str) -> str:
+def _price(query: str, count: int = 0) -> str:
     """Product price lookup — searches for current market prices."""
     price_query = f"current price of {query} — how much does it cost today"
-    return (_grounded_or_ddg(price_query, lambda: _ddg_text(f"{query} price buy"), "Gemini price")
+    return (_grounded_or_ddg(price_query, lambda: _ddg_text(f"{query} price buy", count or 6), "Gemini price")
             or f"No results found for: {query}")
+
+
+_A_NUMBER = re.compile(r"\s*(\d{1,2})(\s*(results?|articles?|items?|stories|headlines))?\s*", re.I)
+_FILLER = {"compare", "comparison", "between", "vs", "versus", "and", "or", "the", "a", "of", "with", "to", "in", "for"}
+
+
+def plan(params: dict | None) -> dict:
+    """What this call asks for: {query, mode, items, aspect, count}. The search, the text for the model and
+    the cards on screen all go by it.
+
+    Small models put how many results they want in `items` ("5"), which once turned a news question into a
+    comparison of nothing."""
+    p = params or {}
+    query = str(p.get("query") or "").strip()
+    mode = str(p.get("mode") or "").lower().strip()
+    given = p.get("items") or []
+    given = given.split(",") if isinstance(given, str) else given if isinstance(given, (list, tuple)) else [given]
+    items: list[str] = []
+    count = 0
+    for raw in given:
+        item = str(raw if raw is not None else "").strip()
+        number = _A_NUMBER.fullmatch(item)
+        if number:
+            count = count or int(number[1])
+        elif item and item.lower() not in [i.lower() for i in items]:
+            items.append(item)
+    asked = re.search(r"\d+", str(p.get("count") or ""))
+    count = int(asked[0]) if asked else count
+    if not mode:
+        mode = "compare" if len(items) > 1 else "search"
+    elif mode == "compare" and len(items) < 2:
+        mode = "search"
+    aspect = str(p.get("aspect") or "").strip()
+    if mode == "compare" and not aspect:        # what the question says besides the names
+        named = set(re.findall(r"\w+", " ".join(items).lower()))
+        aspect = " ".join(w for w in re.findall(r"[\w'-]+", query) if w.lower() not in named | _FILLER)
+    return {"query": query or ", ".join(items), "mode": mode, "items": items if mode == "compare" else [],
+            "aspect": aspect, "count": max(1, min(10, count)) if count else 0}
 
 
 def _ddg_compare(items: list[str], aspect: str) -> str:
     all_results: dict[str, list] = {}
     for item in items:
         try:
-            all_results[item] = _ddg_search(f"{item} {aspect}", max_results=3)
+            all_results[item] = _ddg_search(f"{item} {aspect}".strip(), max_results=3)
         except Exception:
             all_results[item] = []
     if not any(all_results.values()):
         return ""
 
-    lines = [f"Comparison — {aspect.upper()}", "─" * 40]
+    lines = [f"Comparison — {(aspect or ', '.join(items)).upper()}", "─" * 40]
     for item in items:
         lines.append(f"\n▸ {item}")
         for r in all_results.get(item, [])[:2]:
@@ -505,7 +548,7 @@ def _ddg_compare(items: list[str], aspect: str) -> str:
 
 def _compare(items: list[str], aspect: str) -> str:
     query = (
-        f"Compare {', '.join(items)} in terms of {aspect}. "
+        f"Compare {', '.join(items)}{f' in terms of {aspect}' if aspect else ''}. "
         "Give specific facts and data."
     )
     return (_grounded_or_ddg(query, lambda: _ddg_compare(items, aspect), "Gemini compare")
@@ -550,39 +593,31 @@ def web_search(
     player=None,
     session_memory=None,
 ) -> str:
-    params = parameters or {}
-    query  = params.get("query", "").strip()
-    mode   = params.get("mode",  "search").lower().strip()
-    items  = params.get("items", [])
-    aspect = params.get("aspect", "general").strip() or "general"
+    wanted = plan(parameters)
+    query, mode, items, count = wanted["query"], wanted["mode"], wanted["items"], wanted["count"]
 
-    if not query and not items:
+    if not query:
         return "Please provide a search query."
 
-    if items and mode not in ("compare",):
-        mode = "compare"
-
-    if player:
-        print(f"[WebSearch] {mode}: {query or ', '.join(items)}")  # terminal
-
-    print(f"[WebSearch] 🔍 mode={mode!r}  query={query!r}")
+    print(f"[WebSearch] 🔍 mode={mode!r}  query={query!r}" + (f"  items={items}" if items else "")
+          + (f"  count={count}" if count else ""))
 
     try:
-        if mode == "compare" and items:
-            found = _compare(items, aspect)
+        if mode == "compare":
+            found = _compare(items, wanted["aspect"])
         elif mode == "news":
-            found = _news(query)
+            found = _news(query, count)
         elif mode == "research":
-            found = _research(query)
+            found = _research(query, count)
         elif mode == "price":
-            found = _price(query)
+            found = _price(query, count)
         else:
-            found = _search(query)
+            found = _search(query, count)
 
     except Exception as e:
         print(f"[WebSearch] ❌ All backends failed: {e}")
         return outcome.failed("web_search", f"the search failed: {e}",
-                              query=query or ", ".join(items))
+                              query=query)
 
     # EVERYTHING BELOW THIS LINE WAS WRITTEN BY STRANGERS.
     #
@@ -629,7 +664,11 @@ TOOL = {
                 "items": {
                     "type": "STRING"
                 },
-                "description": "Items to compare (compare mode)"
+                "description": "Only for mode 'compare': the two or more named things to compare, such as ['iPhone 17', 'Pixel 10']. Never a number of results: that is count."
+            },
+            "count": {
+                "type": "INTEGER",
+                "description": "How many results, 1 to 10. Only when the user asks for a number of them."
             },
             "aspect": {
                 "type": "STRING",

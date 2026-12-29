@@ -19,6 +19,7 @@ DEFAULT_THRESHOLDS = {
 
 _COOLDOWN   = 300
 _CPU_STREAK = 3
+_GPU_STREAK = 3
 
 # ── NVML DLL cache (Windows: nvml.dll, Linux: libnvidia-ml.so.1) ─────────────
 _nvml_lib: object = None
@@ -144,6 +145,7 @@ class SystemMonitor:
         self.thresholds   = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
         self._last_alert: dict[str, float] = {}
         self._cpu_streak  = 0
+        self._gpu_streak  = 0
 
     def _can_alert(self, key: str) -> bool:
         return (time.monotonic() - self._last_alert.get(key, 0)) > _COOLDOWN
@@ -151,7 +153,9 @@ class SystemMonitor:
     def _record(self, key: str):
         self._last_alert[key] = time.monotonic()
 
-    def check(self) -> str | None:
+    def check(self, own_work: bool = False) -> str | None:
+        """`own_work`: JARVIS itself is loading or answering right now. That fills the processor and the
+        graphics card by design, so those readings say nothing about the computer."""
         try:
             cpu  = psutil.cpu_percent(interval=None)
             ram  = psutil.virtual_memory().percent
@@ -161,6 +165,10 @@ class SystemMonitor:
             return None
 
         alerts: list[str] = []
+
+        if own_work:
+            self._cpu_streak = self._gpu_streak = 0
+            cpu, gpu = 0.0, -1.0
 
         if cpu >= self.thresholds["cpu"]:
             self._cpu_streak += 1
@@ -190,7 +198,8 @@ class SystemMonitor:
             )
             self._record("temp")
 
-        if gpu >= 0 and gpu >= self.thresholds["gpu"] and self._can_alert("gpu"):
+        self._gpu_streak = self._gpu_streak + 1 if 0 <= self.thresholds["gpu"] <= gpu else 0
+        if self._gpu_streak >= _GPU_STREAK and self._can_alert("gpu"):
             alerts.append(
                 f"[SYSTEM_ALERT] GPU load is at {gpu:.0f}%. "
                 "Briefly inform the user in their language."

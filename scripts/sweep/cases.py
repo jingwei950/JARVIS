@@ -326,6 +326,11 @@ CASES: list[Case] = [
     _a("ask_claude", "status"),
     _a("ask_claude", "cancel"),
     _a("ask_claude", "ask", args={"brief": "Say hello"}),
+    # --- ask_hermes --------------------------------------------------------------------
+    _a("ask_hermes", "status"),
+    _a("ask_hermes", "cancel"),
+    # Not set up in here: must say where to set it up, not hang or crash.
+    _a("ask_hermes", "ask", args={"brief": "Say hello"}, expect=(("LOCAL ENGINES", "local engines"),)),
     # --- background_tasks ------------------------------------------------------------
     _a("background_tasks", "start", args={"task": "List three fruits", "deliver": "silent"}),
     _a("background_tasks", "list", succeed=True),
@@ -462,6 +467,7 @@ CASES: list[Case] = [
     _a("game_updater", "cancel_schedule"),
     # --- news_widget -----------------------------------------------------------------
     _a("news_widget", "dismiss", before=_clear_widgets),
+    _a("news_widget", "clear", before=_news_on_screen),
     _a("news_widget", "expand", args={"which": "rockets"}, before=_news_on_screen, events=("hud.report",),
        expect=("rocket",)),
     _a("news_widget", "open", args={"which": "rockets"}, before=_news_on_screen),

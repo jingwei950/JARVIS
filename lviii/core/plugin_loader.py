@@ -124,12 +124,13 @@ class PluginRegistry:
         return rec.scheduling if rec else None
 
     # -- called by main.py at LiveConnectConfig build time --
-    def prompt_context(self) -> str:
+    def prompt_context(self, without: frozenset[str] = frozenset()) -> str:
         """Every enabled plugin's prompt_context() text, joined. Never raises:
-        a plugin that fails or returns nothing simply adds nothing."""
+        a plugin that fails or returns nothing simply adds nothing. `without`
+        names plugins whose tool this session does not have."""
         blocks = []
         for name, rec in self._plugins.items():
-            if not rec.context or not get_plugin_enabled(name):
+            if not rec.context or name in without or not get_plugin_enabled(name):
                 continue
             try:
                 text = rec.context()

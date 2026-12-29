@@ -10,12 +10,16 @@ through the callbacks the old loop registers on it. Nothing in the old loop chan
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import re
 import sys
 import threading
 import time
 import types
 from typing import Any
+
+from jarvis.sdk.context import named
 
 from . import cards, home_cards
 from .base import Engine
@@ -80,6 +84,10 @@ class HudUI:
         self._focus = ""      # id of the widget last talked about
         self._expanded = ""   # id of the widget opened up, if any
         self._plain: dict[str, dict[str, Any]] = {}  # the expanded widget as it was before
+        self._others = 0      # cards on the HUD that came past this mirror (the startup notices)
+        self._board: dict[str, str] = {}        # what the board on the left shows: kind and run
+        self._closed_runs: set[str] = set()     # jobs whose board was closed: their next step doesn't reopen it
+        self._dismissals = 0  # a report still being built when the widgets were dismissed is dropped
         self.bus.subscribe(self._track)
 
     # --- state ---------------------------------------------------------------------
@@ -97,11 +105,20 @@ class HudUI:
             state = "SLEEPING"
         self._state = state
         self._showing_listening = False
-        self._a.set_state(STATES.get(self._state, "standby"))
+        self._a.set_state(STATES.get(self._state, "standby"), self._wakes_by())
         if self._state == "SLEEPING" and was != "SLEEPING":
             self._rest()
         elif self._state == "SPEAKING" and was != "SPEAKING":
             self._speaking_started()
+
+    def _wakes_by(self) -> str:
+        """Asleep, the HUD says how to wake it, and "Hey Jarvis" only when something listens for that."""
+        if self._state != "SLEEPING":
+            return ""
+        try:
+            return "wake word" if (self.wake_get_state() or {}).get("listening") else "by hand"
+        except Exception:  # noqa: BLE001
+            return "by hand"
 
     def _asleep(self) -> bool:
         try:
@@ -175,10 +192,14 @@ class HudUI:
         return time.monotonic() < self.__dict__.get("_brief_until", 0.0)  # __getattr__ answers no-ops
 
     def _report(self, cards_: list[dict], append: bool, brief: bool = False) -> None:
-        event: dict[str, Any] = {"cards": cards_, "append": append}
+        event: dict[str, Any] = {"cards": named(cards_), "append": append}
         if brief:
             event["close_after"] = self.BRIEF_CLOSE_MS
         self.bus.emit("hud.report", event)
+
+    def stop_engines(self) -> None:
+        """Before the voice loop ends the process itself (the shutdown_jarvis tool)."""
+        self._a.engines.shutdown()
 
     def show_content(self, label: Any, text: Any, *args: Any, **kwargs: Any) -> None:
         label, body = str(label or ""), str(text or "")
@@ -342,6 +363,7 @@ class HudUI:
 
         from .web_media import result
 
+        asked = self._dismissals
         all_jobs = [j for it in items for j in it["jobs"].values()]
         try:
             wait([it["jobs"]["pages"] for it in items if "pages" in it["jobs"]], timeout=2.5)
@@ -391,7 +413,7 @@ class HudUI:
                 c["id"] = cid
                 seen_ids.add(cid)
         self.search_finished(sid)
-        if not built:
+        if not built or self._dismissals != asked:
             return
         self.bus.emit("hud.report", {"cards": built, "append": False})
         if video:
@@ -463,23 +485,166 @@ class HudUI:
                 self._report_at = time.monotonic()
         elif t == "hud.clear" or (t == "state" and e.get("state") == "sleeping"):
             self._forget_shown()
+        elif t == "hud.close":
+            gone = set(e.get("ids") or [])
+            with self._wlock:
+                self._shown = [c for c in self._shown if c.get("id") not in gone]
+        elif t == "hud.board":
+            kind = str(e.get("kind") or "")
+            job = e.get(kind) or {}
+            run = str(job.get("run") or "")
+            if not kind:
+                if not e.get("closed") or e["closed"] == self._board.get("kind"):
+                    self._board = {}
+            elif run not in self._closed_runs or job.get("approval"):
+                self._closed_runs.discard(run)
+                self._board = {"kind": kind, "run": run}
 
     def _forget_shown(self) -> None:
         with self._wlock:
             if self._shown:
                 self._last, self._last_at = self._shown, time.monotonic()
-            self._shown, self._expanded, self._plain = [], "", {}
+            self._shown, self._expanded, self._plain, self._others = [], "", {}, 0
 
     def clear_cards(self) -> int:
         """Take every widget off the HUD now ("dismiss the widgets"), the same way going to sleep
         does. Returns how many were up."""
         with self._wlock:
             n = len(self._shown)
+            self._dismissals += 1
         self.bus.emit("hud.clear", {})
         return n
 
+    # --- "dismiss it", "close the widget", "clear the screen": whatever kind is on show ---------
+
+    _BOARDS = {"code": "the coding agent's board", "quiz": "the quiz", "review": "the document review",
+               "claude": "Claude's board", "hermes": "Hermes's board"}
+    _ANY = {"widget", "widgets", "card", "cards", "them", "these", "those", "both", "panel", "window", "popup",
+            "one", "ones", "thing", "up", "current", "open", "shown", "showing", "displayed", "please", "none"}
+    _WHOLE = {"all", "everything", "screen", "every", "hud", "display"}
+
+    @staticmethod
+    def _card_name(c: dict[str, Any]) -> str:
+        label = str(c.get("label") or "")
+        name = label if c.get("kind") == "home" else (c.get("title") or label or c.get("name") or c.get("kind"))
+        return " ".join(str(name or "a widget").split())[:80]
+
+    def _open_now(self) -> dict[str, Any]:
+        with self._wlock:
+            return {"cards": list(self._shown), "others": self._others, "board": dict(self._board),
+                    "media": str(self._media.get("kind") or ""), "camera": bool(self.camera_open)}
+
+    def _listed(self, cards_: list[dict[str, Any]]) -> list[str]:
+        """Every widget in words, with the number find_card() takes for a story or a picture."""
+        out, stories, pictures = [], 0, 0
+        for c in cards_:
+            source = f" ({c['source']})" if c.get("source") else ""
+            if self._story(c):
+                stories += 1
+                pic = "with a picture" if c.get("src") or c.get("image") else "no picture"
+                out.append(f'article {c.get("n") or stories} "{self._card_name(c)}"{source}, {pic}')
+            elif c.get("kind") == "image":
+                pictures += 1
+                out.append(f'picture {pictures} "{" ".join(str(c.get("body") or self._card_name(c)).split())[:80]}"'
+                           f"{source}")
+            else:
+                out.append(f'widget "{self._card_name(c)}"')
+        return out
+
+    def on_screen(self) -> list[str]:
+        """What the user is looking at, in words."""
+        up = self._open_now()
+        names = self._listed(up["cards"]) + ["a notice"] * bool(up["others"])
+        if up["media"]:
+            names.append("a video" if up["media"] == "video" else "a picture")
+        if up["board"]:
+            names.append(self._BOARDS.get(up["board"]["kind"], "a board"))
+        return names + ["the live camera view"] * up["camera"]
+
+    def dismiss(self, which: Any = "", everything: bool = False) -> dict[str, list[str]]:
+        """Close what is on show and say truthfully what that was: {"closed": [...], "open": [...]}.
+
+        With nothing named, the widgets and the player go; the board only when none of those is up, and the
+        camera only when it is all there is (it fills the screen). Naming one closes that one."""
+        up = self._open_now()
+        filler = (self._STOP - {"news"}) | self._ANY
+        words = [w for w in re.findall(r"[\w']+", str(which or "").lower()) if w not in filler]
+        everything = everything or bool(set(words) & self._WHOLE)
+        words = [w for w in words if w not in self._WHOLE]
+        closed: list[str] = []
+        if words and not everything:
+            said = set(words)
+            if said & {"camera", "webcam"} and up["camera"]:
+                self.stop_camera_stream()
+                closed.append("the live camera view")
+            elif said & {"video", "picture", "image", "photo", "player"} and up["media"]:
+                self.stop_video()
+                closed.append("the video" if up["media"] == "video" else "the picture")
+            elif said & {"board", "quiz", "review", "job", "claude", "hermes", "code"} and up["board"]:
+                closed.append(self._close_board(up["board"]))
+            else:
+                ids = self._named_cards(words, up["cards"])
+                if ids:
+                    closed = [self._card_name(c) for c in up["cards"] if c.get("id") in ids]
+                    if len(ids) == len(up["cards"]) and not up["others"]:
+                        self.clear_cards()
+                    else:
+                        self.bus.emit("hud.close", {"ids": sorted(ids)})
+            return {"closed": closed, "open": self.on_screen()}
+        if up["cards"] or up["others"]:
+            self.clear_cards()
+            closed += [self._card_name(c) for c in up["cards"]] + ["a notice"] * bool(up["others"])
+        else:
+            self.bus.emit("hud.clear", {})      # in case the HUD shows one this side has lost track of
+        if up["media"]:
+            self.stop_video()
+            closed.append("the video" if up["media"] == "video" else "the picture")
+        if up["board"] and (everything or not closed):
+            closed.append(self._close_board(up["board"]))
+        if up["camera"] and (everything or not closed):
+            self.stop_camera_stream()
+            closed.append("the live camera view")
+        return {"closed": closed, "open": self.on_screen()}
+
+    def _named_cards(self, words: list[str], cards_: list[dict[str, Any]]) -> set[str]:
+        """The widgets the words fit best: a number or ordinal, a kind ("the weather"), or words on the card."""
+        at = next((int(w) if w.isdigit() else self._ORD[w] for w in words if w.isdigit() or w in self._ORD), 0)
+        if "last" in words:
+            at = len(cards_)
+        if at:
+            stories = [c for c in cards_ if self._story(c)] or cards_
+            return {str(stories[at - 1].get("id"))} if at <= len(stories) else set()
+        fits: dict[str, int] = {}
+        for c in cards_:
+            text = " ".join(str(c.get(k) or "") for k in ("kind", "device", "label", "title", "name", "room", "body"))
+            if c.get("kind") == "home":
+                text += " chu lai home house device"
+            if c.get("kind") == "news":
+                text += " article web result search"
+            have = set(re.findall(r"[\w']+", text.lower()))
+            n = sum(1 for w in set(words) if w in have or w.rstrip("s") in have)
+            if n:
+                fits[str(c.get("id"))] = n
+        best = max(fits.values(), default=0)
+        return {i for i, n in fits.items() if n == best}
+
+    def _close_board(self, board: dict[str, str]) -> str:
+        if board["kind"] == "quiz" and self._quiz:
+            self.quiz_command({"type": "quiz.close"})       # hands back what was answered, like its own ✕
+        else:
+            self.board_closed(board)
+        return self._BOARDS.get(board["kind"], "the board")
+
+    def board_closed(self, m: dict[str, Any]) -> None:
+        """The board was closed, by voice or with its ✕. The job goes on; its next step doesn't open it again."""
+        run = str(m.get("run") or "")
+        if run:
+            self._closed_runs.add(run)
+        self.bus.emit("hud.board", {"kind": "", "closed": str(m.get("kind") or ""), "run": run})
+
     def hud_shown(self, m: dict[str, Any]) -> None:
         """The HUD's own list of the widgets still up (it closes them itself after two minutes)."""
+        self._others = int(m.get("more") or 0)
         if time.monotonic() - self._report_at < 1.5:
             return  # this list may predate the report just sent
         ids = {str(i) for i in m.get("ids") or []}
@@ -503,12 +668,20 @@ class HudUI:
         """A news or web-result widget with a page behind it (not the TikTok, a picture or the summary)."""
         return c.get("kind") == "news" and str(c.get("url") or "").startswith("http")
 
+    _PICTURE = {"picture", "pictures", "image", "images", "photo", "photos", "visual", "visuals"}
+
+    def _linked_media(self) -> list[dict[str, Any]]:
+        """The pictures and videos on screen that come from a page, which can be opened like a story."""
+        with self._wlock:
+            return [c for c in self._shown if c.get("kind") in ("image", "video")
+                    and str(c.get("url") or "").startswith("http")]
+
     _ORD = {"first": 1, "top": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7,
             "eighth": 8, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8}
     _VAGUE = {"", "it", "this", "that", "this one", "that one", "the one", "the article", "the story",
               "the news", "the link", "the page"}
     _STOP = {"the", "a", "an", "of", "on", "about", "one", "story", "article", "news", "in", "to", "and",
-             "for", "with", "that", "this", "it", "more", "tell", "me", "open", "card", "widget", "is"}
+             "for", "with", "that", "this", "it", "more", "tell", "me", "open", "card", "widget", "is", "has", "have"}
 
     def find_card(self, which: Any) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
         """(the card meant, every card that could be meant) for "2", "the second one", "last",
@@ -521,9 +694,23 @@ class HudUI:
         log.info("news_widget which=%r up=%s stories=%s", which, up, [c.get("id") for c in cards_])
         w = re.sub(r"[^\w\s]", " ", str(which or "").lower()).strip()
         w = re.sub(r"\s+", " ", w)
-        if not cards_:
+        linked = self._linked_media()
+        if not cards_ and not linked:
             return None, []
         words = {x for x in w.split() if x not in self._STOP and len(x) > 1}
+        if linked and (words & self._PICTURE or not cards_):
+            # "picture 2", "the one with visuals": a picture's own page, unless the words fit a story better.
+            pictures = [c for c in linked if c.get("kind") == "image"] or linked
+            words -= self._PICTURE
+            at = next((int(x) if x.isdigit() else self._ORD[x] for x in w.split()
+                       if x.isdigit() or x in self._ORD), 0)
+            if at:
+                return (pictures[at - 1] if at <= len(pictures) else None), cards_ + linked
+            if not words:
+                return (pictures[0] if len(pictures) == 1 else None), cards_ + linked
+            cards_ = pictures + cards_
+        elif linked and words:
+            cards_ = cards_ + linked
         if w in self._VAGUE or not words and not re.search(r"\d", w) and not any(
                 re.search(rf"\b{k}\b", w) for k in (*self._ORD, "last", "bottom", "final")):
             hit = next((c for c in cards_ if c.get("id") == (self._expanded or self._focus)), None)
@@ -532,6 +719,10 @@ class HudUI:
             return hit, cards_
         if re.search(r"\b(last|bottom|final)\b", w):
             return cards_[-1], cards_
+        full = [c for c in cards_ if len(words) > 1 and words <= set(
+            re.findall(r"\w+", f"{c.get('title')} {c.get('body')}".lower()))]
+        if len(full) == 1:
+            return full[0], cards_          # "Quest 4 rumours" is a headline, not the fourth story
         m = re.search(r"\b(\d+)(?:st|nd|rd|th)?\b", w)
         n = int(m.group(1)) if m else next((v for k, v in self._ORD.items() if re.search(rf"\b{k}\b", w)), 0)
         if n:
@@ -594,6 +785,10 @@ class HudUI:
                 log.info("other coverage (ddg news): %s", e)
         return rows
 
+    def expanded_card(self) -> dict[str, Any] | None:
+        with self._wlock:
+            return next((c for c in self._shown if self._expanded and c.get("id") == self._expanded), None)
+
     def collapse_card(self, card: dict[str, Any] | None = None) -> bool:
         with self._wlock:
             cid = str((card or {}).get("id") or self._expanded)
@@ -638,10 +833,12 @@ class HudUI:
         the ones asked about first, so the rest of Chu Lai shows beside them."""
         data = dict(data or {})
 
+        asked = self._dismissals
+
         def build() -> None:
             outside = _outside_temp() if whole else None
             built = home_cards.home_cards(data, room, kind, device, outside=outside, same=same)
-            if built:
+            if built and self._dismissals == asked:
                 self.bus.emit("hud.report", {"cards": built, "append": not whole})
 
         if whole:
@@ -658,7 +855,7 @@ class HudUI:
         files = job.get("files") or {}
         self.bus.emit("hud.board", {"kind": "code", "code": {
             "title": f"CODE AGENT — {job.get('folder', '')} · {job.get('model', '')}"[:60],
-            "status": str(job.get("status", "")),
+            "run": f"code-{job.get('started') or ''}", "status": str(job.get("status", "")),
             "phases": list(job.get("phases") or ("reading", "planning", "writing", "checking", "testing")),
             "finished": bool(job.get("finished")),
             "seconds": round(float((job.get("finished") or time.time()) - float(job.get("started") or time.time()))),
@@ -1108,7 +1305,11 @@ class Panels:
             self.publish_voice(f"Volume {value}%." if ok else "This computer didn't take the volume change.")
         elif kind == "voice.test":
             if m.get("what") == "output":
-                r = ad.play_tone(str(m.get("device") or cm.get_output_device()))
+                device = str(m.get("device") if m.get("device") is not None else cm.get_output_device())
+                play = getattr(self.live, "test_speaker", None)     # the replies' own way out
+                where = play() if play and device == cm.get_output_device() else ""
+                r = ({"ok": True, "verdict": f"Tone sent to {where}. Did you hear it?"} if where
+                     else ad.play_tone(device))
                 r.setdefault("verdict", "Did you hear a tone?")
                 self.publish_voice(test={"what": "output", **r})
             else:
@@ -1142,6 +1343,7 @@ class Panels:
                         continue
                     value = stored.get(f.key, f.default)
                     item = {"key": f.key, "label": f.label, "kind": f.kind, "choices": list(f.choices or ()),
+                            "labels": list(f.labels or ()),
                             "required": bool(f.required), "hint": f.hint, "advanced": bool(f.advanced)}
                     if f.kind == "secret":
                         item["set"] = bool(str(value or "").strip())
@@ -1204,6 +1406,8 @@ class Panels:
         from memory import config_manager as cm
         from providers import registry
 
+        from jarvis.engines import local
+
         kind = m.get("type")
         if kind == "engine.save":
             before = self._fingerprint()
@@ -1218,6 +1422,8 @@ class Panels:
                 registry.reset()
             except Exception:  # noqa: BLE001
                 pass
+            if local.current is not None:
+                local.current.voice_moved()     # before the reconnect: the new model needs the old one's memory
             note = "Saved."
             ui = getattr(self.live, "ui", None)
             if self._fingerprint() != before and ui is not None:
@@ -1535,7 +1741,8 @@ class LegacyEngine(Engine):
                 log.exception("the LVIII voice loop stopped")
                 loop.call_soon_threadsafe(self.a.set_state, "error", f"Voice loop stopped: {exc}")
             finally:
-                loop.call_soon_threadsafe(self._done.set)
+                with contextlib.suppress(RuntimeError):     # JARVIS has closed meanwhile
+                    loop.call_soon_threadsafe(self._done.set)
 
         self.a.set_state("initialising")
         self._thread = threading.Thread(target=runner, name="lviii-live", daemon=True)
@@ -1657,6 +1864,13 @@ class LegacyEngine(Engine):
             if mod is not None:
                 await asyncio.to_thread(mod.cancel)
             return
+        if kind in ("hermes.cancel", "hermes.approve"):
+            mod = sys.modules.get("actions.ask_hermes")
+            if mod is not None and kind == "hermes.cancel":
+                await asyncio.to_thread(mod.cancel)
+            elif mod is not None:
+                await asyncio.to_thread(mod.answer, m.get("yes") is True)
+            return
         if kind == "file.pick":
             from jarvis.core import window
 
@@ -1690,6 +1904,9 @@ class LegacyEngine(Engine):
         if kind == "hud.shown":
             ui.hud_shown(m)
             return
+        if kind == "board.closed":
+            ui.board_closed(m)
+            return
         if kind == "hud.open":
             await asyncio.to_thread(ui.hud_open, m)
             return
@@ -1720,7 +1937,7 @@ class LegacyEngine(Engine):
     async def stop(self) -> None:
         live = self.live
         if live is not None:
-            await asyncio.to_thread(live.finish, 10.0)
+            await asyncio.to_thread(live.finish)
 
 
 __all__ = ["HudUI", "LegacyEngine"]

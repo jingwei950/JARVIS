@@ -49,6 +49,8 @@ import sys
 import time
 from typing import Any, AsyncIterator, Optional
 
+from jarvis.engines import memory, route
+
 from . import schema
 from .base import DEFAULT_CAPS, FunctionCall, Msg
 
@@ -81,6 +83,7 @@ _VAD_SILENCE_MS = 700      # quiet for this long after speech = the turn ended
 _VAD_MIN_SPEECH_MS = 250   # shorter than this is a cough, a click, a door
 _VAD_MAX_TURN_S = 30.0     # a runaway stream is flushed rather than kept for ever
 _VAD_FLOOR_MARGIN = 3.5    # speech is this many times the measured noise floor
+_ALIVE_EVERY_S = 10.0     # well inside main.py's 30 s stall limit
 _VAD_ABSOLUTE_MIN = 0.006  # ...and never below this, so a silent room's own
                            # floor of near-zero cannot make hiss into speech
 
@@ -108,9 +111,33 @@ _MAX_TOOL_ROUNDS = 4
 SPOKEN_RULE = (
     "\n\nYOU ARE HEARD, NOT READ: answer in one to three short sentences. The "
     "details are already on screen in the widgets, so do not read them out. Do not "
-    "search again for something that is already on screen; to expand or open a "
-    "widget or article, call news_widget."
+    "search again for something that is already on screen. Never say that you have "
+    "done something, or are doing it, unless a tool was called for it."
 )
+# "Dismiss the widget" was recognised as "this means the widget" more than once.
+HEARD_RULE = (
+    " What the user says reaches you through speech recognition, which mixes up words that sound alike: "
+    "'this means the widget' is 'dismiss the widget'. Read odd wording against what is on screen. Act on "
+    "such a guess only when it is harmless, like closing a widget; whatever changes a device, a file or a "
+    "message needs clear words, so ask back."
+)
+WIDGET_RULE = (" To expand, open, close or dismiss what is on screen, call news_widget. Pick the item from the"
+               " list of what is on screen now, by its number or title, without looking at the screen first.")
+
+# What a picture counts for in the conversation's limit, in characters: about the 1,000 tokens a model
+# reads it as. Its base64 text is a hundred times that and would push everything else out.
+PICTURE_CHARS = 4_000
+OLD_PICTURE = "[an earlier picture was here; it is no longer attached]"
+REFUSED_PICTURE = "[a picture was here; the model could not read it]"
+
+
+def _declared_names(config) -> set[str]:
+    out = set()
+    for group in (getattr(config, "tools", None) or []):
+        found = (group.get("function_declarations") if isinstance(group, dict)
+                 else getattr(group, "function_declarations", None))
+        out |= {str((d.get("name") if isinstance(d, dict) else getattr(d, "name", "")) or "") for d in found or []}
+    return out
 
 
 class PipelineEngine:
@@ -118,22 +145,25 @@ class PipelineEngine:
 
     def __init__(self, llm, stt=None, tts=None, *, config=None,
                  log=None, history_chars: int = _DEFAULT_HISTORY_CHARS,
-                 shortcuts=None):
+                 shortcuts=None, on_screen=None):
         self._llm = llm
         # Learned shortcuts (providers/shortcuts.py): None turns them off.
         self._shortcuts = shortcuts
+        self._on_screen = on_screen     # names what the HUD is showing, for a sentence that was misheard
         self._heard_text = ""      # the sentence that is about to become a turn
         self._turn_heard = ""      # the sentence the current turn answers, if spoken
         self._to_learn: dict[str, tuple[str, str, dict]] = {}
+        self._learnt: tuple[str, str, dict] | None = None
         self._shortcut_ids: set[str] = set()
         self._shortcut_n = 0
         self._stt = stt
         self._tts = tts
         self._log = log or (lambda m: None)
-        self._history_chars = history_chars
 
         self.caps = dict(DEFAULT_CAPS)
         llm_caps = getattr(llm, "caps", {}) or {}
+        self._history_chars = history_chars
+        self._cut = 0              # where the part of the history that is sent begins
         self.caps.update({
             "tools": bool(llm_caps.get("tools")),
             "tool_format": llm_caps.get("tool_format"),
@@ -173,9 +203,11 @@ class PipelineEngine:
         self._done_calls: dict[str, str] = {}
         self._pending_sigs: dict[str, str] = {}
         self._rounds = 0
-        # Something arrived while a generation was running and still needs an
-        # answer once that one is finished.
-        self._followup = False
+        # What arrived during a reply, as (content, the words heard or ""). Each
+        # becomes a turn after that reply - see _begin_next.
+        self._waiting: list[tuple[Any, str]] = []
+        self._reading = False       # the running generation has taken the conversation as it was
+        self._turn: Optional[tuple[Any, str]] = None    # the turn being answered
         self._mic: list[bytes] = []
         self._mic_bytes = 0
         # Turn detection state. `auto_turn` is off unless something switches it
@@ -188,6 +220,9 @@ class PipelineEngine:
         self._vad_started = False
         # Per-turn stage timings, printed to the console when the turn ends.
         self._timing: dict = {}
+        self._told_voiceless = False
+        self._sounded = False       # this reply was heard, at least in part
+        self._no_sound = ""         # why this reply, or a part of it, was not
 
     # ── configuration ────────────────────────────────────────────────────────
     def _read_config(self, config) -> None:
@@ -196,6 +231,10 @@ class PipelineEngine:
             self._system = si if isinstance(si, str) else str(si)
         if self._system and SPOKEN_RULE not in self._system:
             self._system += SPOKEN_RULE
+            if self._stt is not None:
+                self._system += HEARD_RULE
+            if "news_widget" in _declared_names(config):
+                self._system += WIDGET_RULE
 
         decls: list = []
         for group in (getattr(config, "tools", None) or []):
@@ -227,7 +266,9 @@ class PipelineEngine:
         if kept < total:
             self._log(f"SYS: {kept} of {total} tools declared "
                       f"({schema.payload_size(self._declarations):,} chars) — "
-                      f"this model's budget.")
+                      f"this model's budget. Left out: "
+                      + ", ".join(sorted({schema.tool_name(d) for d in decls}
+                                         - set(self.tool_names()))))
 
     def tool_names(self) -> list[str]:
         """What the model was actually offered. main.py uses this to decide what
@@ -252,15 +293,49 @@ class PipelineEngine:
         servers reject outright, and a model that keeps the result without the
         request reads it as something the user said.
         """
-        total, cut = 0, 0
+        most = min(self._history_chars, (getattr(self._llm, "caps", None) or {}).get(
+            "history_chars") or self._history_chars)        # less for a small context
+        if self._start_within(most) > self._cut:
+            # Down to half, not to the brim: a local model reads everything after the first
+            # change again, and this way the start stays the same for many turns.
+            # The turn going on always goes along whole, however big it is.
+            asked = self._turn_start()
+            half = self._start_within(most // 2)
+            self._cut = half if half <= asked else min(self._start_within(most), asked)
+        return self._history[self._cut:]
+
+    def _turn_start(self) -> int:
+        """Where the turn going on begins: the user's words. A picture a tool took is a message of its own
+        after the tool's result, and belongs to the words before it."""
         for i in range(len(self._history) - 1, -1, -1):
-            total += len(json.dumps(self._history[i], ensure_ascii=False))
-            if total > self._history_chars:
+            if self._history[i].get("role") == "user" and (
+                    i == 0 or self._history[i - 1].get("role") != "tool"):
+                return i
+        return 0
+
+    def _replace_pictures(self, note: str) -> bool:
+        """Put a few words in the place of every picture in the conversation. True when there was one."""
+        from .llm_openai import _has_picture
+
+        found = False
+        for i, m in enumerate(self._history):
+            if _has_picture(m):
+                found = True
+                words = [p["text"] for p in m["content"] if p.get("type") == "text"]
+                self._history[i] = {**m, "content": "\n".join([note, *words])}
+        return found
+
+    def _start_within(self, most: int) -> int:
+        """Where the tail of the conversation begins that has at most this many characters."""
+        total, cut = 0, self._cut
+        for i in range(len(self._history) - 1, self._cut - 1, -1):
+            total += _size(self._history[i])
+            if total > most:
                 cut = i + 1
                 break
         while cut < len(self._history) and self._history[cut].get("role") == "tool":
             cut += 1
-        return self._history[cut:]
+        return cut
 
     # ── the four methods main.py calls ───────────────────────────────────────
     async def send_realtime_input(self, *, audio) -> None:
@@ -325,6 +400,29 @@ class PipelineEngine:
             self._reset_vad()
             await self.flush_microphone()
 
+    @property
+    def hearing(self) -> bool:
+        """Is someone in the middle of a sentence?"""
+        return self._vad_started
+
+    def drop_microphone(self) -> None:
+        """Forget what has been heard but not recognised yet."""
+        self._mic, self._mic_bytes = [], 0
+        self._reset_vad()
+
+    def _screen_note(self) -> str:
+        """What is on screen, after the words that were heard. It stays in the conversation as it was then, so
+        everything before the next sentence is the same text and a local model need not read it again."""
+        try:
+            names = list(self._on_screen() or []) if callable(self._on_screen) else []
+        except Exception:
+            names = []
+        if not names:
+            return ""
+        shown = "; ".join(" ".join(str(n).split())[:140] for n in names[:8])
+        more = f" and {len(names) - 8} more" if len(names) > 8 else ""
+        return f"\n\n[On screen now, not said by the user: {shown}{more}]"
+
     def _reset_vad(self) -> None:
         self._vad_speech_ms = 0.0
         self._vad_quiet_ms = 0.0
@@ -355,13 +453,70 @@ class PipelineEngine:
         # the MICROPHONE heard and nothing else, so injected text never appears
         # there. The engine matches it — the transcript is emitted where speech
         # is actually recognised, in `flush_microphone`.
+        heard, self._heard_text = self._heard_text, ""
+        running = self._gen is not None and not self._gen.done()
+        # A picture is added right after its tool's result, before that generation has read anything: a second
+        # answer to it would say the same again.
+        joins = running and not self._reading and bool(self._history) and self._history[-1]["role"] == "tool"
+        if self._awaiting or (running and not joins):
+            self._wait_in_line((content, heard))
+            return
+        self._add_turn((content, heard))
+        if not running:
+            self._start_generation()
+
+    def _wait_in_line(self, turn: tuple[Any, str]) -> None:
+        """After the reply that is being made, and what the user says before what the app says.
+
+        It used to go into the conversation at once, so in front of that reply, and one request answered
+        everything that had arrived. Of a greeting, the news and an alert only the alert was answered. And a
+        local model had to read the conversation again: its start no longer was the text the model knew."""
+        i = len(self._waiting)
+        if not _is_the_apps(turn):
+            i = next((n for n, t in enumerate(self._waiting) if _is_the_apps(t)), i)
+        self._waiting.insert(i, turn)
+
+    def _add_turn(self, turn: tuple[Any, str]) -> None:
+        content, heard = turn
+        if isinstance(content, list):
+            self._replace_pictures(OLD_PICTURE)     # only the newest one is sent
+        elif not _is_the_apps(turn):
+            content += self._screen_note()
         self._history.append({"role": "user", "content": content})
         self._done_calls.clear()
         self._rounds = 0
+        self._learnt = None
         # Only a sentence the microphone heard can teach a shortcut; injected
         # alerts and briefings never do.
-        self._turn_heard, self._heard_text = self._heard_text, ""
-        self._queue_generation()
+        self._turn_heard, self._turn = heard, turn
+
+    def _begin_next(self) -> None:
+        """A reply is over: answer what arrived meanwhile. Sentences of the user's together, as one went on
+        from the other; everything of the app's by itself."""
+        if self._closed or self._awaiting or not self._waiting:
+            return
+        turn = self._waiting.pop(0)
+        self._add_turn(turn)
+        while not _is_the_apps(turn) and self._waiting and not _is_the_apps(self._waiting[0]):
+            self._add_turn(self._waiting.pop(0))
+            self._turn_heard = ""       # two sentences are no shortcut
+        self._new_generation()
+
+    def unsaid(self) -> list[tuple[Any, str]]:
+        """What the app wanted said and this conversation never got to, for the one after a reconnect."""
+        out, self._waiting = [t for t in self._waiting if _is_the_apps(t)], []
+        if (self._gen is not None and not self._gen.done() and not self._sounded
+                and self._turn and _is_the_apps(self._turn)):
+            out.insert(0, self._turn)       # cut off before a word of it was heard
+        return out
+
+    @property
+    def busy(self) -> bool:
+        """Answering something."""
+        return bool(self._awaiting or (self._gen is not None and not self._gen.done()))
+
+    def say_later(self, turns: list[tuple[Any, str]]) -> None:
+        self._waiting.extend(turns)
 
     async def send_tool_response(self, *, function_responses) -> None:
         """Tool results. Returns immediately — see the module docstring."""
@@ -383,9 +538,7 @@ class PipelineEngine:
                 self._done_calls[sig] = _stringify(payload)
             learn = self._to_learn.pop(call_id, None)
             if learn and self._shortcuts is not None and _shortcut_ok(payload):
-                if self._shortcuts.learn(*learn):
-                    self._log(f"SYS: learned a shortcut - next time \"{learn[0]}\" "
-                              f"runs {learn[1]} without waiting for the model.")
+                self._learnt = learn        # kept once the turn turns out to need no other tool
             self._history.append({
                 "role": "tool",
                 "tool_call_id": call_id or name,
@@ -409,6 +562,14 @@ class PipelineEngine:
         # Only ask the model again once every call it made has an answer.
         if not self._awaiting:
             self._start_generation()
+
+    def _keep_shortcut(self) -> None:
+        """"Turn off the fan and go to sleep" is two calls, often in two rounds. Learned after the first, the
+        next time it would only turn off the fan."""
+        learnt, self._learnt = self._learnt, None
+        if learnt and self._rounds == 1 and self._shortcuts.learn(*learnt):
+            self._log(f"SYS: learned a shortcut - next time \"{learnt[0]}\" "
+                      f"runs {learnt[1]} without waiting for the model.")
 
     # ── learned shortcuts ────────────────────────────────────────────────────
     async def _run_shortcut(self, text: str, tool: str, args: dict) -> None:
@@ -438,6 +599,8 @@ class PipelineEngine:
         self._log("SYS: replied by shortcut.")
         self._print_timing()
         await self._emit(Msg.turn_end())
+        if self._gen is None or self._gen.done():
+            self._begin_next()
 
     async def receive(self) -> AsyncIterator[Msg]:
         while True:
@@ -478,6 +641,8 @@ class PipelineEngine:
                                  self._tools, self._log))
         if jobs:
             await asyncio.gather(*jobs, return_exceptions=True)
+        if self._gen is None or self._gen.done():
+            self._begin_next()          # left over from before a reconnect
 
     def _fix_call(self, call: FunctionCall) -> FunctionCall:
         """The call's arguments in the shape its declaration asks for - see
@@ -516,22 +681,8 @@ class PipelineEngine:
             self._gen.cancel()
 
     # ── generation ───────────────────────────────────────────────────────────
-    def _queue_generation(self) -> None:
-        """Answer this, after whatever is already being answered.
-
-        The first version cancelled the generation in flight. That is right for
-        a person talking over the assistant — and `interrupt()` is what does
-        that — but `send_client_content` is ALSO how a background monitor drops
-        a GPU alert into the conversation, and it fired while the assistant was
-        halfway through answering something else. The answer in progress was
-        cancelled and replaced by a reply about the graphics card.
-
-        Nothing that arrives this way is urgent enough to destroy an answer the
-        user is waiting for. It waits its turn.
-        """
-        if self._gen and not self._gen.done():
-            self._followup = True
-            return
+    def _new_generation(self) -> None:
+        self._reading = False
         self._gen = asyncio.create_task(self._generate())
 
     def _start_generation(self) -> None:
@@ -539,16 +690,43 @@ class PipelineEngine:
         conversation genuinely moved on — a tool result completing the turn."""
         if self._gen and not self._gen.done():
             self._gen.cancel()
-        self._gen = asyncio.create_task(self._generate())
+        self._new_generation()
+
+    async def _stay_alive(self) -> None:
+        """Show the stall watchdog that a slow local model is at work: one that is
+        loading, reading a long prompt or thinking says nothing for minutes, and a
+        reconnect would lose the conversation."""
+        while True:
+            await asyncio.sleep(_ALIVE_EVERY_S)
+            if getattr(self._llm, "patient", False):
+                await self._emit(Msg())
 
     async def _generate(self) -> None:
+        alive = asyncio.create_task(self._stay_alive())
+        self._sounded, self._no_sound = False, ""
+        try:
+            await self._generate_reply()
+            self._explain_silence()
+        finally:
+            alive.cancel()
+
+    def _explain_silence(self) -> None:
+        """Words in the log and none in the room: say why, on the console and on the HUD."""
+        if self._no_sound:
+            which = "part of this reply" if self._sounded else "this reply"
+            _console(f"[Pipeline] no sound for {which}: {self._no_sound}")
+            self._log(f"ERR: No sound for {which}: {self._no_sound}")
+
+    async def _generate_reply(self) -> None:
         said: list[str] = []
         calls: list[FunctionCall] = []
         t0 = time.monotonic()
+        spoke = self._timing.get("tts", 0.0)
         first_word = None
         thinking = _ReasoningFilter()
         pending = ""            # visible text not yet a whole sentence
         try:
+            self._reading = True        # from here on, what arrives is for the next reply
             async for ev in self._llm.chat(self._messages(), self._tools):
                 if ev.get("text"):
                     visible = thinking.feed(ev["text"])
@@ -569,6 +747,8 @@ class PipelineEngine:
                         said.append(sentence)
                         await self._emit(Msg.said(sentence))
                         await self._speak(sentence)
+                if ev.get("stats"):
+                    self._timing.setdefault("model", []).append(ev["stats"])
                 if ev.get("tool_calls"):
                     calls.extend(ev["tool_calls"])
 
@@ -666,7 +846,7 @@ class PipelineEngine:
                 # whole point of the instant-acknowledgement behaviour; it is
                 # worth more here than anywhere else, because a tool call is
                 # exactly when the wait is long enough to need one.
-                self._tick("llm", time.monotonic() - t0, first_word, text)
+                self._tick("llm", self._thought_for(t0, spoke), first_word, text)
                 # Already spoken, sentence by sentence, as it arrived.
                 self._timing["tool_at"] = time.monotonic()
                 await self._emit(Msg.calls(calls))
@@ -675,18 +855,18 @@ class PipelineEngine:
                 # if it were the whole reply.
                 return
 
-            self._tick("llm", time.monotonic() - t0, first_word, text)
+            self._tick("llm", self._thought_for(t0, spoke), first_word, text)
             if text:
                 self._history.append({"role": "assistant", "content": text})
+            self._keep_shortcut()
 
             self._log(f"SYS: replied in {time.monotonic() - t0:.1f}s")
+            if self._timing.get("model"):
+                self._timing["graphics"] = await asyncio.to_thread(memory.graphics_words)
             self._print_timing()
             await self._emit(Msg.turn_end())
             self._keep_warm()
-            if self._followup:
-                # Something was injected while this answer was being produced.
-                self._followup = False
-                self._gen = asyncio.create_task(self._generate())
+            self._begin_next()
 
         except asyncio.CancelledError:
             raise
@@ -695,11 +875,34 @@ class PipelineEngine:
             # sits in THINKING for ever and the stall watchdog reconnects an
             # engine whose only problem was one bad request.
             self._report("the language model", self._llm, e)
-            await self._emit(Msg.said(_failure_line("the language model", e)))
+            line = _failure_line("the language model", e)
+            if _refused(e) and self._replace_pictures(REFUSED_PICTURE):
+                # Left in, it would fail every question after this one too.
+                line = ("The language model could not read the picture, so I can't say what is in it. "
+                        "The details are in the log.")
+            if not isinstance(e, route.NotLoaded) or route.worth_saying(self._was_typed()):
+                await self._emit(Msg.said(line))
+                await self._speak(line)
+            keep = None
+            if isinstance(e, route.NotLoaded) and self._history and self._history[-1]["role"] == "user":
+                self._history.pop()     # or the next model answers it, long after it was asked
+                if self._turn and _is_the_apps(self._turn):
+                    keep = self._turn   # news and alerts are said once there is a model
             await self._emit(Msg.turn_end())
+            if keep:
+                self._waiting.insert(0, keep)
+            else:
+                self._begin_next()
+
+    def _was_typed(self) -> bool:
+        """Not heard by the microphone, and not put in by the app: its alerts and briefings begin with [NAME]."""
+        asked = next((m["content"] for m in reversed(self._history) if m["role"] == "user"), "")
+        return not self._turn_heard and not (isinstance(asked, str) and asked.lstrip().startswith("["))
 
     async def _speak(self, text: str) -> None:
         if self._tts is None:
+            self._no_sound = "" if self._told_voiceless else "no voice is chosen in the ENGINE tab"
+            self._told_voiceless = True
             return
         text = _speakable(text)
         if not text.strip():
@@ -730,8 +933,17 @@ class PipelineEngine:
             # in a way that cost real time: with a broken voice the assistant
             # reported "I could not reach the model", which sent the search to
             # the language model — the one part that was working.
-            self._report("the voice", self._tts, e)
+            if not self._no_sound:      # the first sentence's traceback is enough
+                self._report("the voice", self._tts, e)
+            full = "out of memory" in str(e).lower()
+            self._no_sound = ("the graphics card is full. Choose the 0.6B voice or a smaller TALKING model" if full
+                              else " ".join(str(e).split())[:160] or type(e).__name__)
+            self._sounded = self._sounded or total > 0
             return
+        if total:
+            self._sounded = True
+        elif not self._no_sound:
+            self._no_sound = "the voice returned no sound"
 
         # Accumulated rather than assigned: a turn that calls a tool speaks
         # twice, and the report should show what the voice cost for the whole
@@ -763,6 +975,10 @@ class PipelineEngine:
         if text:
             t["chars"] = t.get("chars", 0) + len(text)
 
+    def _thought_for(self, t0: float, spoke: float) -> float:
+        """The voice speaks each sentence while the reply is still coming in: its seconds are its own."""
+        return max(0.0, time.monotonic() - t0 - (self._timing.get("tts", 0.0) - spoke))
+
     def _print_timing(self) -> None:
         import os
 
@@ -793,6 +1009,7 @@ class PipelineEngine:
                              f"{detail}{t.get('chars', 0)} chars"
                              + (f"  |  {hidden} thought (hidden)" if hidden else "")
                              + f"  |  {_name_of(self._llm)}"))
+        lines += [f"[Pipeline]   {'model':<7}{_cost(s)}" for s in t.get("model", ()) if _cost(s)]
         if "tools" in t:
             total += t["tools"]
             lines.append(row("tools", t["tools"], t.get("tool_names", "")))
@@ -801,8 +1018,10 @@ class PipelineEngine:
             first = t.get("tts_first")
             detail = (f"first sound {first:.2f}s  |  " if first else "")
             lines.append(row("speak", t["tts"],
-                             f"{detail}{t.get('spoke_s', 0):.1f}s of audio"
+                             f"{detail}{t['tts']:.1f}s to make {t.get('spoke_s', 0):.1f}s of audio"
                              f"  |  {_name_of(self._tts)}"))
+        if t.get("graphics"):
+            lines.append(f"[Pipeline]   {'memory':<7}{t['graphics']}")
         lines.append("[Pipeline]   " + "-" * 68)
         lines.append(f"[Pipeline]   {'total':<7}{total:>7.2f}s")
         _console("\n".join(lines))
@@ -825,6 +1044,12 @@ class PipelineEngine:
         actually looks, and where main.py prints every other failure with a
         traceback — stayed empty.
         """
+        if isinstance(exc, route.NotLoaded):    # expected, and already explained when the load failed
+            if route.first_refusal():
+                self._log(f"SYS: {exc}")
+                _console(f"[Pipeline] no answer: {exc}")
+            return
+
         import traceback
 
         where = _target_of(provider)
@@ -881,6 +1106,9 @@ class PipelineEngine:
             return ""
         self._timing["stt"] = time.monotonic() - t0
         if text:
+            hit = self._shortcuts.match(text) if self._shortcuts is not None else None
+            if not hit and route.deaf(getattr(self._llm, "base", "")):
+                return ""           # said once already; the card has it
             # THIS is what the user said, and the only thing that should reach
             # the activity log as "You:". Emitted here rather than in
             # `send_client_content`, which is also how the app injects system
@@ -889,7 +1117,6 @@ class PipelineEngine:
             # It also clears main.py's stall watchdog immediately, so a local
             # model taking its time never looks like a dead connection.
             await self._emit(Msg.heard(text))
-            hit = self._shortcuts.match(text) if self._shortcuts is not None else None
             if hit:
                 await self._run_shortcut(text, *hit)
                 return text
@@ -902,6 +1129,12 @@ class PipelineEngine:
 # ─────────────────────────────────────────────────────────────────────────────
 #  Helpers
 # ─────────────────────────────────────────────────────────────────────────────
+def _is_the_apps(turn: tuple[Any, str]) -> bool:
+    """Put in by the app and not said or typed by the user: its alerts, news and briefings begin with [NAME]."""
+    content, heard = turn
+    return not heard and isinstance(content, str) and content.lstrip().startswith("[")
+
+
 class _ReasoningFilter:
     """Removes a reasoning model's private thinking from what gets said.
 
@@ -1177,12 +1410,44 @@ def _target_of(provider) -> str:
     return provider.__class__.__name__ if provider is not None else ""
 
 
+def _cost(s: dict) -> str:
+    """One request to the model, in the server's own figures; what it didn't say is left out."""
+    read = f"read {s['read']:,} tokens" if "read" in s else ""
+    if read and "cached" in s:
+        read += f" ({s['cached']:,} from the cache)"
+    if read and "read_s" in s:
+        read += f" in {s['read_s']:.2f}s"
+    thought = (f"{s['thought_tokens']:,} tokens" if "thought_tokens" in s
+               else f"{s['thought']:,} characters" if s.get("thought") else "")
+    return "  |  ".join(filter(None, (
+        read, f"wrote {s['wrote']:,} tokens" if "wrote" in s else "",
+        f"{s['per_s']:.0f} tokens/s" if "per_s" in s else "",
+        f"thinking {thought}" if thought else "")))
+
+
+def _size(message: dict) -> int:
+    """What a message counts for in the conversation's limit, in characters."""
+    content = message.get("content")
+    if isinstance(content, list):
+        words = [p for p in content if p.get("type") != "image_url"]
+        return len(json.dumps({**message, "content": words}, ensure_ascii=False)) + PICTURE_CHARS * (
+            len(content) - len(words))
+    return len(json.dumps(message, ensure_ascii=False))
+
+
+def _refused(exc: Exception) -> bool:
+    """The server answered the request with an error ("400 …"), so it is there and did not like it."""
+    return isinstance(exc, RuntimeError) and re.match(r"[45]\d\d\b", str(exc)) is not None
+
+
 def _failure_line(what: str, exc: Exception) -> str:
     """What the assistant SAYS when a part of itself is broken.
 
     Spoken out loud, so it is a sentence rather than a stack trace — but it says
     which part, because "please try again" on a server that is not running is
     advice that cannot work and wastes the listener's time."""
+    if isinstance(exc, route.NotLoaded):
+        return str(exc)
     name = type(exc).__name__.lower()
     if "connect" in name or "timeout" in name:
         return (f"I could not reach {what}. It looks like the server is not "

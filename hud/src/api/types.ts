@@ -86,12 +86,14 @@ export type ServerEvent =
   | { type: 'hud.task'; title: string; step?: string; progress: number; sources?: number; source?: string; elapsed?: number; done?: boolean }
   | { type: 'hud.media'; kind: string; open?: boolean; source?: string; [k: string]: unknown }
   | { type: 'hud.clear' }
-  | { type: 'hud.board'; kind: '' | 'code' | 'quiz' | 'review' | 'claude'; closed?: string; code?: CodeJob; quiz?: QuizInfo; review?: ReviewInfo; claude?: ClaudeJob }
+  | { type: 'hud.close'; ids: string[] }
+  | { type: 'hud.board'; kind: '' | 'code' | 'quiz' | 'review' | 'claude' | 'hermes'; closed?: string; run?: string; code?: CodeJob; quiz?: QuizInfo; review?: ReviewInfo; claude?: ClaudeJob; hermes?: HermesJob }
   | { type: 'prefs' } & Prefs
   | { type: 'voice' } & VoiceInfo
   | { type: 'phone'; ready: boolean; url?: string; key?: string; qr?: string; expires?: number; note?: string }
   | { type: 'phone.connected' }
   | { type: 'engine' } & EngineInfo
+  | { type: 'engines' } & LocalEnginesInfo
   | { type: 'clipboard'; preview: string; chars: number }
   | { type: 'window'; native: boolean; maximised: boolean }
   | { type: 'memory'; items: MemoryItem[]; shared: string; note: string }
@@ -126,7 +128,8 @@ export type Command =
   | { type: 'ptt.down' } | { type: 'ptt.up' }
   | { type: 'camera.toggle' } | { type: 'camera.select'; name: string }
   | { type: 'hud.hold' }
-  | { type: 'hud.shown'; ids: string[] }
+  | { type: 'hud.shown'; ids: string[]; more: number }
+  | { type: 'board.closed'; kind: string; run: string }
   | { type: 'hud.open'; id: string }
   | { type: 'hud.collapse'; id: string }
   | { type: 'home.change'; room?: string; kind?: string; device?: string; power?: boolean; target?: number }
@@ -144,6 +147,10 @@ export type Command =
   | { type: 'memory.refresh' } | { type: 'memory.forget'; category: string; key: string }
   | { type: 'tasks.refresh' } | { type: 'task.open' | 'task.cancel'; id: string }
   | { type: 'quiz.answer'; given: string } | { type: 'quiz.next' } | { type: 'quiz.close' } | { type: 'claude.cancel' }
+  | { type: 'hermes.cancel' } | { type: 'hermes.approve'; yes: boolean }
+  | { type: 'engines.refresh' | 'engines.setup' | 'engines.cancel' | 'engines.off' } | { type: 'engines.use'; id: string; role: LocalRole }
+  | { type: 'engines.clear'; role: LocalRole } | { type: 'engines.keep'; size: number } | { type: 'engines.context'; id: string } | { type: 'engines.reset' }
+  | { type: 'engines.effort'; role: LocalRole; effort: string }
   | { type: 'file.pick'; folder: boolean } | { type: 'file.clear' }
   | { type: 'confirm.answer'; id: string; yes: boolean }
   | { type: 'settings.update'; patch: Partial<Settings> }
@@ -158,6 +165,7 @@ export interface PlayerInfo { open: boolean; media: 'video' | 'image'; src: stri
 export interface PlayerCmd { n: number; cmd: 'mute' | 'seek' | 'pause'; muted?: boolean; seconds?: number; relative?: boolean; paused?: boolean }
 
 export interface CodeJob {
+  run?: string;
   title: string; status: string; phases: string[]; finished: boolean; seconds: number; request: string; summary: string;
   files: { path: string; state: string; new: boolean; what: string }[]; steps: { t: number; msg: string }[];
 }
@@ -171,10 +179,13 @@ export interface ReviewInfo {
 }
 /** Claude thinking a job through (lviii/actions/ask_claude.py): its steps and its answer as it streams. */
 export interface ClaudeJob {
+  run?: string;
   title: string; status: string; finished: boolean; seconds: number; brief: string; camera: boolean; text: string;
   steps: { t: number; msg: string }[];
 }
-export type Board = { kind: 'code'; code: CodeJob } | { kind: 'quiz'; quiz: QuizInfo } | { kind: 'review'; review: ReviewInfo } | { kind: 'claude'; claude: ClaudeJob };
+/** Hermes doing a long job (lviii/actions/ask_hermes.py). A command it rates as risky waits in `approval`. */
+export interface HermesJob extends ClaudeJob { approval: { command: string; why: string } | null }
+export type Board = { kind: 'code'; code: CodeJob } | { kind: 'quiz'; quiz: QuizInfo } | { kind: 'review'; review: ReviewInfo } | { kind: 'claude'; claude: ClaudeJob } | { kind: 'hermes'; hermes: HermesJob };
 export interface TaskItem {
   id: string; title: string; status: string; agent: string; created: number; minutes: number; budget: number; rounds: number; active: boolean;
   result?: string; report?: string; error?: string; events?: string[];
@@ -189,8 +200,23 @@ export interface VoiceInfo {
   language?: string; languages?: { id: string; label: string }[];
   volume?: number | null; inputs: string[]; outputs: string[]; note: string; test: { what: string; ok: boolean; verdict: string; level?: number } | null;
 }
-export interface ProviderField { key: string; label: string; kind: string; choices: string[]; required: boolean; hint: string; advanced: boolean; value?: string; set?: boolean }
+export interface ProviderField { key: string; label: string; kind: string; choices: string[]; labels?: string[]; required: boolean; hint: string; advanced: boolean; value?: string; set?: boolean }
 export interface Service { sid: string; label: string; note: string; local: boolean | null; available: boolean; requires: string[]; install: string; fields: ProviderField[] }
+/** Magnitude and Hermes, run by JARVIS (jarvis/engines/local.py). */
+export interface LocalStep { id: string; name: string; what: string; state: 'todo' | 'doing' | 'done' | 'failed'; detail: string; pct: number | null }
+export interface LocalModel {
+  id: string; name: string; quant: string; license: string; size: number; card: number; ram: number; smart: number | null; fits: boolean; checking: boolean;
+  where: '' | 'gpu' | 'ram' | 'ssd'; tps: number | null; context: number; installed: boolean; loaded: boolean; from_ollama: boolean; room: boolean; best: boolean;
+}
+/** TALKING answers the voice and small side work, BRAIN does Hermes's long jobs. They can be one model. */
+export type LocalRole = 'talking' | 'brain';
+export interface LocalThinking { options: string[]; default: string; using: string; note: string }
+/** A model that JARVIS gave less context, because it was just short of graphics memory. */
+export interface ModelContext { id: string; name: string; size: number }
+export interface ModelLoading { id: string; name: string; stage: string; pct: number | null }
+export interface LocalEnginesInfo {
+  supported: boolean; enabled: boolean; busy: boolean; switching: boolean; blocked: boolean; retry: boolean; tight: string; contexts: ModelContext[]; own: string[]; unreserved: string; loaded: { name: string; where: string; other: string } | null; keep_free: { options: number[]; using: number; own: string }; loading: ModelLoading | null; model: string; brain: string; brain_chosen: boolean; thinking: Record<LocalRole, LocalThinking>; models: LocalModel[]; note: string; steps: LocalStep[];
+}
 export interface EngineInfo {
   mode: string; gemini_key: boolean; pipeline: Record<string, string>; sidecar: string; sidecar_first: boolean; sidecar_policy?: string; coding: string;
   services: Record<'stt' | 'llm' | 'tts', Service[]>; note: string; test: { sid: string; ok: boolean; msg: string; items?: string[] } | null;

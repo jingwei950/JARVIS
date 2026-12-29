@@ -129,6 +129,7 @@ class Field:
     kind: str = "text"            # text | secret | choice | path | bool | number
     default: Any = ""
     choices: Sequence[str] = ()
+    labels: Sequence[str] = ()    # plain words for the choices; then only those can be picked
     required: bool = True
     hint: str = ""                # one dim line under the input
     # Hidden behind the panel's MORE toggle. A setting almost nobody changes

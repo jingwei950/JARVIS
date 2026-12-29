@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import argparse
+import atexit
+import contextlib
 import logging
 import os
 import ssl
@@ -88,6 +90,29 @@ def open_window(url: str, title: str) -> bool:
     return True
 
 
+# Closing JARVIS: the session's summary, the voice, the tools and the model servers it started each have
+# their own limit, and all together stay under this.
+QUIT_S = 60.0
+# Then Python waits for worker threads still inside a request. No longer than this.
+LAST_THREADS_S = 5.0
+
+
+def leave_soon(code: int = 0) -> int:
+    """End the process by itself, and within LAST_THREADS_S whatever a worker thread is still waiting for."""
+    def end() -> None:
+        with contextlib.suppress(Exception):
+            atexit._run_exitfuncs()
+        with contextlib.suppress(Exception):
+            sys.stdout.flush()
+            sys.stderr.flush()
+        os._exit(code)
+
+    timer = threading.Timer(LAST_THREADS_S, end)
+    timer.daemon = True
+    timer.start()
+    return code
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Start JARVIS.")
     parser.add_argument("--no-window", action="store_true", help="don't open the HUD window")
@@ -114,8 +139,10 @@ def main() -> int:
 
     if args.no_window:
         print(f"JARVIS is running at {url}")
+        # asyncio waits minutes for a stuck worker thread before run() returns.
+        threading.Thread(target=lambda: assistant.stopped.wait() and leave_soon(), daemon=True).start()
         server.run()
-        return 0
+        return leave_soon()
 
     thread = threading.Thread(target=server.run, name="jarvis-server", daemon=True)
     thread.start()
@@ -134,9 +161,16 @@ def main() -> int:
         except KeyboardInterrupt:
             pass
 
+    # Python closes every thread pool as soon as this function returns, so it must not return while the
+    # server's thread still needs one to stop Magnitude and Hermes.
     server.should_exit = True
-    thread.join(5)
-    return 0
+    end = time.monotonic() + QUIT_S
+    while thread.is_alive() and not assistant.stopped.wait(0.2) and time.monotonic() < end:
+        pass
+    if thread.is_alive() and not assistant.stopped.is_set():
+        print("Closing took too long; stopping the model servers and leaving.", file=sys.stderr)
+        assistant.engines.shutdown()
+    return leave_soon()
 
 
 if __name__ == "__main__":

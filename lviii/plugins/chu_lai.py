@@ -92,7 +92,7 @@ PLUGIN = {
         },
         "required": ["action"],
     },
-    "tier": "extra",
+    "tier": "core",
     # Small local models get this instead of the description. They skipped
     # `action` and `power` with the bare one-liner, so it spells both out.
     "brief": ("Read or change home aircons, purifier, fan and lights. Always set "

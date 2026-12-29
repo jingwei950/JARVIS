@@ -1,4 +1,6 @@
 import { useEffect, useRef } from 'react';
+import { send } from '../api/socket';
+import { chip } from './ChipRow';
 import { live, useHud } from '../store';
 import type { JarvisState } from '../api/types';
 
@@ -55,9 +57,12 @@ export function BottomLine() {
   const state = useHud((s) => s.state);
   const heard = useHud((s) => s.heard);
   const sys = useHud((s) => s.system);
+  const loading = useHud((s) => s.engines?.loading);
+  const noSound = useHud((s) => s.noSound);
+  const wakeWord = useHud((s) => s.wakeWord);
   const listening = state === 'listening';
   const idle = state === 'standby' || state === 'initialising';
-  const text = heard || (idle ? 'Say “Jarvis” to start' : state === 'sleeping' ? 'Asleep. Say “Jarvis” to wake me' : '');
+  const text = (loading || noSound) && idle ? '' : heard || (idle ? 'Say “Jarvis” to start' : state === 'sleeping' ? (wakeWord ? 'Asleep. Say “Hey Jarvis” or press WAKE' : 'Asleep. Press WAKE, or type in HISTORY') : '');
   const color = heard ? (listening ? 'var(--ink)' : 'var(--ink-label)') : 'var(--ink-muted)';
 
   return (
@@ -66,9 +71,16 @@ export function BottomLine() {
       <span role="status" style={{ flex: 'none', padding: '4px 8px', border: '1px solid var(--line-control)', fontSize: 11, lineHeight: '14px', fontWeight: 600, letterSpacing: '0.1em', color: state === 'muted' ? 'var(--accent)' : undefined }}>
         {CAPS[state] || 'STANDBY'}
       </span>
+      {state === 'sleeping' && <button type="button" onClick={() => send({ type: 'wake' })} style={{ ...chip(true), flex: 'none' }}>WAKE</button>}
       <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6, fontSize: 14, lineHeight: '20px', whiteSpace: 'nowrap', overflow: 'hidden' }}>
         <span style={{ color, overflow: 'hidden', textOverflow: 'ellipsis' }}>{text}</span>
         {listening && <span className="bl" aria-hidden="true" style={{ flex: 'none', width: 8, height: 16, background: 'var(--accent)' }} />}
+        {noSound && <span role="alert" style={{ color: 'var(--accent)', overflow: 'hidden', textOverflow: 'ellipsis' }}>{noSound}</span>}
+        {loading && !noSound && (
+          <span style={{ flex: text ? 'none' : undefined, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', fontVariantNumeric: 'tabular-nums' }}>
+            Loading {loading.name}<span style={{ color: 'var(--ink-label)' }}>{loading.pct != null && ` · ${loading.pct}%`} · {loading.stage}</span>
+          </span>
+        )}
       </div>
       <div style={{ flex: 'none', display: 'flex', gap: 16, fontSize: 11, letterSpacing: '0.08em', color: 'var(--ink-label)', fontVariantNumeric: 'tabular-nums' }}>
         <span>CPU {Math.round(sys.cpu)}%</span>

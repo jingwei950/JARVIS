@@ -45,6 +45,8 @@ import time
 from importlib.util import find_spec
 from typing import Optional
 
+from jarvis.engines import route
+
 from . import audio
 from .base import DEFAULT_CAPS, Field
 
@@ -59,6 +61,12 @@ MODELS = ("tiny", "base", "small", "medium", "large-v3", "large-v3-turbo")
 # default for a voice assistant, where being fast matters more than catching a
 # rare proper noun. `small` is noticeably better and roughly twice the wait.
 DEFAULT_MODEL = "base"
+
+
+# Words of JARVIS's own that Whisper otherwise hears as something else ("dismiss the widget" as "this
+# means the widget"). Used only when Language is "en": it would pull other languages towards English.
+# Not "go to sleep" or "Hey Jarvis": with those in it, Whisper wrote them for garbled speech too.
+COMMAND_WORDS = "dismiss, widget, Chu Lai"
 
 
 def _threads() -> int:
@@ -88,6 +96,7 @@ class WhisperSTT:
         self.download_root = (cfg.get("download_root") or "").strip() or None
         self._model = None
         self._load_lock = asyncio.Lock()
+        self._takes_words = True       # until this faster-whisper turns out not to
         # Set by each recognition: the language Whisper heard, as a code like
         # "tr". Empty until something has been said.
         self.detected_language = ""
@@ -105,13 +114,13 @@ class WhisperSTT:
             _load_cuda_libraries()
         from faster_whisper import WhisperModel
         t0 = time.monotonic()
-        model = WhisperModel(
-            self.model_name,
-            device=self.device,
-            compute_type=self._compute_type(),
-            cpu_threads=_threads(),
-            download_root=self.download_root,
-        )
+        how = dict(device=self.device, compute_type=self._compute_type(), cpu_threads=_threads(),
+                   download_root=self.download_root)
+        try:
+            # The files on disk, without asking huggingface.co about them on every start.
+            model = WhisperModel(self.model_name, local_files_only=True, **how)
+        except Exception:       # not downloaded yet, or not complete
+            model = WhisperModel(self.model_name, **how)
         return model, time.monotonic() - t0
 
     async def _ensure_model(self, log=None):
@@ -129,7 +138,13 @@ class WhisperSTT:
                     f"(the first time also downloads it)")
             # Loading is slow the first time — it downloads the model — and
             # blocking, so it happens in a thread like the recognition itself.
-            self._model, took = await asyncio.to_thread(self._load_blocking)
+            route.voice.setdefault("whisper", "loading")
+            try:
+                self._model, took = await asyncio.to_thread(self._load_blocking)
+            except Exception:
+                route.voice["whisper"] = "failed"
+                raise
+            route.voice["whisper"] = "ready"
             if log:
                 log(f"SYS: speech model ready in {took:.1f}s "
                     f"({self.device}, {self._compute_type()}, "
@@ -137,8 +152,19 @@ class WhisperSTT:
             return self._model
 
     def _transcribe_blocking(self, samples) -> str:
+        if self._takes_words and self.language.lower() == "en":
+            try:
+                return self._recognise(samples, hotwords=COMMAND_WORDS)
+            except Exception as e:      # an older faster-whisper, or a list it can't use
+                self._takes_words = False
+                print(f"[STT] the list of command words can't be used, so hearing goes on without it: "
+                      f"{type(e).__name__}: {str(e)[:120]}")
+        return self._recognise(samples)
+
+    def _recognise(self, samples, **words) -> str:
         segments, info = self._model.transcribe(
             samples,
+            **words,
             language=self.language or None,     # None = detect it
             beam_size=1,          # greedy: a voice command is short and beam
                                   # search costs multiples of the time for an

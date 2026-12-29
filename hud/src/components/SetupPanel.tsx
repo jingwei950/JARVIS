@@ -151,7 +151,7 @@ function VoiceTab() {
               onKeyUp={() => send({ type: 'voice.volume', value: vol, device: form.output })} />
           </Field>
         )}
-        <div><button type="button" className="jv-chip" style={mini} onClick={() => send({ type: 'voice.test', what: 'output', device: form.output })}>PLAY A TONE</button></div>
+        <div><button type="button" className="jv-chip" style={mini} onClick={() => send({ type: 'voice.test', what: 'output', device: form.output })}>TEST SOUND</button></div>
         {v.test && <span style={{ fontSize: 12, lineHeight: '18px', color: v.test.ok ? 'var(--ink)' : 'var(--accent)' }}>{v.test.what === 'input' ? 'MICROPHONE: ' : 'SPEAKER: '}{v.test.verdict}</span>}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px 14px' }}>

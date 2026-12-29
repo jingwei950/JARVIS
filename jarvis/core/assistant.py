@@ -7,10 +7,14 @@ drives speech; the assistant owns everything around it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import threading
 import uuid
+from collections.abc import Awaitable
 from typing import Any, Literal
 
+from jarvis.engines.local import LocalEngines
 from jarvis.sdk import Ctx
 
 from . import deps, system
@@ -19,6 +23,8 @@ from .config import PLUGINS_DIR, Settings
 from .plugins import Registry, load_all
 
 log = logging.getLogger("jarvis")
+
+STOP_VOICE_S = 19       # its summary of the conversation (12 s), and its routines and tasks
 
 State = Literal["initialising", "standby", "listening", "thinking", "speaking", "working",
                 "report", "camera", "muted", "sleeping", "error"]
@@ -37,8 +43,11 @@ class Assistant:
         self.engine: Any = None
         self._confirms: dict[str, asyncio.Future[bool]] = {}
         self._tasks: list[asyncio.Task[Any]] = []
+        self.stopped = threading.Event()    # everything JARVIS started has been stopped
         # Cards about missing packages, shown to every HUD that connects (see core/deps.py).
         self.startup_notice: list[dict[str, Any]] = []
+        # Magnitude and Hermes, set up and kept running by JARVIS (see jarvis/engines).
+        self.engines = LocalEngines(self)
         self._wire_commands()
 
     # --- state -----------------------------------------------------------------------
@@ -125,12 +134,18 @@ class Assistant:
         on("quiz.next", self._to_engine)
         on("quiz.close", self._to_engine)
         on("claude.cancel", self._to_engine)
+        on("hermes.cancel", self._to_engine)
+        on("hermes.approve", self._to_engine)
         on("file.clear", self._to_engine)
         on("home.change", self._to_engine)
         on("hud.shown", self._to_engine)
         on("hud.open", self._to_engine)
         on("hud.collapse", self._to_engine)
+        on("board.closed", self._to_engine)
         on("window.maximise", self._on_maximise)
+        for cmd in ("engines.refresh", "engines.setup", "engines.use", "engines.clear", "engines.keep",
+                    "engines.context", "engines.reset", "engines.effort", "engines.cancel", "engines.off"):
+            on(cmd, self.engines.handle)
         # The ROUTINES and PLUGINS panels: the engine that owns them answers.
         for cmd in ("tasks.refresh", "task.open", "task.cancel", "memory.refresh", "memory.forget",
                     "prefs.refresh", "pref.set", "voice.refresh", "voice.set", "voice.test", "voice.volume",
@@ -209,14 +224,40 @@ class Assistant:
         self._tasks.append(asyncio.create_task(system.run(self.bus), name="system-stats"))
         self.engine = make_engine(self.settings.get("engine", "demo"), self)
         self._tasks.append(asyncio.create_task(self.engine.run(), name="engine"))
+        self.engines.autostart(asyncio.get_running_loop())
 
     async def stop(self) -> None:
-        if self.engine is not None:
-            await self.engine.stop()
-        for t in self._tasks:
-            t.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
-        await self.registry.stop_all()
+        """Every step has a limit, and none that fails keeps the model servers from being stopped."""
+        try:
+            if self.engine is not None:
+                await self._step("the voice", self.engine.stop(), STOP_VOICE_S)
+            for t in self._tasks:
+                t.cancel()
+            await self._step("the background work", asyncio.gather(*self._tasks, return_exceptions=True), 3)
+            await self._step("the tools", self.registry.stop_all(), 5)
+        finally:
+            # In a thread of its own: the thread pools may be closed already.
+            done, loop = asyncio.Event(), asyncio.get_running_loop()
+
+            def shutdown() -> None:
+                try:
+                    self.engines.shutdown()
+                except Exception:  # noqa: BLE001
+                    log.exception("stopping the local engines failed")
+                finally:
+                    with contextlib.suppress(RuntimeError):     # the loop is gone
+                        loop.call_soon_threadsafe(done.set)
+
+            threading.Thread(target=shutdown, name="engines-shutdown", daemon=True).start()
+            await done.wait()
+            self.stopped.set()
+
+    @staticmethod
+    async def _step(what: str, job: Awaitable[Any], limit: float) -> None:
+        try:
+            await asyncio.wait_for(job, limit)
+        except Exception as e:  # noqa: BLE001
+            log.warning("closing %s: %s", what, str(e) or type(e).__name__)
 
 
 def _summary(args: dict[str, Any], limit: int = 120) -> str:

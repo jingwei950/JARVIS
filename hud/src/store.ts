@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Board, EngineInfo, MemoryItem, Prefs, VoiceInfo, TaskItem, JarvisState, PlayerCmd, PlayerInfo, PluginInfo, ReportCard, RoutineInfo, ServerEvent, Settings, TaskInfo } from './api/types';
+import type { Board, EngineInfo, LocalEnginesInfo, MemoryItem, Prefs, VoiceInfo, TaskItem, JarvisState, PlayerCmd, PlayerInfo, PluginInfo, ReportCard, RoutineInfo, ServerEvent, Settings, TaskInfo } from './api/types';
 
 export interface FocusBox { label: string; box: [number, number, number, number] }  // x0 y0 x1 y1, 0..1 of the frame
 export interface CameraFocus { boxes: FocusBox[]; zoom: [number, number, number, number] | null }
@@ -28,10 +28,14 @@ export interface HudStore {
   maximised: boolean;
   clipboard: { preview: string; chars: number };
   engine: EngineInfo | null;
+  noSound: string;         // why the last reply was not heard
+  engines: LocalEnginesInfo | null; // Magnitude and Hermes, run by JARVIS
   phone: { ready: boolean; url?: string; key?: string; qr?: string; expires?: number; note?: string; connected?: boolean } | null;
   memory: { items: MemoryItem[]; shared: string; note: string; ready: boolean };
   tasks: { ready: boolean; items: TaskItem[]; open: string };
   board: Board | null;        // the coding agent's job, a quiz or a document review
+  closedRuns: string[];       // jobs whose board was closed: their next step doesn't open it again
+  wakeWord: boolean;          // asleep, and something is listening for "Hey Jarvis"
   player: PlayerInfo | null;  // a video or picture JARVIS put on the display
   playerCmd: PlayerCmd | null;
   confirm: { id: string; question: string } | null;
@@ -57,6 +61,7 @@ const clock = () => {
 
 export const useHud = create<HudStore>((set, get) => ({
   connected: false,
+  noSound: '',
   state: 'initialising',
   muted: false,
   heard: '',
@@ -72,6 +77,8 @@ export const useHud = create<HudStore>((set, get) => ({
   focus: NO_FOCUS,
   player: null,
   board: null,
+  closedRuns: [],
+  wakeWord: false,
   tasks: { ready: false, items: [], open: '' },
   memory: { items: [], shared: '', note: '', ready: false },
   prefs: null,
@@ -80,6 +87,7 @@ export const useHud = create<HudStore>((set, get) => ({
   maximised: false,
   clipboard: { preview: '', chars: 0 },
   engine: null,
+  engines: null,
   file: { name: '', kind: '', detail: '', hint: '' },
   playerCmd: null,
   confirm: null,
@@ -105,7 +113,7 @@ export const useHud = create<HudStore>((set, get) => ({
         return;
       }
       case 'state': {
-        const patch: Partial<HudStore> = { state: e.state, muted: e.muted };
+        const patch: Partial<HudStore> = { state: e.state, muted: e.muted, wakeWord: e.reason === 'wake word' };
         if (e.state === 'listening' && get().state !== 'listening') { patch.heard = ''; patch.heardFinal = false; }
         if (e.state === 'standby') { patch.heard = ''; }
         // Going to sleep puts the HUD back to its resting state: widgets and progress card go.
@@ -172,6 +180,12 @@ export const useHud = create<HudStore>((set, get) => ({
           setTimeout(() => { if (get().closing) set({ cards: [], closing: false }); }, 240);
         }
         return;
+      case 'hud.close': {
+        const left = get().cards.filter((c) => !c.id || !e.ids.includes(c.id));
+        if (!left.length) get().apply({ type: 'hud.clear' });
+        else set({ cards: left });
+        return;
+      }
       case 'hud.media':
         if (e.kind === 'camera') {
           // The camera fills the screen: the widgets and any open panel make way for it first.
@@ -207,11 +221,16 @@ export const useHud = create<HudStore>((set, get) => ({
         return;
       case 'hud.board': {
         const cur = get().board;
+        const job = e.claude || e.hermes || e.code;
+        if (!e.kind && e.run) set({ closedRuns: [...get().closedRuns, e.run].slice(-20) });
+        // A closed board stays closed, unless Hermes is waiting for a yes or no.
+        if (job?.run && get().closedRuns.includes(job.run) && !e.hermes?.approval) return;
         if (!e.kind) { if (!e.closed || cur?.kind === e.closed) set({ board: null }); return; }
         if (e.kind === 'code' && e.code) set({ board: { kind: 'code', code: e.code } });
         if (e.kind === 'quiz' && e.quiz) set({ board: { kind: 'quiz', quiz: e.quiz } });
         if (e.kind === 'review' && e.review) set({ board: { kind: 'review', review: e.review } });
         if (e.kind === 'claude' && e.claude) set({ board: { kind: 'claude', claude: e.claude } });
+        if (e.kind === 'hermes' && e.hermes) set({ board: { kind: 'hermes', hermes: e.hermes } });
         return;
       }
       case 'prefs': {
@@ -236,6 +255,19 @@ export const useHud = create<HudStore>((set, get) => ({
         const { type: _e, ...en } = e;
         void _e;
         set({ engine: en });
+        return;
+      }
+      case 'log': {
+        if (!e.text.startsWith('ERR: No sound')) return;
+        const noSound = e.text.slice(5);
+        set({ noSound });
+        setTimeout(() => { if (get().noSound === noSound) set({ noSound: '' }); }, 15000);
+        return;
+      }
+      case 'engines': {
+        const { type: _l, ...en } = e;
+        void _l;
+        set({ engines: en });
         return;
       }
       case 'clipboard':

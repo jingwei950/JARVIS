@@ -52,6 +52,8 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import AsyncIterator
 
+from jarvis.engines import memory, route
+
 from . import audio
 from .base import DEFAULT_CAPS, Field
 
@@ -59,6 +61,7 @@ BASE_MODELS = (
     "Qwen/Qwen3-TTS-12Hz-1.7B-Base",    # best quality, about 4-6 GB of VRAM
     "Qwen/Qwen3-TTS-12Hz-0.6B-Base",    # lighter, leaves more room for the LLM
 )
+BASE_LABELS = ("1.7B, best voice", "0.6B, lighter")
 DESIGN_MODEL = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
 
 BUTLER = (
@@ -105,6 +108,9 @@ INSTALL_HINT = (
 _EXEC = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qwen3-tts")
 _models: dict[str, object] = {}
 _END = object()
+# Spoken once in silence after loading, to see how much more the card has to hold while the voice speaks.
+# Longer than the 25 frames (2 s) after which the decoder's work stops growing.
+REHEARSAL = "Good evening. All systems are ready, and I am at your service whenever you need me."
 
 
 def language_name(code: str) -> str:
@@ -176,6 +182,23 @@ def _check_transformers() -> None:
         raise RuntimeError(problem)
 
 
+def _from_disk(cls, name: str):
+    """The voice from the files that were downloaded before, or None. By its name, huggingface.co is asked about
+    every file first, on every start: 8 s on the PC, and longer without internet."""
+    try:
+        from huggingface_hub import snapshot_download
+        folder = snapshot_download(name, local_files_only=True)
+    except Exception:       # not downloaded yet
+        return None
+    try:
+        return cls.from_pretrained(folder)
+    except Exception as e:
+        if _card_is_full(e):
+            raise
+        print(f"[Pipeline] the voice on disk is not complete ({str(e)[:120]}): asking huggingface.co", flush=True)
+        return None
+
+
 def _load(name: str):
     """Load (once) and warm a model. Runs on the worker thread only."""
     if name in _models:
@@ -183,7 +206,7 @@ def _load(name: str):
     _check_transformers()
     from faster_qwen3_tts import FasterQwen3TTS
 
-    model = FasterQwen3TTS.from_pretrained(name)
+    model = _from_disk(FasterQwen3TTS, name) or FasterQwen3TTS.from_pretrained(name)
     model.warmup()
     _models[name] = model
     return model
@@ -193,10 +216,43 @@ def _unload(name: str) -> None:
     """Drop a model and give its VRAM back, so the LLM keeps the room."""
     if _models.pop(name, None) is None:
         return
+    _release()
+
+
+def _release() -> None:
+    """Give back the graphics memory PyTorch keeps for later. Safe beside captured CUDA graphs: PyTorch frees
+    only blocks nothing uses, and never the private pool of a graph that still exists."""
     gc.collect()
     try:
         import torch
         torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def release() -> None:
+    """Another voice was chosen: give the card back. After the sentence being spoken."""
+    def drop() -> None:
+        for name in list(_models):
+            _unload(name)
+
+    _EXEC.submit(drop).result(30)
+
+
+def _card_is_full(e: BaseException) -> bool:
+    return type(e).__name__ == "OutOfMemoryError" or "out of memory" in str(e).lower()
+
+
+def wanted_model(cfg: dict) -> str:
+    """The one model these settings keep on the card."""
+    tts = Qwen3TTS(cfg)
+    return tts.model_name if tts.consistent else DESIGN_MODEL
+
+
+def _say_memory(when: str) -> None:
+    try:
+        import torch
+        print(memory.voice_line(when, torch.cuda.memory_allocated(), torch.cuda.memory_reserved()), flush=True)
     except Exception:
         pass
 
@@ -223,6 +279,7 @@ class Qwen3TTS:
         wavs, rate = model.generate_voice_design(
             text=REF_LINE, instruct=self.description, language="English")
         _write_wav(ref, wavs[0], rate)
+        del model                       # or it outlives the unloading
         _unload(DESIGN_MODEL)
         self._log(f"SYS: voice designed in {time.monotonic() - t0:.1f}s ({ref.name})")
         return ref
@@ -233,6 +290,46 @@ class Qwen3TTS:
             _load(self.model_name)
         else:
             _load(DESIGN_MODEL)
+
+    def _prepare_alone(self) -> None:
+        """For the voice in use: a model from another choice or a TEST would only hold memory, and so would
+        what loading and warming up left behind. Windows counts both towards the commit limit."""
+        wanted = self.model_name if self.consistent else DESIGN_MODEL
+        fresh = wanted not in _models
+        for name in set(_models) - {wanted}:        # first, or both have to fit
+            _unload(name)
+        self._prepare()
+        if fresh:
+            _say_memory("before clean-up")
+            _release()
+            self._rehearse()
+            self._note_what_it_holds()
+            _say_memory("ready")
+
+    @staticmethod
+    def _note_what_it_holds() -> None:
+        try:
+            import torch
+            route.voice_holds["qwen3_tts"] = torch.cuda.memory_reserved()
+        except Exception:
+            pass
+
+    def _rehearse(self) -> None:
+        """Measure what speaking takes on top, so that the language model leaves it free."""
+        try:
+            import torch
+            idle = torch.cuda.memory_reserved()
+            torch.cuda.reset_peak_memory_stats()
+        except Exception:
+            return
+        out: list = []
+        self._generate(REHEARSAL, "English", out.append, threading.Event())
+        needs = max(0, torch.cuda.max_memory_reserved() - idle)
+        _release()
+        if any(isinstance(x, BaseException) for x in out) or not any(isinstance(x, bytes) for x in out):
+            return                      # not measured: more is kept free instead
+        route.voice_needs["qwen3_tts"] = needs
+        print(f"[Engines] voice: speaking takes {needs / 1e9:.1f} GB more on the graphics card", flush=True)
 
     def _stream(self, text: str, language: str):
         """The model's chunk generator for one sentence."""
@@ -247,20 +344,40 @@ class Qwen3TTS:
             text=text, instruct=self.description, language=language,
             chunk_size=self.chunk_size)
 
-    def _generate(self, text: str, language: str, put, stop: threading.Event) -> None:
+    def _say(self, text: str, language: str, put, stop: threading.Event) -> None:
+        gen = self._stream(text, language)
         try:
-            gen = self._stream(text, language)
+            for samples, rate, _timing in gen:
+                if stop.is_set():
+                    break
+                pcm = audio.resample(audio.to_pcm16(samples), int(rate), audio.SPEAKER_RATE)
+                if pcm:
+                    put(pcm)
+        finally:
+            close = getattr(gen, "close", None)
+            if close:
+                close()
+
+    def _generate(self, text: str, language: str, put, stop: threading.Event) -> None:
+        heard = []
+
+        def sound(pcm) -> None:
+            heard.append(True)
+            put(pcm)
+
+        try:
+            again = False
             try:
-                for samples, rate, _timing in gen:
-                    if stop.is_set():
-                        break
-                    pcm = audio.resample(audio.to_pcm16(samples), int(rate), audio.SPEAKER_RATE)
-                    if pcm:
-                        put(pcm)
-            finally:
-                close = getattr(gen, "close", None)
-                if close:
-                    close()
+                self._say(text, language, sound, stop)
+            except Exception as e:
+                # Once more with the room this process can free itself, unless half the sentence was heard.
+                if not _card_is_full(e) or heard or stop.is_set():
+                    raise
+                again = True
+            if again:                   # outside the handler, which keeps the failed try's tensors alive
+                print("[Pipeline] the graphics card is full: trying the sentence once more", flush=True)
+                _release()
+                self._say(text, language, sound, stop)
         except BaseException as e:  # noqa: BLE001 - handed to the event loop, re-raised there
             put(e)
         finally:
@@ -273,9 +390,12 @@ class Qwen3TTS:
             self._log = log
         try:
             t0 = time.monotonic()
-            await asyncio.get_running_loop().run_in_executor(_EXEC, self._prepare)
+            route.voice.setdefault("qwen3_tts", "loading")
+            await asyncio.get_running_loop().run_in_executor(_EXEC, self._prepare_alone)
+            route.voice["qwen3_tts"] = "ready"
             self._log(f"SYS: Qwen3 voice ready in {time.monotonic() - t0:.1f}s")
         except Exception as e:
+            route.voice["qwen3_tts"] = "failed"
             self._log(f"SYS: Qwen3 voice not ready - {type(e).__name__}: {str(e)[:120]}")
 
     async def speak(self, text: str, voice: str = "",
@@ -363,9 +483,9 @@ PROVIDER = {
     "needs": (
         Field("voice", "Voice description", default=BUTLER, required=False,
               hint="Describe the voice in words; changing it designs a new one"),
-        Field("model", "Model", kind="choice", choices=BASE_MODELS,
+        Field("model", "Model", kind="choice", choices=BASE_MODELS, labels=BASE_LABELS,
               default=BASE_MODELS[0], required=False,
-              hint="0.6B uses less VRAM, leaving more for the language model"),
+              hint="0.6B uses less VRAM, leaving more for the language model. The voice stays the same"),
         Field("consistent", "Keep one consistent voice", kind="bool", default="1",
               required=False, advanced=True,
               hint="Off = design the voice fresh each sentence (it will drift)"),

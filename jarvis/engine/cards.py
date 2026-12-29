@@ -195,7 +195,9 @@ def search_cards(query: str, answer: str, results: list[dict[str, str]], images:
     for i, im in enumerate(images[:2], 1):
         src = f" · {im['source'].upper()}" if im.get("source") else ""
         out.append({"id": f"img-{i}", "kind": "image", "label": f"IMAGE // {i:02d}{src}",
-                    "src": im["image"], "body": _trim(im.get("title", ""), 80)})
+                    "src": im["image"], "body": _trim(im.get("title", ""), 80),
+                    **({"url": im["url"], "source": im.get("source") or _host(im["url"]).title()}
+                       if str(im.get("url") or "").startswith("http") else {})})
     seen = set()
     n = 0
     for r in results:

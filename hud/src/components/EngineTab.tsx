@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { send } from '../api/socket';
 import type { ProviderField, Service } from '../api/types';
 import { useHud } from '../store';
+import { LocalEngines } from './LocalEngines';
 import { mini, rowBox, small } from './SetupPanel';
 
 // ENGINE: what holds the conversation. Gemini Live (needs a Gemini key), or your own stack:
@@ -19,6 +20,15 @@ function FieldInput({ f, value, onChange, choices }: { f: ProviderField; value: 
   if (f.kind === 'bool') {
     return <button type="button" className="jv-chip" role="switch" aria-checked={value === '1' || value === 'true'} style={{ ...mini, width: 60 }}
       onClick={() => onChange(value === '1' || value === 'true' ? '' : '1')}>{value === '1' || value === 'true' ? 'ON' : 'OFF'}</button>;
+  }
+  if (f.labels?.length) {
+    // A text box with suggestions hides every choice but the one already in it.
+    return (
+      <select className="jv-input" value={value} onChange={(e) => onChange(e.target.value)}>
+        {!f.choices.includes(value) && <option value={value}>{value || 'Default'}</option>}
+        {f.choices.map((c, i) => <option key={c} value={c}>{f.labels?.[i] || c}</option>)}
+      </select>
+    );
   }
   if (opts.length) {
     // Presets to pick from, and still free to type any other value.
@@ -124,6 +134,7 @@ export function EngineTab() {
           {card('pipeline', 'MY OWN SETUP', 'Your own speech, model and voice. Can run fully on this computer.')}
         </div>
       </div>
+      <LocalEngines talksWithGemini={mode === 'gemini'} />
       {mode === 'gemini' && (
         <div style={{ ...rowBox, gap: 6 }}>
           <span style={small}>GEMINI API KEY{en.gemini_key ? ' · SAVED' : ' · MISSING'}</span>

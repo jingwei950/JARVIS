@@ -26,5 +26,5 @@ def test_phone_dashboard_pages_exist() -> None:
 
 def test_plugin_context_reaches_the_session_prompt() -> None:
     src = (compat.LVIII / "jarvis_live.py").read_text("utf-8")
-    assert "self._plugin_registry.prompt_context()" in src
+    assert "self._plugin_registry.prompt_context(" in src
     assert '"silent": True' not in src

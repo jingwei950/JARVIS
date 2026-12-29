@@ -1,4 +1,6 @@
 # actions/news_widget.py
+# (Closing works on whatever the HUD shows, not only news: Chu Lai's and the plugins' widgets, a
+# picture, a video, the camera view, the board. The name stays: routines and saved prompts use it.)
 # The news and web-result widgets on the HUD, by voice: open one up into the full article
 # ("tell me more about the second one"), or open its page in the browser ("open it").
 #
@@ -29,6 +31,19 @@ def which_of(params: dict) -> str:
     return ""
 
 
+def _dismiss(result: dict, which: str) -> str:
+    closed, still = result["closed"], result["open"]
+    if closed:
+        facts = {"dismissed": len(closed), "closed": "; ".join(closed[:6])}
+        if still:
+            facts["still_open"] = "; ".join(still[:6])
+        return outcome.done("news_widget", **facts, note="that is off the screen; acknowledge in a few words only")
+    if still:
+        return outcome.failed("news_widget", f"nothing on screen fits '{which}', so nothing was closed",
+                              still_open="; ".join(still[:6]))
+    return outcome.done("news_widget", note="nothing was on screen, so nothing was closed; say so in a few words")
+
+
 def news_widget(parameters: dict, player=None) -> str:
     params = parameters or {}
     action = str(params.get("action") or "expand").lower().strip()
@@ -36,12 +51,17 @@ def news_widget(parameters: dict, player=None) -> str:
     if player is None or not hasattr(player, "find_card") or type(player).__name__ != "HudUI":
         return outcome.failed("news_widget", "there is no HUD with widgets to point at")
 
-    if action in ("dismiss", "dismiss_all", "clear", "clear_all", "close_all", "hide"):
-        n = player.clear_cards()
-        if not n:
-            return outcome.done("news_widget", note="nothing was on screen; say so in a few words")
-        return outcome.done("news_widget", dismissed=n,
-                            note="every widget is off the screen; acknowledge in a few words only")
+    everything = action in ("dismiss_all", "clear", "clear_all", "close_all", "clear_screen")
+    if action in ("close", "collapse", "shrink"):
+        opened = player.expanded_card()
+        card = player.find_card(which)[0] if opened else None
+        if opened and (card is None or card.get("id") == opened.get("id")):
+            player.collapse_card(opened)
+            return outcome.done("news_widget", story=opened.get("title") or opened.get("label"),
+                                note="the focus view is closed and the widget is back on the board")
+        action = "dismiss"
+    if everything or action in ("dismiss", "hide", "remove"):
+        return _dismiss(player.dismiss(which, everything), which)
 
     card, cards = player.find_card(which)
     if not cards:
@@ -51,17 +71,13 @@ def news_widget(parameters: dict, player=None) -> str:
         return outcome.ask("news_widget", "Which one, sir?",
                            on_screen=_describe(cards), said=which or "(nothing)")
 
-    title = card.get("title") or card.get("label") or "the story"
-    if action in ("open", "browser", "open_in_browser"):
+    title = card.get("title") or card.get("body") or card.get("label") or "the story"
+    if action in ("open", "browser", "open_in_browser") or card.get("kind") == "video":
         url = player.open_card(card)
         if not url:
             return outcome.failed("news_widget", "that widget has no web address", story=title)
         return outcome.done("news_widget", story=title, opened=url,
                             note="it is open in the default web browser")
-
-    if action in ("close", "collapse", "shrink"):
-        player.collapse_card(card)
-        return outcome.done("news_widget", story=title, note="the focus view is closed and the widget is back on the board")
 
     art = player.expand_card(card)
     paras = art.get("paragraphs") or []
@@ -100,19 +116,23 @@ TOOL = {
         "action 'expand' (default) opens that widget in a focus view over the HUD with the full article and returns its text "
         "so you can tell the user about it; 'open' opens the article in the user's default web browser; "
         "'close' closes that focus view ('close it', 'go back') and shrinks the widget back; "
-        "'dismiss' takes EVERY widget off the screen at once (news, web results, weather and the rest), "
-        "for 'dismiss the widgets', 'dismiss what's on the screen', 'clear the screen', 'get rid of these', "
-        "in any language: call it at once and reply in a few words. which:  the number ('2'), an ordinal ('second', "
+        "'dismiss' takes what is showing off the screen, whatever it is (news, web results, weather, home "
+        "devices, a plugin's widget, a picture or video, the board), "
+        "for 'dismiss it', 'close the widget', 'dismiss what's on the screen', 'get rid of these', "
+        "in any language: call it at once and reply in a few words, from its result. With 'which' it closes "
+        "only that one ('close the weather'). 'clear' takes everything off, the camera view too, for "
+        "'clear the screen'. which:  the number ('2'), an ordinal ('second', "
         "'last'), words from its headline, or empty for the one just discussed."
     ),
-    "brief": ("Expand, open, close or dismiss the NEWS // and WEB // widgets already on screen. "
-              "Use it for 'expand the third widget', 'tell me more about that article', 'open it': "
-              "never search again for those. action: expand (default), open, close, dismiss. "
-              "which: the widget number, e.g. '3'."),
+    "brief": ("Closes, expands or opens what is on screen. action 'dismiss' closes ANY widget (home devices, "
+              "plugins, weather, news, a picture, a video) for 'dismiss it', 'close the widget'; 'clear' closes "
+              "everything for 'clear the screen'. Never say it is closed without calling this. 'expand' shows "
+              "a NEWS or WEB widget's article ('tell me more about the third'), 'open' opens it in the browser: "
+              "never search again for those. which: empty, the number, or its name, e.g. '3', 'weather', 'picture 1'."),
     "parameters": {
         "type": "OBJECT",
         "properties": {
-            "action": {"type": "STRING", "description": "expand | open | close | dismiss"},
+            "action": {"type": "STRING", "description": "expand | open | close | dismiss | clear"},
             "which": {"type": "STRING",
                       "description": "Which widget: '2', 'second', 'last', words from the headline, or empty for the one just discussed"},
         },

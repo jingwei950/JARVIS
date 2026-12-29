@@ -29,10 +29,14 @@ WHAT IS DELIBERATELY NOT HERE
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import time
+from contextlib import aclosing
 from importlib.util import find_spec
 from typing import Any, AsyncIterator, Optional
+
+from jarvis.engines import route
 
 from .base import DEFAULT_CAPS, Field, FunctionCall
 
@@ -48,6 +52,7 @@ from .base import DEFAULT_CAPS, Field, FunctionCall
 # on the developer's machine.
 PRESETS: dict[str, str] = {
     "Ollama":               "http://127.0.0.1:11434/v1",
+    "Magnitude":            "http://127.0.0.1:10100/inference/v1",
     "LM Studio":            "http://127.0.0.1:1234/v1",
     "llama.cpp server":     "http://127.0.0.1:8080/v1",
     "vLLM":                 "http://127.0.0.1:8000/v1",
@@ -106,12 +111,18 @@ _LOCAL_BUDGET = {"max_tools": "14", "max_tool_chars": "12000"}
 # "qwen3:8b" sent to OpenAI is a 404 — and Ollama's tool budget followed the
 # user to a cloud model that has no use for it.
 _LOCAL = {"model": "", **_LOCAL_BUDGET}
+# Magnitude says how big its model and its context are, so the budget is worked
+# out for the model that is loaded (jarvis/engines/route.py, tool_limits).
+_MAGNITUDE = {"model": "", "max_tools": "", "max_tool_chars": ""}
 _CLOUD = {"model": "", "max_tools": "", "max_tool_chars": ""}
 
 CATALOG = (
     {"id": "ollama",     "label": "Ollama",
      "note": "on this computer · free", "local": True,
      "values": {"base_url": PRESETS["Ollama"], **_LOCAL}},
+    {"id": "magnitude",  "label": "Magnitude",
+     "note": "on this computer · free · set up under LOCAL ENGINES", "local": True,
+     "values": {"base_url": PRESETS["Magnitude"], **_MAGNITUDE}},
     {"id": "lmstudio",   "label": "LM Studio",
      "note": "on this computer · free", "local": True,
      "values": {"base_url": PRESETS["LM Studio"], **_LOCAL}},
@@ -299,6 +310,19 @@ def parts_to_openai(parts: list) -> Any:
     return out
 
 
+def _has_picture(message: dict) -> bool:
+    content = message.get("content")
+    return isinstance(content, list) and any(p.get("type") == "image_url" for p in content)
+
+
+def _without_pictures(message: dict) -> dict:
+    """The words of a message, for a model that cannot see."""
+    if not _has_picture(message):
+        return message
+    words = [p["text"] for p in message["content"] if p.get("type") == "text"]
+    return {**message, "content": "\n".join([*words, "[a picture was attached; the model answering now cannot see it]"])}
+
+
 class _ToolCallBuffer:
     """Reassembles tool calls that arrive in fragments.
 
@@ -355,6 +379,21 @@ class _ToolCallBuffer:
 # ─────────────────────────────────────────────────────────────────────────────
 #  The provider
 # ─────────────────────────────────────────────────────────────────────────────
+def _count(stats: dict, frame: dict, delta: dict) -> None:
+    """What the server says about a reply's cost. Only what it does say ends up in `stats`."""
+    if delta.get("reasoning_content"):
+        stats["thought"] = stats.get("thought", 0) + len(delta["reasoning_content"])
+    usage, timed = frame.get("usage") or {}, frame.get("timings") or {}
+    known = {
+        "read": usage.get("prompt_tokens"),
+        "cached": (usage.get("prompt_tokens_details") or {}).get("cached_tokens", timed.get("cache_n")),
+        "wrote": usage.get("completion_tokens", timed.get("predicted_n")),
+        "thought_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
+        "read_s": timed["prompt_ms"] / 1000 if timed.get("prompt_ms") is not None else None,
+        "per_s": timed.get("predicted_per_second")}
+    stats.update({k: v for k, v in known.items() if v is not None})
+
+
 class OpenAICompatLLM:
     """Speaks to anything that serves /v1/chat/completions."""
 
@@ -366,6 +405,8 @@ class OpenAICompatLLM:
         self.model = (cfg.get("model") or "").strip()
         self.key = (cfg.get("api_key") or "").strip()
         self.timeout = float(cfg.get("timeout") or 60.0)
+        # (model, effort) pairs the server refused: not asked for again.
+        self._refused: set[tuple[str, str]] = set()
         self.keep_alive = str(cfg.get("keep_alive") or KEEP_ALIVE).strip()
 
         # A budget on a model running on your own hardware, unless the user
@@ -383,7 +424,10 @@ class OpenAICompatLLM:
         # is a loss for no gain.
         max_tools = _int_or(cfg.get("max_tools"), None)
         max_chars = _int_or(cfg.get("max_tool_chars"), None)
-        if _is_own_hardware(self.base) and max_tools is None and max_chars is None:
+        self._chosen_limits = (max_tools, max_chars)
+        if self.base == route.BASE_URL:
+            max_tools, max_chars = route.tool_limits(self.model, *self._chosen_limits)
+        elif _is_own_hardware(self.base) and max_tools is None and max_chars is None:
             max_tools = int(_LOCAL_BUDGET["max_tools"])
             max_chars = int(_LOCAL_BUDGET["max_tool_chars"])
 
@@ -411,6 +455,13 @@ class OpenAICompatLLM:
         if self._vision_known and self._vision_known != self.model:
             self._vision_known = ""
 
+    def fit_tools(self) -> None:
+        """Before a session: the model's context may have been learned since."""
+        if self.base == route.BASE_URL:
+            tools, chars = route.tool_limits(self.model, *self._chosen_limits)
+            self.caps.update(max_tools=tools, max_tool_chars=chars,
+                             history_chars=route.history_chars(self.model))
+
     # -- headers ------------------------------------------------------------
     def _headers(self) -> dict:
         h = {"Content-Type": "application/json"}
@@ -418,15 +469,21 @@ class OpenAICompatLLM:
             h["Authorization"] = f"Bearer {self.key}"
         return h
 
-    def _body(self, messages: list[dict], tools: list[dict] | None,
+    def _body(self, to: route.Target, messages: list[dict], tools: list[dict] | None,
               stream: bool, temperature: float | None) -> dict:
-        body: dict[str, Any] = {"model": self.model, "messages": messages,
+        if to.stand_in and not to.sees:
+            messages = [_without_pictures(m) for m in messages]
+        body: dict[str, Any] = {"model": to.model, "messages": messages,
                                 "stream": stream}
+        if to.effort and (to.model, to.effort) not in self._refused:
+            body["reasoning_effort"] = to.effort
         if tools and self.caps["tools"]:
             body["tools"] = tools
             body["tool_choice"] = "auto"
         if temperature is not None:
             body["temperature"] = temperature
+        if stream and to.base == route.BASE_URL:
+            body["stream_options"] = {"include_usage": True}
         if "minimax" in self.base:
             # MiniMax's M2 models put their thinking inline as <think>…</think>
             # unless asked not to. The pipeline filters that out of speech, but
@@ -435,23 +492,52 @@ class OpenAICompatLLM:
             body["reasoning_split"] = True
         return body
 
+    @staticmethod
+    def _refuses_effort(status: int, body: dict) -> str:
+        """The server said no to a request that chose how hard to think: some
+        models can't be told. Takes that out for one more try and returns it."""
+        return (body.pop("reasoning_effort", None) or "") if status in (400, 422) else ""
+
+    def _effort_ignored(self, model: str, effort: str) -> None:
+        """The same request worked without the effort, so that was the trouble."""
+        if effort:
+            self._refused.add((model, effort))
+            if route.on_ignored is not None:
+                route.on_ignored(model, effort)
+
     # -- one-shot, synchronous: this is what core/gemini.py's ladder uses ----
     def complete(self, messages: list[dict], tools: list[dict] | None = None,
                  *, timeout: float | None = None,
                  temperature: float | None = None) -> tuple[str, list[FunctionCall]]:
         """Text and any tool calls. Raises on failure so the ladder can read the
         error, classify it and rest this rung exactly as it rests a Gemini one."""
+        for last in (False, True):
+            try:
+                return self._complete_once(messages, tools, timeout, temperature)
+            except ModelStopped:
+                if last:
+                    raise
+                time.sleep(_SWAP_PAUSE_S)
+
+    def _complete_once(self, messages, tools, timeout, temperature) -> tuple[str, list[FunctionCall]]:
+        route.ready_sync(self.base, timeout or self.timeout)
+        to = route.target(self.base, self.model, spoken=False)
+        if to.stand_in and not to.sees and any(_has_picture(m) for m in messages):
+            raise RuntimeError(f"{to.model} is working for Hermes and cannot see pictures")
         try:
-            with self._httpx.Client(timeout=timeout or self.timeout,
-                                    trust_env=self._trust_env) as cl:
-                r = cl.post(f"{self.base}/chat/completions",
-                            headers=self._headers(),
-                            json=self._body(messages, tools, False, temperature))
+            body = self._body(to, messages, tools, False, temperature)
+            with route.using(to.base), self._httpx.Client(
+                    timeout=timeout or self.timeout, trust_env=self._trust_env) as cl:
+                r = cl.post(f"{to.base}/chat/completions", headers=self._headers(), json=body)
+                refused = self._refuses_effort(r.status_code, body)
+                if refused:
+                    r = cl.post(f"{to.base}/chat/completions", headers=self._headers(), json=body)
                 if r.status_code >= 400:
-                    raise RuntimeError(f"{r.status_code} {_terse(r.text)}")
+                    raise _refusal(r.status_code, r.text)
+                self._effort_ignored(to.model, refused)
                 data = r.json()
         except Exception as e:
-            raise _with_address(e, self.base) from None
+            raise _with_address(e, to.base) from None
 
         choice = (data.get("choices") or [{}])[0]
         msg = choice.get("message") or {}
@@ -469,64 +555,111 @@ class OpenAICompatLLM:
         the end. Streaming is what lets speech start before the sentence is
         finished; a server that cannot stream still works, it just answers all
         at once."""
-        body = self._body(messages, tools, stream, temperature)
+        for last in (False, True):
+            try:
+                async with aclosing(self._chat_once(messages, tools, stream, temperature)) as pieces:
+                    async for piece in pieces:
+                        yield piece
+                return
+            except ModelStopped:        # always before the first word
+                if last:
+                    raise
+                await asyncio.sleep(_SWAP_PAUSE_S)
+
+    async def _chat_once(self, messages, tools, stream, temperature) -> AsyncIterator[dict]:
+        await route.ready(self.base)
+        to = route.target(self.base, self.model, spoken=True)
+        body = self._body(to, messages, tools, stream, temperature)
+        # A big model can read for minutes before its first word.
+        timeout = max(self.timeout, 300.0) if route.patient(self.base) else self.timeout
 
         # Not wrapped with the address here: the streaming path is only used by
         # the pipeline engine, which names the provider and its target itself —
         # see providers/engine_pipeline._report. `complete()` IS wrapped, because
         # its caller is core/gemini.py's ladder, which has no such context.
-        async with self._httpx.AsyncClient(timeout=self.timeout,
-                                           trust_env=self._trust_env) as cl:
-            if not stream:
-                r = await cl.post(f"{self.base}/chat/completions",
-                                  headers=self._headers(), json=body)
-                if r.status_code >= 400:
-                    raise RuntimeError(f"{r.status_code} {_terse(r.text)}")
-                msg = ((r.json().get("choices") or [{}])[0].get("message") or {})
-                if msg.get("content"):
-                    yield {"text": msg["content"]}
-                if msg.get("tool_calls"):
-                    buf = _ToolCallBuffer()
-                    buf.feed([{"index": i, **tc}
-                              for i, tc in enumerate(msg["tool_calls"])])
-                    yield {"tool_calls": buf.drain()}
-                return
+        with route.using(to.base):
+            async with self._httpx.AsyncClient(timeout=timeout,
+                                               trust_env=self._trust_env) as cl:
+                if not stream:
+                    r = await self._post(cl, to, body)
+                    msg = ((r.json().get("choices") or [{}])[0].get("message") or {})
+                    if msg.get("content"):
+                        yield {"text": msg["content"]}
+                    if msg.get("tool_calls"):
+                        buf = _ToolCallBuffer()
+                        buf.feed([{"index": i, **tc}
+                                  for i, tc in enumerate(msg["tool_calls"])])
+                        yield {"tool_calls": buf.drain()}
+                    return
 
-            buf = _ToolCallBuffer()
-            async with cl.stream("POST", f"{self.base}/chat/completions",
-                                 headers=self._headers(), json=body) as r:
-                if r.status_code >= 400:
-                    detail = _terse((await r.aread()).decode("utf-8", "replace"))
-                    raise RuntimeError(f"{r.status_code} {detail}")
-                async for line in r.aiter_lines():
-                    if not line or not line.startswith("data:"):
-                        continue
-                    payload = line[5:].strip()
-                    if payload == "[DONE]":
-                        break
-                    try:
-                        delta = ((json.loads(payload).get("choices") or [{}])[0]
-                                 .get("delta") or {})
-                    except Exception:
-                        # One malformed frame must not end the answer. Servers
-                        # do emit keepalives and comments that are not JSON.
-                        continue
-                    if delta.get("content"):
-                        yield {"text": delta["content"]}
-                    if delta.get("tool_calls"):
-                        buf.feed(delta["tool_calls"])
+                buf, stats = _ToolCallBuffer(), {}
+                request = cl.build_request("POST", f"{to.base}/chat/completions",
+                                           headers=self._headers(), json=body)
+                r = await cl.send(request, stream=True)
+                try:
+                    refused = self._refuses_effort(r.status_code, body)
+                    if refused:
+                        await r.aclose()
+                        r = await cl.send(cl.build_request(
+                            "POST", f"{to.base}/chat/completions",
+                            headers=self._headers(), json=body), stream=True)
+                    if r.status_code >= 400:
+                        raise _refusal(r.status_code, (await r.aread()).decode("utf-8", "replace"))
+                    self._effort_ignored(to.model, refused)
+                    async for line in r.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        payload = line[5:].strip()
+                        if payload == "[DONE]":
+                            break
+                        try:
+                            frame = json.loads(payload)
+                            delta = ((frame.get("choices") or [{}])[0]
+                                     .get("delta") or {})
+                            _count(stats, frame, delta)
+                        except Exception:
+                            # One malformed frame must not end the answer. Servers
+                            # do emit keepalives and comments that are not JSON.
+                            continue
+                        if delta.get("content"):
+                            yield {"text": delta["content"]}
+                        if delta.get("tool_calls"):
+                            buf.feed(delta["tool_calls"])
+                finally:
+                    await r.aclose()
 
-            calls = buf.drain()
-            if calls:
-                yield {"tool_calls": calls}
+                if stats.get("thought") and body.get("reasoning_effort") == "none":
+                    if route.on_ignored is not None:
+                        route.on_ignored(to.model, "none")
+                if stats:
+                    yield {"stats": stats}
+                calls = buf.drain()
+                if calls:
+                    yield {"tool_calls": calls}
+
+    async def _post(self, cl, to: route.Target, body: dict):
+        """One request for a whole answer, tried again without an effort the model refuses."""
+        r = await cl.post(f"{to.base}/chat/completions", headers=self._headers(), json=body)
+        refused = self._refuses_effort(r.status_code, body)
+        if refused:
+            r = await cl.post(f"{to.base}/chat/completions", headers=self._headers(), json=body)
+        if r.status_code >= 400:
+            raise _refusal(r.status_code, r.text)
+        self._effort_ignored(to.model, refused)
+        return r
+
+    @property
+    def patient(self) -> bool:
+        """This service may be silent for long and still be at work (see the engine's _stay_alive)."""
+        return route.patient(self.base)
 
     # -- staying warm (Ollama) ----------------------------------------------
     async def keep_warm(self) -> bool:
         """Ask Ollama to keep the model loaded for `keep_alive`. Cheap: no prompt,
         so nothing is generated. False when this is not Ollama or it failed."""
         root = ollama_root(self.base)
-        if not root or not self.model:
-            return False
+        if not root or not self.model or route.stand_in:
+            return False                 # Hermes's model has the memory for now
         try:
             async with self._httpx.AsyncClient(timeout=self.timeout,
                                                trust_env=self._trust_env) as cl:
@@ -546,18 +679,28 @@ class OpenAICompatLLM:
             return
         t0 = time.monotonic()
         try:
-            body = self._body(messages, tools, False, None)
-            body["max_tokens"] = 1
-            async with self._httpx.AsyncClient(timeout=max(self.timeout, 180.0),
-                                               trust_env=self._trust_env) as cl:
-                r = await cl.post(f"{self.base}/chat/completions",
-                                  headers=self._headers(), json=body)
-                if r.status_code >= 400:
-                    raise RuntimeError(f"{r.status_code} {_terse(r.text)}")
+            for last in (False, True):
+                # The same request a spoken question makes, or the cached prefix is no use.
+                await route.ready(self.base)
+                to = route.target(self.base, self.model, spoken=True)
+                body = self._body(to, messages, tools, False, None)
+                body["max_tokens"] = 1
+                try:
+                    with route.using(to.base):
+                        async with self._httpx.AsyncClient(timeout=max(self.timeout, 180.0),
+                                                           trust_env=self._trust_env) as cl:
+                            await self._post(cl, to, body)
+                    break
+                except ModelStopped:
+                    if last:
+                        return          # models are being switched; the next one warms on its own
+                    await asyncio.sleep(_SWAP_PAUSE_S)
             await self.keep_warm()
             if log:
-                log(f"SYS: thinking model warm ({self.model}, "
+                log(f"SYS: thinking model warm ({to.model}, "
                     f"{time.monotonic() - t0:.1f}s, paid once)")
+        except route.NotLoaded:
+            pass                        # the failed load has said why
         except Exception as e:
             if log:
                 log(f"SYS: thinking model not warmed - {type(e).__name__}: {str(e)[:100]}")
@@ -628,9 +771,12 @@ class OpenAICompatLLM:
         model in Ollama from qwen3 to llava changes the answer, and a cached
         "no" would quietly disable vision for a model that has it.
         """
-        if self._vision_known == self.model:
+        if self._vision_known == self.model or route.stand_in:   # a stand-in's eyes say nothing about this one
             return bool(self.caps.get("vision"))
-        seen = self.can_see()
+        told = route.known.get(self.model) if self.base == route.BASE_URL else None
+        if told is None and self.base == route.BASE_URL and (route.held() or route.blocked):
+            return bool(self.caps.get("vision"))    # still loading: no answer now must not be saved as "no"
+        seen = bool(told["sees"]) if told else self.can_see()
         self.caps["vision"] = seen
         self._vision_known = self.model
         if save is not None:
@@ -675,6 +821,19 @@ class OpenAICompatLLM:
             seen = self.ensure_vision_known()
             note = "  |  can see images" if seen else "  |  text only"
         return True, f"Answered in {took:.2f}s{note}"
+
+
+# Magnitude ends the requests waiting for a model when another one is loaded instead of it.
+_SWAP_PAUSE_S = 0.5
+
+
+class ModelStopped(RuntimeError):
+    """The model went out of memory before it answered. Nothing is wrong: ask again once."""
+
+
+def _refusal(status: int, text: str) -> RuntimeError:
+    stopped = status == 409 and ("model_instance_stopped" in text or "instance was stopped" in text)
+    return (ModelStopped if stopped else RuntimeError)(f"{status} {_terse(text)}")
 
 
 def _with_address(exc: Exception, base: str) -> Exception:
@@ -722,7 +881,7 @@ PROVIDER = {
     "id": "openai_compat",
     "kind": "llm",
     "label": "OpenAI-compatible",
-    "hint": "Ollama · LM Studio · llama.cpp · vLLM · Groq · DeepSeek · OpenRouter · OpenAI · MiniMax",
+    "hint": "Ollama · Magnitude · LM Studio · llama.cpp · vLLM · Groq · DeepSeek · OpenRouter · OpenAI · MiniMax",
     # httpx ships with google-genai, so this is always true — checked anyway,
     # because a provider must never raise during discovery.
     "requires": ("httpx",),
@@ -751,10 +910,10 @@ PROVIDER = {
               hint="Set automatically when you press TEST"),
         Field("max_tools", "Tool limit", kind="number", default=0,
               required=False, advanced=True,
-              hint="0 = no limit. Small models choose badly past about 12"),
+              hint="0 = fitted to the model. Small models choose badly past about 12"),
         Field("max_tool_chars", "Tool prompt limit", kind="number", default=0,
               required=False, advanced=True,
-              hint="0 = no limit. Characters of tool descriptions sent each  turn"),
+              hint="0 = fitted to the model. Characters of tool descriptions in each prompt"),
     ),
     "caps": {"tools": True, "tool_format": "openai"},
     "factory": _make,
