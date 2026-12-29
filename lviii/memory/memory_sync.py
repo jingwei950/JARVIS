@@ -97,6 +97,7 @@ TOMBSTONE_DAYS = 180          # a forgotten fact's tombstone outlives any offlin
 _LIST_PREFIX = "#"            # entry key for an item of a list category: "sessions/#<hash>"
 KEEP_DAYS = 90
 WROTE_KEPT = 20               # how many of its own notes a computer lists, per note
+_BROUGHT = 1e-6               # times this, a date before the vault is older than any date in it
 MAX_AT_ONCE = 3               # more facts than this going at once needs a second look
 STATE_NAME = "sync_state.json"
 OVERRULED_NAME = "changed_elsewhere.json"
@@ -671,6 +672,32 @@ def forget(memory_path: Path, ck: str) -> None:
         _write_json(path, state)
 
 
+def _from_before_the_vault(paths: list[Path], local: dict | None, others: list[dict]) -> tuple[list[dict], dict | None]:
+    """What a computer brings along when it moves to the vault: the facts of the
+    old synced folder and of its own copy that the vault does not know. What the
+    vault has, or has forgotten, stays as it is there.
+
+    The old folder's deletions only filter; they are never recorded in the vault.
+    Old code on another computer can mark every fact deleted at any time, and
+    here that would undo the vault on every computer. And what is brought along
+    is dated before everything else (in order), because the vault's own records
+    may still be on their way, and must win when they arrive."""
+    newest: dict[str, dict] = {}
+    for p in paths:
+        for ck, rec in ((_read_json(p, strict=True) or {}).get("entries") or {}).items():
+            if isinstance(rec, dict) and isinstance(rec.get("ts"), (int, float)) \
+                    and rec["ts"] > newest.get(ck, {}).get("ts", -1):
+                newest[ck] = rec
+    for ck, value in flatten(local or {}).items():
+        ts = _saved_ts(value)
+        if ts > newest.get(ck, {}).get("ts", -1):
+            newest[ck] = {"ts": ts, "data": value}
+    known = {ck for entries in others for ck in entries}
+    moved = {ck: {**rec, "ts": rec["ts"] * _BROUGHT} for ck, rec in newest.items()
+             if not rec.get("deleted") and ck not in known}
+    return [moved], None if local is None else {}
+
+
 def _files(memory_path: Path, folder: Path, vault: Path | None) -> list[Path]:
     out = [memory_path, *sorted(folder.glob("*.json"))]
     return out + (sorted((vault / notes.FOLDER).glob("*.md")) if vault else [])
@@ -704,10 +731,11 @@ def sync(memory_path: Path, force: bool = False) -> bool:
             mine = own.get("entries") or {}
             local = _read_working_copy(memory_path)
             sources = _others(folder, me)
+            before_vault = []
             if vault and not mine_path.exists():
                 old = sync_dir()            # the memory from before the vault, taken in once
-                sources += sorted(p for p in old.glob("*.json")
-                                  if ".sync-conflict-" not in p.name) if old else []
+                before_vault = sorted(p for p in old.glob("*.json")
+                                      if ".sync-conflict-" not in p.name) if old else []
             others, wrote, complete = [], [], True
             for p in sources:
                 try:
@@ -718,11 +746,15 @@ def sync(memory_path: Path, force: bool = False) -> bool:
                 if isinstance(theirs.get("entries"), dict):
                     others.append(theirs["entries"])
                     wrote.append(theirs.get("wrote"))
+            held = local
+            if vault and not mine_path.exists():
+                moved, held = _from_before_the_vault(before_vault, local, others)
+                others += moved
 
             pages = _VaultNotes(vault / notes.FOLDER, state.get("notes") or {},
                                 not any(folder.glob("*.json")), own.get("wrote") or {}, wrote) if vault else None
             known = state["known"] if state else None
-            records, changed = merge(mine, local, others, time.time(), known,
+            records, changed = merge(mine, held, others, time.time(), known,
                                      pages.take_edits if pages else None, told)
             merged = unflatten(records)
             _notice = (_keep_a_copy(memory_path, local, mine, merged, known, told)

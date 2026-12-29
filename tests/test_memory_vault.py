@@ -189,6 +189,78 @@ def test_a_briefing_already_given_does_not_come_back(make) -> None:
 
 # --- the vault --------------------------------------------------------------------------------------------
 
+def old_record(folder: Path, name: str, entries: dict) -> None:
+    (folder / f"{name}.json").write_text(json.dumps({"machine": name, "version": 1, "entries": entries}), "utf-8")
+
+
+@pytest.mark.parametrize("arrived", ["everything", "only the notes", "only the records", "nothing yet"])
+@pytest.mark.parametrize("memory", ["empty", "stale"])
+def test_the_old_folder_undoes_nothing_when_a_second_computer_moves(make, tmp_path, clock, arrived, memory) -> None:
+    """The Air has moved and holds 16 facts. Old code on the PC then marks 15 of them deleted in the old folder,
+    with a later time. The PC's own move may begin before Syncthing has brought all of the vault."""
+    old = tmp_path / "old"
+    old.mkdir()
+    air = make("Air", old=old)
+    air.put(**{f"{cat}__k{i}": f"value {i}"
+               for cat in ("identity", "preferences", "projects", "notes") for i in range(4)})
+    facts, folder, away = air.facts(), air.vault / "JARVIS", tmp_path / "away"
+    assert len(facts) == 16
+
+    def marked_deleted() -> dict:
+        return {ck: {"ts": clock.tick(), "deleted": True} for ck in sorted(facts)[:15]}
+
+    old_record(old, "PC", marked_deleted())
+    here = {"everything": (".md", ".json"), "only the notes": (".md",), "only the records": (".json",)}.get(arrived, ())
+    late = [p.relative_to(folder) for p in folder.rglob("*") if p.is_file() and p.suffix not in here]
+    for p in late:
+        (away / p).parent.mkdir(parents=True, exist_ok=True)
+        (folder / p).rename(away / p)
+    old_record(old, "PC", marked_deleted())         # the old code ran once more before the update
+    pc = make("PC", old=old)
+    stale = {"notes": {"k0": {"value": "an older value", "updated": "2027-01-01"}}} if memory == "stale" else {}
+    pc.path.write_text(json.dumps(stale), "utf-8")
+    pc.sync()
+    records = folder / ".sync" / "PC.json"
+    assert not any(r.get("deleted") for r in json.loads(records.read_text("utf-8"))["entries"].values())
+    for p in late:                                  # the rest arrives; the Air's own note wins
+        (away / p).replace(folder / p)
+    for _ in range(3):
+        air.sync()
+        pc.sync()
+    assert air.facts() == facts and pc.facts() == facts
+
+    old_record(old, "PC", marked_deleted())         # the old code runs again on the PC, and empties its memory
+    pc.path.write_text("{}", "utf-8")
+    for _ in range(3):
+        pc.sync()
+        air.sync()
+    assert air.facts() == facts and pc.facts() == facts
+
+
+def test_the_old_folder_adds_only_what_the_vault_does_not_know(make, tmp_path, clock) -> None:
+    old = tmp_path / "old"
+    old.mkdir()
+    air = make("Air", old=old)
+    air.put(notes__a="in the vault", notes__b="forgotten")
+    air.drop("notes", "b")
+    old_record(old, "PC", {f"notes/{k}": {"ts": clock.tick(), "data": {"value": f"old {k}", "updated": "2026-12-29"}}
+                           for k in "abc"})
+    pc = make("PC", old=old)
+    assert pc.facts() == {"notes/a": "in the vault", "notes/c": "old c"} == air.facts()
+
+
+def test_a_fact_forgotten_before_the_move_does_not_come_back_from_a_stale_copy(make, tmp_path, clock) -> None:
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "PC.json").write_text(json.dumps({"machine": "PC", "version": 1, "entries": {
+        "notes/a": {"ts": clock.tick(), "deleted": True}}}), "utf-8")
+    air = make("Air", old=old)
+    air.path.write_text(json.dumps({"notes": {"a": {"value": "1", "updated": "2026-12-01"},
+                                              "b": {"value": "2", "updated": "2026-12-01"}}}), "utf-8")
+    assert air.facts() == {"notes/b": "2"}
+    assert "1" in json.loads(next(air.path.parent.glob("*.before-*")).read_text("utf-8"))["notes"]["a"]["value"]
+
+
 def test_facts_move_from_the_old_folder_which_stays_as_it_was(make, tmp_path) -> None:
     old = tmp_path / "old"
     old.mkdir()
